@@ -96,11 +96,11 @@ def stateAtSlot (config : Config) (state : BeaconState preset fork) (slot : Slot
   else (processSlots config .bls state slot).mapError fun _ => internalError "no state at the slot"
 
 /-- The attestation data for a slot, at the head of the store. -/
-def produceAttestationData (config : Config) (store : Store preset fork)
+def produceAttestationData (config : Config) (store : Store preset)
     (optimistic : OptimisticStore preset fork) (slot : Slot) (committeeIndex : CommitteeIndex) :
     Except ErrorMessage AttestationData := do
   -- The head of the store, its block and the state after it; a missing one gives code 500.
-  let head ← (store.getHead config).mapError fun _ => internalError "no head"
+  let head ← (store.getHead config fork).mapError fun _ => internalError "no head"
   let some block := store.blocks[head.root]? | .error (internalError "unknown head block")
   let some headState := store.blockStates[head.root]? | .error (internalError "unknown head state")
   -- The source: code 503 when the block of the data is optimistic, here the head node.
@@ -116,8 +116,19 @@ def produceAttestationData (config : Config) (store : Store preset fork)
   -- The state of the head block, taken through the empty slots up to the slot.
   --
   -- A slot before the head gives code 400.
-  let state ← stateAtSlot config headState slot
-  -- The data, with the index by the rule of the fork of the store, which holds one fork.
+  --
+  -- A head state of an earlier fork crosses the upgrades on the way.
+  --
+  -- EthLib's choice: a head state that does not reach the given fork by the slot gives code 500.
+  --
+  -- So does one of an earlier fork at the slot itself.
+  let state ← match headState.get? fork with
+    | some headState => stateAtSlot config headState slot
+    | none =>
+      if slot < headState.state.slot then .error (slotBeforeHead slot)
+      else (forkedStateAt config fork .bls head.root headState slot).mapError fun _ =>
+        internalError "no state at the slot"
+  -- The data, with the index by the rule of the given fork.
   --
   -- Before Electra: the requested committee index.
   --
@@ -132,18 +143,19 @@ def produceAttestationData (config : Config) (store : Store preset fork)
 /-- From Gloas: the payload attestation data for the block of a slot, or none.
 
 The two flags record what the node has seen, so the caller gives them. -/
-def producePayloadAttestationData (config : Config) (store : Store preset fork) (slot : Slot)
+def producePayloadAttestationData (config : Config) (fork : Fork) (store : Store preset)
+    (slot : Slot)
     (payloadPresent blobDataAvailable : Bool) :
     Except ErrorMessage (Option PayloadAttestationData) := do
   -- Before Gloas: code 400.
   unless .glamsterdam ≤ fork do throw (beforeForkError "payload attestation data" .glamsterdam)
-  let some head := headRoot config store | .error (internalError "no head")
+  let some head := headRoot config fork store | .error (internalError "no head")
   -- The block of that slot on the chain of the head.
   --
   -- The source: none, the answer with code 204, when no block has been seen for the slot.
   --
   -- EthLib reads that as no block at that slot on the chain of the head.
-  return (blockAtSlot store head slot).map fun root =>
+  return (blockAtSlot fork store head slot).map fun root =>
     { beaconBlockRoot := root, slot, payloadPresent, blobDataAvailable }
 
 /-! ## Aggregates -/
@@ -164,16 +176,16 @@ def matchesRequest (attestation : Attestation preset fork) (dataRoot : Root) (sl
     attestation.data.index == committeeIndex
 
 /-- Whether a single attestation matches a request: its data root, slot and committee. -/
-def singleMatchesRequest (single : SingleAttestation) (dataRoot : Root) (slot : Slot)
+def singleMatchesRequest (single : SingleAttestation fork) (dataRoot : Root) (slot : Slot)
     (committeeIndex : CommitteeIndex) : Bool :=
   -- The source: the same data root, slot and committee index; the index is that of the message.
   hasRoot single.data dataRoot && single.data.slot == slot &&
     single.committeeIndex == committeeIndex
 
 /-- The aggregate of the collected attestations that match a data root, a slot and a committee. -/
-def aggregateAttestation (state : BeaconState preset fork)
+def aggregateAttestation (config : Config) (state : BeaconState preset fork)
     (optimistic : OptimisticStore preset fork) (attestations : List (Attestation preset fork))
-    (singles : List SingleAttestation) (dataRoot : Root) (slot : Slot)
+    (singles : List (SingleAttestation fork)) (dataRoot : Root) (slot : Slot)
     (committeeIndex : CommitteeIndex) : Except ErrorMessage (Attestation preset fork) :=
   -- Before Electra: the attestations.
   if before : fork < .pectra then do
@@ -183,7 +195,7 @@ def aggregateAttestation (state : BeaconState preset fork)
     -- The source: code 503 when the block of the data is optimistic.
     checkBlockVerified optimistic first.data.beaconBlockRoot
     -- The source: the aggregate of all the attestations with the data of that match.
-    (constructAggregate state before first.data attestations).mapError constructionError
+    (constructAggregate config state before first.data attestations).mapError constructionError
   -- From Electra: the single attestations.
   else do
     -- As above: the first match, else code 404; then code 503 when its node is optimistic.
@@ -192,7 +204,7 @@ def aggregateAttestation (state : BeaconState preset fork)
     -- From Gloas the check reads the node that the data votes for, full for an index of 1.
     checkNodeVerified optimistic (attestationNode fork first.data)
     -- The aggregate of the single attestations with that data and of the requested committee.
-    (constructAggregateOfSingleAttestations state first.data committeeIndex singles).mapError
+    (constructAggregateOfSingleAttestations config state first.data committeeIndex singles).mapError
       constructionError
 
 /-! ## Sync committee contributions -/
@@ -236,7 +248,7 @@ def produceSyncCommitteeContribution (state : BeaconState preset fork) (altair :
 /-! ## Responses -/
 
 /-- The response of the attestation data endpoint, with no metadata. -/
-def attestationDataResponse (config : Config) (store : Store preset fork)
+def attestationDataResponse (config : Config) (store : Store preset)
     (optimistic : OptimisticStore preset fork) (slot : Slot) (committeeIndex : CommitteeIndex) :
     Except ErrorMessage ApiEnvelope := do
   -- The source: the attestation data as data, with no version.
@@ -244,22 +256,23 @@ def attestationDataResponse (config : Config) (store : Store preset fork)
     committeeIndex) }
 
 /-- The response of the payload attestation data endpoint, or none for the answer with code 204. -/
-def payloadAttestationDataResponse (config : Config) (store : Store preset fork) (slot : Slot)
+def payloadAttestationDataResponse (config : Config) (fork : Fork) (store : Store preset)
+    (slot : Slot)
     (payloadPresent blobDataAvailable : Bool) : Except ErrorMessage (Option ApiEnvelope) := do
-  match ← producePayloadAttestationData config store slot payloadPresent blobDataAvailable with
+  match ← producePayloadAttestationData config fork store slot payloadPresent blobDataAvailable with
   -- No block for the slot: code 204, with no body.
   | none => return none
   -- The source: the consensus version of the store, and the data.
   | some data => return some (← versioned fork (.ok data))
 
 /-- The response of the aggregate endpoint, which names the consensus version of the state. -/
-def aggregateAttestationResponse (state : BeaconState preset fork)
+def aggregateAttestationResponse (config : Config) (state : BeaconState preset fork)
     (optimistic : OptimisticStore preset fork) (attestations : List (Attestation preset fork))
-    (singles : List SingleAttestation) (dataRoot : Root) (slot : Slot)
+    (singles : List (SingleAttestation fork)) (dataRoot : Root) (slot : Slot)
     (committeeIndex : CommitteeIndex) : Except ErrorMessage ApiEnvelope :=
   -- The source: the version of the fork, and the aggregate as data.
   versioned fork
-    (aggregateAttestation state optimistic attestations singles dataRoot slot committeeIndex)
+    (aggregateAttestation config state optimistic attestations singles dataRoot slot committeeIndex)
 
 /-- The response of the contribution endpoint, with no metadata. -/
 def syncCommitteeContributionResponse (state : BeaconState preset fork)

@@ -43,22 +43,21 @@ abbrev BlockHashOf (preset : Preset) (fork : Fork) :=
   ExecutionPayloadEnvelope preset fork → Option Hash32
 
 /-- From Gloas: the highest gas limit that the payload of a block may have. -/
-def Store.getMaxPayloadGasLimit (store : Store preset fork) (gloas : .glamsterdam ≤ fork)
+def Store.getMaxPayloadGasLimit (store : Store preset) (gloas : .glamsterdam ≤ fork)
     (block : BeaconBlock preset fork) : Except ForkChoiceError UInt64 :=
-  walk block
+  walk ⟨fork, block⟩
 where
   /-- The walk from a block up to the closest ancestor that is full for its child. -/
-  walk (child : BeaconBlock preset fork) : Except ForkChoiceError UInt64 :=
+  walk (child : ForkedBeaconBlock preset) : Except ForkChoiceError UInt64 :=
     match store.blocks[child.parentRoot]? with
     -- The walk leaves the store, so the bid of the block bounds its payload.
     | none => pure (block.body.signedExecutionPayloadBid gloas).message.gasLimit
     | some parent =>
       -- The child builds on the payload of its parent, so the store holds that payload.
-      if parentPayloadStatus child parent = .full then do
-        let some envelope := (store.payloads gloas)[child.parentRoot]?
-          | throw (.payloadNotVerified child.parentRoot)
-        -- EIP-1559 bounds the next gas limit by that of the parent payload.
-        (maxGasLimitAfter envelope.payload.gasLimit).mapError .arith
+      if parentPayloadStatus fork child parent = .full then do
+        let envelope ← store.payload child.parentRoot
+        -- EIP-1559 bounds the next gas limit by that of the parent payload, read at its own fork.
+        (maxGasLimitAfter envelope.gasLimit).mapError .arith
       -- Else the walk goes to the parent, whose slot is lower.
       else if _lower : parent.slot < child.slot then walk parent
       else throw (.parentSlotNotLower child.parentRoot)
@@ -67,7 +66,7 @@ where
 
 /-- From Gloas: the checks of a signed envelope on its topic. -/
 def validateExecutionPayloadEnvelope (config : Config) (checks : SignatureChecks)
-    (blockHashOf : BlockHashOf preset fork) (seen : Seen) (store : Store preset fork)
+    (blockHashOf : BlockHashOf preset fork) (seen : Seen) (store : Store preset)
     (gloas : .glamsterdam ≤ fork)
     (signed : SignedExecutionPayloadEnvelope preset fork) :
     Except ForkChoiceError ValidationResult :=
@@ -80,11 +79,23 @@ def validateExecutionPayloadEnvelope (config : Config) (checks : SignatureChecks
   -- IGNORE unless the block is known.
   match store.blocks[root]? with
   | none => return .ignore "envelope's block has not been seen"
+  | some forked =>
+  -- EthLib's choice: REJECT unless the block is of the fork of the envelope.
+  --
+  -- A block of another fork has a slot of that fork, which the slot check rejects too.
+  match forked.get? fork with
+  | none => return .reject "envelope's block is of another fork"
   | some block =>
   -- REJECT unless the block has a state, since a block without one failed validation.
   match store.blockStates[root]? with
   | none => return .reject "envelope's block failed validation"
-  | some state => do
+  | some _ => do
+  -- The state after the block, at the fork of the block, which is the fork of the envelope here.
+  --
+  -- A store keeps the state after a block at the fork of that block.
+  --
+  -- A state of another fork is an error, not a verdict.
+  let state ← store.blockState fork root
   -- IGNORE unless the slot of the payload is at least the first slot of the finalized epoch.
   let finalizedSlot ←
     (computeStartSlotAtEpoch preset store.finalizedCheckpoint.epoch).mapError .arith
@@ -163,8 +174,9 @@ def Seen.recordExecutionPayloadEnvelope (seen : Seen)
 
 /-- From Gloas: the checks of a vote of the payload timeliness committee, at a time in ms. -/
 def validatePayloadAttestationMessage (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (gloas : .glamsterdam ≤ fork) (message : PayloadAttestationMessage)
-    (currentTimeMs : UInt64) : Except ForkChoiceError ValidationResult :=
+    (store : Store preset) (gloas : .glamsterdam ≤ fork)
+    (message : PayloadAttestationMessage fork) (currentTimeMs : UInt64) :
+    Except ForkChoiceError ValidationResult :=
   let data := message.data
   let index := message.validatorIndex
   -- REJECT unless the epoch of the slot of the vote is at least `GLOAS_FORK_EPOCH`.
@@ -188,7 +200,7 @@ def validatePayloadAttestationMessage (config : Config) (checks : SignatureCheck
   (ignoreUnless (block.slot == data.slot)
     "payload attestation's block is not at the assigned slot").andThenM fun _ => do
   -- REJECT unless the index names a validator of the state after the head.
-  let state ← store.headState config
+  let state ← store.headState config fork checks
   match state.validators.data[index.toNat]? with
   | none => return .reject "validator index out of range"
   | some validator => do
@@ -197,13 +209,15 @@ def validatePayloadAttestationMessage (config : Config) (checks : SignatureCheck
   (rejectUnless (committee.toList.contains index)
     "validator is not in the payload timeliness committee").andThenM fun _ => do
   -- REJECT unless it signed the data, under `DOMAIN_PTC_ATTESTER` at the epoch of the slot.
-  let valid ← isValidSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER data.slot data
-    validator.pubkey message.signature
+  --
+  -- The signature is BLS before PQ, and leanXMSS from PQ.
+  let valid ← isValidForkSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER data.slot data
+    validator.pubkey validator.xmssPubkey message.signature message.xmssSignature
   return rejectUnless valid "invalid payload attestation signature"
 
 /-- The keys after a valid vote on a payload: its slot and its member. -/
-def Seen.recordPayloadAttestationMessage (seen : Seen) (message : PayloadAttestationMessage) :
-    Seen :=
+def Seen.recordPayloadAttestationMessage (seen : Seen)
+    (message : PayloadAttestationMessage fork) : Seen :=
   { seen with
     payloadAttestationValidators :=
       (message.data.slot, message.validatorIndex) :: seen.payloadAttestationValidators }

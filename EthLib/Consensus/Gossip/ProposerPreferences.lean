@@ -52,14 +52,17 @@ def proposerPreferencesSigningRoot (config : Config) (state : BeaconState preset
 
 /-- Whether the validator of some preferences signed them, under its key in a state.
 
+The signature is BLS before PQ, and leanXMSS from PQ.
+
 A validator index outside the registry is an error. -/
 def isValidProposerPreferencesSignature (config : Config) (checks : SignatureChecks)
-    (state : BeaconState preset fork) (signed : SignedProposerPreferences) :
+    (state : BeaconState preset fork) (signed : SignedProposerPreferences fork) :
     Except ForkChoiceError Bool := do
   -- The signature verifies under the key of the validator, on the signing root of the preferences.
   let validator ← (getValidator state signed.message.validatorIndex).mapError .accessor
   let root ← (proposerPreferencesSigningRoot config state signed.message).mapError .ssz
-  return checks.verify validator.pubkey (bytesOfVector root) signed.signature
+  return checks.verifyAt validator.pubkey validator.xmssPubkey root signed.signature
+    signed.xmssSignature
 
 /-! ## The lookahead -/
 
@@ -82,8 +85,9 @@ def Seen.proposerPreferencesFor (seen : Seen) (key : Slot × Root) : Option Prop
 
 /-- From Gloas: the checks of the preferences of a proposer on their topic, at a time in ms. -/
 def validateProposerPreferences (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (gloas : .glamsterdam ≤ fork) (signed : SignedProposerPreferences)
-    (currentTimeMs : UInt64) : Except ForkChoiceError ValidationResult :=
+    (store : Store preset) (gloas : .glamsterdam ≤ fork)
+    (signed : SignedProposerPreferences fork) (currentTimeMs : UInt64) :
+    Except ForkChoiceError ValidationResult :=
   let preferences := signed.message
   -- Let `e` be the epoch of the proposal slot.
   let proposalEpoch := computeEpochAtSlot preset preferences.proposalSlot
@@ -120,22 +124,45 @@ def validateProposerPreferences (config : Config) (checks : SignatureChecks) (se
   (rejectUnless (block.slot ≤ dependentSlot)
     "dependent block is after the shuffling dependent slot").andThenM fun _ => do
   -- IGNORE unless the dependent block is the head, or the parent of a known block after `d`.
-  let possible ← store.isValidDependentRoot config preferences.dependentRoot dependentSlot
+  let possible ← store.isValidDependentRoot config fork preferences.dependentRoot dependentSlot
   (ignoreUnless possible "dependent block is not a possible dependent block").andThenM
     fun _ => do
-  -- The state of the dependent block, advanced to `t` when it is earlier.
-  let state ← lookaheadState config checks dependentState start
+  -- The state of the dependent block at the fork of the rule, with the first slot of its lookahead.
+  let (state, start) ← match dependentState.get? fork with
+    -- A state of that fork advances to `t` when it is earlier.
+    | some state => do pure (← lookaheadState config checks state start, start)
+    -- EthLib's choice: a state of an earlier fork advances to the first slot of `e`.
+    --
+    -- It crosses the upgrades on the way, and its lookahead then starts at that slot.
+    --
+    -- The upgrade keeps the lookahead, so the proposer is the one of the earlier state.
+    | none => do
+      let first ← (computeStartSlotAtEpoch preset proposalEpoch).mapError .arith
+      let state ← forkedStateAt config fork checks preferences.dependentRoot dependentState first
+      pure (state, first)
   -- REJECT unless the validator is the proposer of the proposal slot in its lookahead.
   let proposer ←
     lookaheadProposer state (Nat.le_trans (by decide) gloas) start preferences.proposalSlot
   (rejectUnless (proposer == preferences.validatorIndex)
     "validator is not the proposer for the given slot").andThenM fun _ => do
+  -- The state that holds the key of the validator.
+  --
+  -- EthLib's choice: when the crossing passes the upgrade to PQ, the state after the head.
+  --
+  -- That upgrade takes the keys from the registrations, which later blocks can still change.
+  --
+  -- The head need not descend from the dependent block, so its registrations may differ.
+  --
+  -- The source reads the state of the earlier fork, which holds no key of PQ.
+  let keyState ← if dependentState.fork < .pq ∧ .pq ≤ fork then store.headState config fork checks
+    else pure state
   -- REJECT unless the validator signed the preferences with its key in that state.
-  let valid ← isValidProposerPreferencesSignature config checks state signed
+  let valid ← isValidProposerPreferencesSignature config checks keyState signed
   return rejectUnless valid "invalid proposer preferences signature"
 
 /-- The keys after valid preferences: their proposal slot and dependent root, with them. -/
-def Seen.recordProposerPreferences (seen : Seen) (signed : SignedProposerPreferences) : Seen :=
+def Seen.recordProposerPreferences (seen : Seen) (signed : SignedProposerPreferences fork) :
+    Seen :=
   let preferences := signed.message
   { seen with
     proposerPreferences :=

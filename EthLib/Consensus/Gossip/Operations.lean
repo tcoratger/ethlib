@@ -37,17 +37,6 @@ variable {preset : Preset} {fork : Fork}
 
 /-! ## Signatures -/
 
-/-- Whether the proposer key signed a block header, in the epoch of its slot. -/
-def isValidHeaderSignature (config : Config) (checks : SignatureChecks)
-    (state : BeaconState preset fork) (pubkey : BLSPubkey) (signed : SignedBeaconBlockHeader) :
-    Except ForkChoiceError Bool := do
-  -- The domain of `DOMAIN_BEACON_PROPOSER` at the epoch of the slot of the header.
-  let domain ← (getDomain config state DOMAIN_BEACON_PROPOSER
-    (some (computeEpochAtSlot preset signed.message.slot))).mapError .accessor
-  -- The key signed the signing root of the header under that domain.
-  let signingRoot ← (computeSigningRoot signed.message domain).mapError .ssz
-  return checks.verify pubkey (bytesOfVector signingRoot) signed.signature
-
 /-- Whether the validator key signed a voluntary exit, under the domain of exits. -/
 def isValidVoluntaryExitSignature (config : Config) (checks : SignatureChecks)
     (state : BeaconState preset fork) (pubkey : BLSPubkey) (signed : SignedVoluntaryExit) :
@@ -98,9 +87,34 @@ def isSlashableIndex (state : BeaconState preset fork) (index : ValidatorIndex) 
   -- An index that names no validator is not slashable.
   | none => false
 
-/-- The checks of an attester slashing on its topic. -/
+/-- The checks of the indices of one attestation of a slashing, at position 1 or 2.
+
+The topic runs them from PQ.
+
+They reject an attestation with no index, or indices not sorted and unique.
+
+The list type bounds the count of indices, so decoding has checked it.
+
+Each reason names the attestation by its position. -/
+def checkAttestingIndices (number : Nat) (attestation : IndexedAttestation preset fork) :
+    ValidationResult :=
+  let indices := attestation.attestingIndices.data.toList
+  -- REJECT unless the attestation has at least one index.
+  (rejectUnless (!indices.isEmpty) s!"indexed attestation {number} has no indices").andThen
+    fun _ =>
+  -- REJECT unless its indices are sorted, each once.
+  rejectUnless (indices == sortedSet indices)
+    s!"indexed attestation {number} indices are not sorted and unique"
+
+/-- The checks of an attester slashing on its topic.
+
+From PQ each validity check verifies a STARK proof, so the cheaper checks run first.
+
+They are the range of the second attestation, the indices of both, and the slashable validator.
+
+Run cheapest first, the checks give the same outcome; only the reason of a rejection can differ. -/
 def validateAttesterSlashing (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (slashing : AttesterSlashing preset fork) :
+    (store : Store preset) (slashing : AttesterSlashing preset fork) :
     Except ForkChoiceError ValidationResult :=
   -- The validators that both attestations name.
   let slashable := slashableIndices slashing
@@ -111,24 +125,43 @@ def validateAttesterSlashing (config : Config) (checks : SignatureChecks) (seen 
   (rejectUnless (isSlashableAttestationData slashing.attestation1.data
     slashing.attestation2.data) "attestation data is not slashable").andThenM fun _ => do
   -- The checks that follow read the state after the head.
-  let state ← store.headState config
+  let state ← store.headState config fork checks
   -- REJECT unless every index of the first attestation names a validator of that state.
   (rejectUnless (indicesInRange state slashing.attestation1)
     "validator index out of range in indexed attestation 1").andThenM fun _ => do
-  -- REJECT unless the first attestation is valid in that state, its signature included.
-  let valid1 ← (isValidIndexedAttestation config checks state slashing.attestation1).mapError
-    .transition
-  (rejectUnless valid1 "invalid indexed attestation 1").andThenM fun _ =>
-  -- REJECT unless every index of the second attestation names a validator of that state.
-  (rejectUnless (indicesInRange state slashing.attestation2)
-    "validator index out of range in indexed attestation 2").andThenM fun _ => do
-  -- REJECT unless the second attestation is valid in that state, its signature included.
-  let valid2 ← (isValidIndexedAttestation config checks state slashing.attestation2).mapError
-    .transition
-  (rejectUnless valid2 "invalid indexed attestation 2").andThenM fun _ =>
-  -- REJECT unless one validator that both name is slashable at the current epoch.
-  return rejectUnless (slashable.any (isSlashableIndex state))
-    "no slashable validators in intersection"
+  if fork < .pq then
+    -- REJECT unless the first attestation is valid in that state, its signature included.
+    let valid1 ← (isValidIndexedAttestation config checks state slashing.attestation1).mapError
+      .transition
+    (rejectUnless valid1 "invalid indexed attestation 1").andThenM fun _ =>
+    -- REJECT unless every index of the second attestation names a validator of that state.
+    (rejectUnless (indicesInRange state slashing.attestation2)
+      "validator index out of range in indexed attestation 2").andThenM fun _ => do
+    -- REJECT unless the second attestation is valid in that state, its signature included.
+    let valid2 ← (isValidIndexedAttestation config checks state slashing.attestation2).mapError
+      .transition
+    (rejectUnless valid2 "invalid indexed attestation 2").andThenM fun _ =>
+    -- REJECT unless one validator that both name is slashable at the current epoch.
+    return rejectUnless (slashable.any (isSlashableIndex state))
+      "no slashable validators in intersection"
+  else
+    -- From PQ: REJECT unless every index of the second attestation names a validator.
+    (rejectUnless (indicesInRange state slashing.attestation2)
+      "validator index out of range in indexed attestation 2").andThenM fun _ =>
+    -- REJECT unless the indices of each attestation are nonempty, few enough, sorted and unique.
+    (checkAttestingIndices 1 slashing.attestation1).andThenM fun _ =>
+    (checkAttestingIndices 2 slashing.attestation2).andThenM fun _ =>
+    -- REJECT unless one validator that both name is slashable at the current epoch.
+    (rejectUnless (slashable.any (isSlashableIndex state))
+      "no slashable validators in intersection").andThenM fun _ => do
+    -- REJECT unless the proof of the first attestation is valid in that state.
+    let valid1 ← (isValidIndexedAttestation config checks state slashing.attestation1).mapError
+      .transition
+    (rejectUnless valid1 "invalid indexed attestation 1 stark").andThenM fun _ => do
+    -- REJECT unless the proof of the second attestation is valid in that state.
+    let valid2 ← (isValidIndexedAttestation config checks state slashing.attestation2).mapError
+      .transition
+    return rejectUnless valid2 "invalid indexed attestation 2 stark"
 
 /-- The keys after a valid attester slashing: every validator that both attestations name. -/
 def Seen.recordAttesterSlashing (seen : Seen) (slashing : AttesterSlashing preset fork) : Seen :=
@@ -140,7 +173,7 @@ def Seen.recordAttesterSlashing (seen : Seen) (slashing : AttesterSlashing prese
 
 /-- The checks of a proposer slashing on its topic. -/
 def validateProposerSlashing (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (slashing : ProposerSlashing) :
+    (store : Store preset) (slashing : ProposerSlashing fork) :
     Except ForkChoiceError ValidationResult :=
   let header1 := slashing.signedHeader1.message
   let header2 := slashing.signedHeader2.message
@@ -156,7 +189,7 @@ def validateProposerSlashing (config : Config) (checks : SignatureChecks) (seen 
   -- REJECT unless the two headers differ.
   (rejectUnless (header1 != header2) "headers are not different").andThenM fun _ => do
   -- The checks that follow read the state after the head.
-  let state ← store.headState config
+  let state ← store.headState config fork checks
   -- REJECT unless the proposer index names a validator of that state.
   match state.validators.data[index.toNat]? with
   | none => return .reject "proposer index out of range"
@@ -165,14 +198,16 @@ def validateProposerSlashing (config : Config) (checks : SignatureChecks) (seen 
   (rejectUnless (isSlashableValidator proposer (getCurrentEpoch state))
     "proposer is not slashable").andThenM fun _ => do
   -- REJECT unless the proposer signed the first header.
-  let valid1 ← isValidHeaderSignature config checks state proposer.pubkey slashing.signedHeader1
+  let valid1 ← isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
+    slashing.signedHeader1
   (rejectUnless valid1 "invalid proposer slashing signature").andThenM fun _ => do
   -- REJECT unless the proposer signed the second header.
-  let valid2 ← isValidHeaderSignature config checks state proposer.pubkey slashing.signedHeader2
+  let valid2 ← isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
+    slashing.signedHeader2
   return rejectUnless valid2 "invalid proposer slashing signature"
 
 /-- The keys after a valid proposer slashing: its proposer. -/
-def Seen.recordProposerSlashing (seen : Seen) (slashing : ProposerSlashing) : Seen :=
+def Seen.recordProposerSlashing (seen : Seen) (slashing : ProposerSlashing fork) : Seen :=
   -- The proposer joins the keys.
   { seen with
     proposerSlashingIndices :=
@@ -181,8 +216,8 @@ def Seen.recordProposerSlashing (seen : Seen) (slashing : ProposerSlashing) : Se
 /-! ## Voluntary exits -/
 
 /-- The checks of a voluntary exit on its topic, at a time in milliseconds. -/
-def validateVoluntaryExit (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (signed : SignedVoluntaryExit) (currentTimeMs : UInt64) :
+def validateVoluntaryExit (config : Config) (fork : Fork) (checks : SignatureChecks) (seen : Seen)
+    (store : Store preset) (signed : SignedVoluntaryExit) (currentTimeMs : UInt64) :
     Except ForkChoiceError ValidationResult :=
   let exit := signed.message
   let index := exit.validatorIndex
@@ -193,7 +228,7 @@ def validateVoluntaryExit (config : Config) (checks : SignatureChecks) (seen : S
   let future ← store.isFutureEpoch config exit.epoch currentTimeMs
   (ignoreUnless (!future) "voluntary exit epoch is in the future").andThenM fun _ => do
   -- The checks that follow read the state after the head.
-  let state ← store.headState config
+  let state ← store.headState config fork checks
   -- REJECT unless the validator index names a validator of that state.
   match state.validators.data[index.toNat]? with
   | none => return .reject "validator index out of range"
@@ -242,8 +277,9 @@ def blsCredentialsMatch (credentials : Bytes32) (pubkey : BLSPubkey) : Bool :=
   decide (∀ i : Fin 31, credentials[i.val + 1] = keyHash[i.val + 1])
 
 /-- From Capella: the checks of a change of BLS credentials on its topic, at a time in ms. -/
-def validateBlsToExecutionChange (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (signed : SignedBLSToExecutionChange) (currentTimeMs : UInt64) :
+def validateBlsToExecutionChange (config : Config) (fork : Fork) (checks : SignatureChecks)
+    (seen : Seen)
+    (store : Store preset) (signed : SignedBLSToExecutionChange) (currentTimeMs : UInt64) :
     Except ForkChoiceError ValidationResult :=
   let change := signed.message
   let index := change.validatorIndex
@@ -254,7 +290,7 @@ def validateBlsToExecutionChange (config : Config) (checks : SignatureChecks) (s
   let early ← store.isFutureEpoch config config.CAPELLA_FORK_EPOCH currentTimeMs
   (ignoreUnless (!early) "current epoch is pre-capella").andThenM fun _ => do
   -- The checks that follow read the state after the head.
-  let state ← store.headState config
+  let state ← store.headState config fork checks
   -- REJECT unless the validator index names a validator of that state.
   match state.validators.data[index.toNat]? with
   | none => return .reject "validator index out of range"

@@ -13,6 +13,8 @@ The store of a case is built as for gossip validation, from an anchor and later 
 
 Each request is a tuple of its time in milliseconds, the name of its endpoint and its items.
 
+PQ removes the endpoints of signed exits, of changes of BLS credentials and of the sync committee.
+
 A request to a publish endpoint also names its level of checks, or none for the gossip level.
 
 Each item is the SSZ bytes of one object.
@@ -37,8 +39,6 @@ From Fulu the node takes the data on trust, so it integrates an object with blob
 
 It knows no proof-of-work block, so it never integrates the block of the merge.
 
-From Heze it finds that every payload satisfies the inclusion lists.
-
 A block request is the signed block alone, without the blobs that the API body may carry.
 
 Each request gives its status code, and the position and the message of each item that failed.
@@ -56,6 +56,8 @@ An input that the export cannot read fails with code 0.
 Such inputs include bytes that do not decode and an endpoint that the fork does not serve.
 
 An error of the fork choice on one item fails that item, with its message.
+
+The C export sits in `Exports.LeanVM`, which passes the signature checks.
 -/
 
 public section
@@ -92,14 +94,20 @@ def decodePoolItems (α : Type) [SszType α] (items : List ByteArray) : Result (
 
 /-- The request of an endpoint, from the bytes of its items.
 
-An endpoint that the fork of the case does not serve fails with code 0. -/
+An endpoint that the fork of the case does not serve fails with code 0.
+
+PQ removes the signed voluntary exits, the changes of BLS credentials and the sync committee. -/
 def decodePoolInput {preset : Preset} {fork : Fork} (input : PostInput) :
     Result (PoolRequest preset fork) := do
   let items := input.items
+  let removed := ["voluntary_exits", "bls_to_execution_changes", "sync_committees",
+    "contribution_and_proofs"]
+  if .pq ≤ fork ∧ input.endpoint ∈ removed then
+    rejectArgument none s!"{fork.name} removes the endpoint {input.endpoint}"
   match input.endpoint with
   | "attestations" =>
     if electra : .pectra ≤ fork then
-      return .singleAttestations electra (← decodePoolItems SingleAttestation items)
+      return .singleAttestations electra (← decodePoolItems (SingleAttestation fork) items)
     else
       let attestations ← decodePoolItems (Attestation preset fork) items
       return .attestations (Nat.lt_of_not_le electra) attestations
@@ -110,7 +118,7 @@ def decodePoolInput {preset : Preset} {fork : Fork} (input : PostInput) :
   | "proposer_slashings" =>
     let [slashing] := items
       | rejectArgument none "the proposer slashing endpoint takes one slashing"
-    return .proposerSlashing (← decodeInput ProposerSlashing slashing)
+    return .proposerSlashing (← decodeInput (ProposerSlashing fork) slashing)
   | "voluntary_exits" =>
     let [signed] := items | rejectArgument none "the voluntary exit endpoint takes one exit"
     return .voluntaryExit (← decodeInput SignedVoluntaryExit signed)
@@ -124,7 +132,7 @@ def decodePoolInput {preset : Preset} {fork : Fork} (input : PostInput) :
     else rejectArgument none "the sync committee endpoints serve only from Altair"
   | "payload_attestations" =>
     if gloas : .glamsterdam ≤ fork then
-      return .payloadAttestations gloas (← decodePoolItems PayloadAttestationMessage items)
+      return .payloadAttestations gloas (← decodePoolItems (PayloadAttestationMessage fork) items)
     else rejectArgument none "the payload attestation endpoint serves only from Gloas"
   | "aggregate_and_proofs" =>
     return .aggregateAndProofs (← decodePoolItems (SignedAggregateAndProof preset fork) items)
@@ -135,7 +143,7 @@ def decodePoolInput {preset : Preset} {fork : Fork} (input : PostInput) :
     else rejectArgument none "the sync committee endpoints serve only from Altair"
   | "proposer_preferences" =>
     if gloas : .glamsterdam ≤ fork then
-      return .proposerPreferences gloas (← decodePoolItems SignedProposerPreferences items)
+      return .proposerPreferences gloas (← decodePoolItems (SignedProposerPreferences fork) items)
     else rejectArgument none "the proposer preferences endpoint serves only from Gloas"
   | "execution_payload_bids" =>
     if gloas : .glamsterdam ≤ fork then
@@ -201,7 +209,6 @@ def emptySources {preset : Preset} {fork : Fork} (setup : Cryptography.Kzg.Trust
   columns _ := some #[]
   sampled _ := []
   setup
-  inclusionListSatisfied _ _ := true
 
 /-- Answer the requests to pool and publish endpoints in turn.
 
@@ -212,16 +219,17 @@ Each answer gives its status code, the position and the message of each item tha
 It also gives the events of the request.
 
 The caller gives the block hash of the payload of an envelope. -/
-def apiPostOf (blockHashOf : {preset : Preset} → {fork : Fork} → BlockHashOf preset fork)
+def apiPostOf (checks : SignatureChecks)
+    (blockHashOf : {preset : Preset} → {fork : Fork} → BlockHashOf preset fork)
     (args : String × String × ByteArray × ByteArray × List GossipBlockInput ×
     Option (UInt64 × Root) × List PostInput × Option PyValue × Bool) :
     Result (List (Nat × List (Nat × String) × List (String × String))) := do
   let (name, fork, anchorState, anchorBlock, blocks, finalized, inputs, replacements, verify) :=
     args
   let preset ← presetOf name
-  let fork ← forkOf fork.toUTF8
+  let fork ← forkOf fork.toUTF8 .pq
   let config ← configWithValue name replacements
-  let checks := if verify then SignatureChecks.bls else SignatureChecks.acceptAll
+  let checks := if verify then checks else SignatureChecks.acceptAll
   let (store, statuses) ← gossipCaseStore (preset := preset) (fork := fork) config checks
     anchorState anchorBlock blocks finalized
   let setup ← toResult "fork choice" ((embeddedSetup ()).mapError ForkChoiceError.kzg)
@@ -288,7 +296,8 @@ def apiGossipEventOf (args : String × String × String × ByteArray) :
     Result (Option (String × String)) := do
   let (name, fork, topic, data) := args
   let preset ← presetOf name
-  let fork ← forkOf fork.toUTF8
+  let fork ← forkOf fork.toUTF8 .pq
+  rejectRemovedTopic fork topic
   let message ← decodeGossipInput (preset := preset) (fork := fork) topic ⟨0, 0, topic, data⟩
   let events ← toResult "fork choice"
     ((eventsOfGossip .accept message).mapError ForkChoiceError.ssz)

@@ -18,7 +18,9 @@ The constants of Gloas come from EIP-7732 and EIP-8282, both in Last Call on 202
 
 They can change until the EIPs are final.
 
-The constant of Heze comes from EIP-7805, a Draft on 2026-11-03.
+The constants of Heze are those of EIP-8483, a Draft on 2026-12-06, with the values Heze fixes.
+
+The constants of PQ, the post-quantum fork, come from EIP-8530, a Draft on 2026-12-05.
 -/
 
 @[expose] public section
@@ -44,6 +46,9 @@ def BASIS_POINTS : UInt64 := 10000
 
 /-- The number of aggregators that each committee aims to select. -/
 def TARGET_AGGREGATORS_PER_COMMITTEE : UInt64 := 16
+
+/-- From PQ: the most members of the aggregation committee of a beacon committee. -/
+def AGGREGATORS_PER_COMMITTEE : UInt64 := 4
 
 /-- The most requests that a node sends at once under one request and response protocol. -/
 def MAX_CONCURRENT_REQUESTS : UInt64 := 2
@@ -252,11 +257,39 @@ def BUILDER_DEPOSIT_REQUEST_TYPE : Vector UInt8 1 := #v[0x03]
 [EIP-8282](https://eips.ethereum.org/EIPS/eip-8282#constants) defines it. -/
 def BUILDER_EXIT_REQUEST_TYPE : Vector UInt8 1 := #v[0x04]
 
-/-- From Heze: the domain type of an inclusion list.
+/-- From Heze: the type of a validator PQ registration request.
 
-[EIP-7805][eip7805-constants] defines it.
+[EIP-8483] takes `0x05`, the value that Heze fixes.
 
-[eip7805-constants]: https://github.com/ethereum/EIPs/blob/edba685d7f9a99910c0b5bb5d8c99ffd58e9f56d/EIPS/eip-7805.md#constants -/
-def DOMAIN_INCLUSION_LIST_COMMITTEE : DomainType := #v[0x10, 0x00, 0x00, 0x00]
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#consensus-layer -/
+def VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE : Vector UInt8 1 := #v[0x05]
+
+/-- From Heze: the type of a builder PQ registration request.
+
+[EIP-8483] takes `0x06`, the value that Heze fixes.
+
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#consensus-layer -/
+def BUILDER_PQ_REGISTRATION_REQUEST_TYPE : Vector UInt8 1 := #v[0x06]
+
+/-- From PQ: the type of a validator preregistration request.
+
+[EIP-8205] leaves the value to be decided, and PQ fixes `0x07`.
+
+[EIP-8205]: https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md#execution-layer -/
+def VALIDATOR_PREREGISTRATION_REQUEST_TYPE : Vector UInt8 1 := #v[0x07]
+
+/-- From PQ: the type of a builder preregistration request.
+
+[EIP-8205] has one type for validators only, and PQ fixes `0x08` for builders.
+
+[EIP-8205]: https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md#execution-layer -/
+def BUILDER_PREREGISTRATION_REQUEST_TYPE : Vector UInt8 1 := #v[0x08]
+
+/-- From PQ: the type of a voluntary exit request.
+
+[EIP-8531] gives `0x09` as a provisional value.
+
+[EIP-8531]: https://github.com/ethereum/EIPs/blob/caebdb20acad081f068a882f6b834838aa5fe421/EIPS/eip-8531.md#constants -/
+def VOLUNTARY_EXIT_REQUEST_TYPE : Vector UInt8 1 := #v[0x09]
 
 end EthLib.Consensus

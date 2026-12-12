@@ -51,12 +51,9 @@ The Heze state keeps every Gloas field but those that [EIP-8015] removes.
 
 These are the deposit contract data, its votes and the two deposit indices.
 
-The latest bid stays, with the inclusion list bits of [EIP-7805] all unset.
-
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#specification
 [EIP-8282]: https://eips.ethereum.org/EIPS/eip-8282#fork-transition-onboarding
-[EIP-8015]: https://eips.ethereum.org/EIPS/eip-8015#beaconstate-modifications
-[EIP-7805]: https://github.com/ethereum/EIPs/blob/edba685d7f9a99910c0b5bb5d8c99ffd58e9f56d/EIPS/eip-7805.md#consensus-layer
+[EIP-8015]: https://github.com/ethereum/EIPs/blob/0ebff04bf89b696d51ebf2ff9d029940ef3ed693/EIPS/eip-8015.md#beaconstate-modifications
 -/
 
 @[expose] public section
@@ -76,18 +73,20 @@ def carryList {fork post : Fork} {α : Type} {limit : Nat} (upgrade : fork < pos
     list.size_le (Nat.lt_trans upgrade before)⟩
 
 /-- A rooted list of a state as the same list at a later fork, with its tree built again. -/
-def carryRooted {fork post : Fork} {α : Type} [SszType α] {limit : Nat} (upgrade : fork < post)
-    (list : RootedForkList .glamsterdam fork α limit none) :
-    RootedForkList .glamsterdam post α limit none :=
-  .ofData list.data (withinBound_forkLimit_none fun before =>
-    list.size_le (Nat.lt_trans upgrade before))
+def carryRooted {fork post : Fork} {α : Type} {codec later : SszType α} {limit : Nat}
+    (upgrade : fork < post) (list : RootedForkListWith .glamsterdam fork α codec limit none) :
+    RootedForkListWith .glamsterdam post α later limit none :=
+  -- The later fork may encode the elements with another codec, so the tree is built with it.
+  RootedForkList.ofData list.data (withinBound_forkLimit_none fun before =>
+    RootedForkList.size_le list (Nat.lt_trans upgrade before))
 
 /-- A list with one zero for each validator of a state, at a later fork. -/
 def zeroPerValidator {fork post : Fork} {α : Type} [OfNat α 0] {limit : Nat}
-    (upgrade : fork < post) (validators : RootedForkList .glamsterdam fork Validator limit none) :
+    (upgrade : fork < post) {codec : SszType Validator}
+    (validators : RootedForkListWith .glamsterdam fork Validator codec limit none) :
     ForkList .glamsterdam post α limit none :=
   ⟨Array.replicate validators.data.size 0, withinBound_forkLimit_none fun before => by
-    simpa using validators.size_le (Nat.lt_trans upgrade before)⟩
+    simpa using RootedForkList.size_le validators (Nat.lt_trans upgrade before)⟩
 
 /-- The state of a later fork before Gloas, with the fields of a state of an earlier fork.
 
@@ -108,6 +107,7 @@ def carryFields (config : Config) (post : Fork) {fork : Fork} (pre : BeaconState
     (upgrade : fork < post) (before : post < .glamsterdam) : BeaconState preset post :=
   have early : fork < .glamsterdam := Nat.lt_trans upgrade before
   have beforeHeze : fork < .hegota := Nat.lt_trans early (by decide)
+  have beforePq : fork < .pq := Nat.lt_trans early (by decide)
   -- The new values are built here, once, so that a read of a field does not build them again.
   let previousEpochParticipation : EpochParticipation preset post :=
     if altair : .altair ≤ fork then carryList upgrade (pre.previousEpochParticipation altair)
@@ -119,10 +119,10 @@ def carryFields (config : Config) (post : Fork) {fork : Fork} (pre : BeaconState
     if altair : .altair ≤ fork then carryList upgrade (pre.inactivityScores altair)
     else zeroPerValidator upgrade pre.validators
   let currentSyncCommittee :=
-    if altair : .altair ≤ fork then pre.currentSyncCommittee altair
+    if altair : .altair ≤ fork then pre.currentSyncCommittee ⟨altair, beforePq⟩
     else .of (SyncCommittee.empty preset)
   let nextSyncCommittee :=
-    if altair : .altair ≤ fork then pre.nextSyncCommittee altair
+    if altair : .altair ≤ fork then pre.nextSyncCommittee ⟨altair, beforePq⟩
     else .of (SyncCommittee.empty preset)
   let latestExecutionPayloadHeader :=
     if bellatrix : .bellatrix ≤ fork then
@@ -203,12 +203,22 @@ def carryFields (config : Config) (post : Fork) {fork : Fork} (pre : BeaconState
     builderPendingWithdrawals := fun gloas => absurd gloas (Nat.not_le_of_lt before)
     latestExecutionPayloadBid := fun gloas => absurd gloas (Nat.not_le_of_lt before)
     payloadExpectedWithdrawals := fun gloas => absurd gloas (Nat.not_le_of_lt before)
-    ptcWindow := fun gloas => absurd gloas (Nat.not_le_of_lt before) }
+    ptcWindow := fun gloas => absurd gloas (Nat.not_le_of_lt before)
+    validatorPqRegistrations := fun heze =>
+      absurd (Nat.le_trans (by decide) heze.1) (Nat.not_le_of_lt before)
+    builderPqRegistrations := fun heze =>
+      absurd (Nat.le_trans (by decide) heze.1) (Nat.not_le_of_lt before)
+    validatorPreregistrations := fun pq =>
+      absurd (Nat.le_trans (by decide) pq) (Nat.not_le_of_lt before)
+    builderPreregistrations := fun pq =>
+      absurd (Nat.le_trans (by decide) pq) (Nat.not_le_of_lt before)
+    aggregationCommitteeWindow := fun pq =>
+      absurd (Nat.le_trans (by decide) pq) (Nat.not_le_of_lt before) }
 
 /-- From Altair: the state with the flags that one pending attestation of Phase 0 earned.
 
 The attestation earns the flags of its source, target and head, at its inclusion delay. -/
-def translateAttestation {fork : Fork} (state : BeaconState preset fork)
+def translateAttestation (config : Config) {fork : Fork} (state : BeaconState preset fork)
     (altair : .altair ≤ fork) (attestation : PendingAttestation preset) :
     Except TransitionError (BeaconState preset fork) := do
   -- The flags that its data earn at its inclusion delay.
@@ -217,7 +227,7 @@ def translateAttestation {fork : Fork} (state : BeaconState preset fork)
   let flags ← liftAccessor (getAttestationParticipationFlagIndices state attestation.data
     attestation.inclusionDelay state.latestBlockHeader.slot)
   -- Each member of its committee whose bit is set gets those flags for the previous epoch.
-  let attesters ← liftAccessor (getPendingAttestingIndices state attestation)
+  let attesters ← liftAccessor (getPendingAttestingIndices config state attestation)
   let participation ← attesters.foldlM (init := state.previousEpochParticipation altair)
     fun participation index => do
       if inside : index.toNat < participation.data.size then
@@ -234,7 +244,7 @@ def upgradeToAltair (config : Config) (pre : BeaconState preset .phase0) :
   let post := carryFields config .altair pre (by decide) (by decide)
   -- The pending attestations of the previous epoch become flags, in order.
   let post ← (pre.previousEpochAttestations (by decide)).data.foldlM
-    (fun state attestation => translateAttestation state (by decide) attestation) post
+    (fun state attestation => translateAttestation config state (by decide) attestation) post
   -- Both sync committees are then the next sync committee of that state.
   let committee := Rooted.of (← liftAccessor (getNextSyncCommittee post))
   return { post with
@@ -430,8 +440,7 @@ def upgradeBidToGloas (pre : BeaconState preset .fusaka) (requestsRoot : Root) :
     value := 0
     executionPayment := 0
     blobKzgCommitments := ⟨#[], withinBound_zero _⟩
-    executionRequestsRoot := requestsRoot
-    inclusionListBits := fun later => absurd later (by decide) }
+    executionRequestsRoot := requestsRoot }
 
 /-- The Gloas state of a Fulu state, with its fields carried over and the new fields added.
 
@@ -500,7 +509,12 @@ def upgradeGloasFields (config : Config) (pre : BeaconState preset .fusaka) (req
     builderPendingWithdrawals := fun _ => ⟨#[]⟩
     latestExecutionPayloadBid := fun _ => upgradeBidToGloas pre requestsRoot
     payloadExpectedWithdrawals := fun _ => ⟨#[], withinBound_zero _⟩
-    ptcWindow := fun _ => .ofVector (Vector.replicate _ (Vector.replicate _ 0)) }
+    ptcWindow := fun _ => .ofVector (Vector.replicate _ (Vector.replicate _ 0))
+    validatorPqRegistrations := fun heze => absurd heze.1 (by decide)
+    builderPqRegistrations := fun heze => absurd heze.1 (by decide)
+    validatorPreregistrations := fun pq => absurd pq (by decide)
+    builderPreregistrations := fun pq => absurd pq (by decide)
+    aggregationCommitteeWindow := fun pq => absurd pq (by decide) }
 
 /-- The Gloas state of a Fulu state, at the first slot of the fork epoch. -/
 def upgradeToGloas (config : Config) (checks : SignatureChecks) (pre : BeaconState preset .fusaka) :
@@ -509,7 +523,7 @@ def upgradeToGloas (config : Config) (checks : SignatureChecks) (pre : BeaconSta
   let requestsRoot ← liftSsz (SszType.hashTreeRoot (ExecutionRequests.empty preset .glamsterdam))
   let post := upgradeGloasFields config pre requestsRoot
   -- The window of payload committees is computed on the new state.
-  let window ← liftAccessor (initializePtcWindow post)
+  let window ← liftAccessor (initializePtcWindow config post)
   -- Then the pending deposits of builders become builders, as EIP-7732 specifies.
   onboardBuildersFromPendingDeposits config checks { post with ptcWindow := fun _ => window }
 
@@ -522,9 +536,15 @@ def toHezeList {α : Type} {limit : Nat} {progressive : Option Nat}
     rw [forkLimit_eq_of_switch (fork' := .glamsterdam) (by decide) (by decide)]
     exact list.bound⟩
 
-/-- The latest bid of a fresh Heze state: the Gloas bid, with no inclusion list seen. -/
-def upgradeBidToHeze (bid : ExecutionPayloadBid preset .glamsterdam) :
-    ExecutionPayloadBid preset .hegota :=
+/-- A list that keeps its limit from the switch on, as the same list at another fork. -/
+def carryLimited {fork post : Fork} {α : Type} {limit : Nat}
+    (list : ForkList .glamsterdam fork α limit (some limit)) :
+    ForkList .glamsterdam post α limit (some limit) :=
+  ⟨list.data, withinBound_forkLimit_same list.size_le_limit⟩
+
+/-- A bid as the same bid at a later fork, field by field. -/
+def carryBid {fork post : Fork} (_upgrade : fork < post) (bid : ExecutionPayloadBid preset fork) :
+    ExecutionPayloadBid preset post :=
   { parentBlockHash := bid.parentBlockHash
     parentBlockRoot := bid.parentBlockRoot
     blockHash := bid.blockHash
@@ -535,13 +555,17 @@ def upgradeBidToHeze (bid : ExecutionPayloadBid preset .glamsterdam) :
     slot := bid.slot
     value := bid.value
     executionPayment := bid.executionPayment
-    blobKzgCommitments := toHezeList bid.blobKzgCommitments
-    executionRequestsRoot := bid.executionRequestsRoot
-    inclusionListBits := fun _ => ⟨Vector.replicate _ false⟩ }
+    blobKzgCommitments := carryLimited bid.blobKzgCommitments
+    executionRequestsRoot := bid.executionRequestsRoot }
+
+/-- The latest bid of a fresh Heze state: the Gloas bid, field by field. -/
+def upgradeBidToHeze (bid : ExecutionPayloadBid preset .glamsterdam) :
+    ExecutionPayloadBid preset .hegota :=
+  carryBid (by decide) bid
 
 /-- The Heze state of a Gloas state, with the fields of the deposit contract removed.
 
-Every other field carries over, and the latest bid has no inclusion list bit set. -/
+The PQ data of validators and of builders starts empty, and every other field carries over. -/
 def upgradeHezeFields (config : Config) (pre : BeaconState preset .glamsterdam) :
     BeaconState preset .hegota :=
   { genesisTime := pre.genesisTime
@@ -596,7 +620,12 @@ def upgradeHezeFields (config : Config) (pre : BeaconState preset .glamsterdam) 
     latestExecutionPayloadBid := fun _ =>
       upgradeBidToHeze (pre.latestExecutionPayloadBid (by decide))
     payloadExpectedWithdrawals := fun _ => toHezeList (pre.payloadExpectedWithdrawals (by decide))
-    ptcWindow := fun _ => pre.ptcWindow (by decide) }
+    ptcWindow := fun _ => pre.ptcWindow (by decide)
+    validatorPqRegistrations := fun _ => ⟨#[]⟩
+    builderPqRegistrations := fun _ => ⟨#[]⟩
+    validatorPreregistrations := fun pq => absurd pq (by decide)
+    builderPreregistrations := fun pq => absurd pq (by decide)
+    aggregationCommitteeWindow := fun pq => absurd pq (by decide) }
 
 /-- The Heze state of a Gloas state, at the first slot of the fork epoch, which never fails. -/
 def upgradeToHeze (config : Config) (pre : BeaconState preset .glamsterdam) :
@@ -611,7 +640,7 @@ def upgradeToHeze (config : Config) (pre : BeaconState preset .glamsterdam) :
   --
   -- A network that starts at Fulu or later never sets the start index of the requests.
   --
-  -- The fields of the deposit contract go, and the others carry over.
+  -- The fields of the deposit contract go, the PQ data starts empty, and the others carry over.
   pure (upgradeHezeFields config pre)
 
 end EthLib.Consensus

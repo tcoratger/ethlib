@@ -39,7 +39,7 @@ A node checks an envelope against the state after its block, before it trusts th
 
 namespace EthLib.Consensus
 
-open Base Cryptography.Bls Serialization.Ssz.SszType
+open Base Cryptography.Bls Serialization.Ssz.SszType Cryptography.Xmss
 
 variable {preset : Preset} {fork : Base.Fork}
 
@@ -57,26 +57,31 @@ def verifyExecutionPayloadBidSignature (config : Config) (checks : SignatureChec
   -- The signature verifies under the key of the builder of the bid.
   let builder ← liftAccessor (getBuilder state gloas signed.message.builderIndex)
   let signingRoot ← builderSigningRoot config state signed.message
-  return checks.verify builder.pubkey (bytesOfVector signingRoot)
-    signed.signature
+  -- Before PQ its BLS key, from PQ its leanXMSS key.
+  return checks.verifyAt builder.pubkey builder.xmssPubkey signingRoot signed.signature
+    signed.xmssSignature
 
-/-- The key that signs an envelope. -/
+/-- The keys that sign an envelope: the BLS key, then the leanXMSS key. -/
 def envelopeSignerKey (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork)
-    (builderIndex : BuilderIndex) : Except TransitionError BLSPubkey :=
-  -- For a self-build, the key of the proposer of the latest block.
-  if builderIndex = BUILDER_INDEX_SELF_BUILD then
-    return (← liftAccessor (getValidator state state.latestBlockHeader.proposerIndex)).pubkey
-  -- Else the key of the builder.
-  else return (← liftAccessor (getBuilder state gloas builderIndex)).pubkey
+    (builderIndex : BuilderIndex) : Except TransitionError (BLSPubkey × XMSSPubkey) :=
+  -- For a self-build, the keys of the proposer of the latest block.
+  if builderIndex = BUILDER_INDEX_SELF_BUILD then do
+    let proposer ← liftAccessor (getValidator state state.latestBlockHeader.proposerIndex)
+    return (proposer.pubkey, proposer.xmssPubkey)
+  -- Else the keys of the builder.
+  else do
+    let builder ← liftAccessor (getBuilder state gloas builderIndex)
+    return (builder.pubkey, builder.xmssPubkey)
 
 /-- Whether a signed envelope carries the signature of its signer, in the current epoch. -/
 def verifyExecutionPayloadEnvelopeSignature (config : Config) (checks : SignatureChecks)
     (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork)
     (signed : SignedExecutionPayloadEnvelope preset fork) : Except TransitionError Bool := do
   -- The signature verifies under the key of the signer, in the current epoch.
-  let pubkey ← envelopeSignerKey state gloas signed.message.builderIndex
+  let (pubkey, xmssPubkey) ← envelopeSignerKey state gloas signed.message.builderIndex
   let signingRoot ← builderSigningRoot config state signed.message
-  return checks.verify pubkey (bytesOfVector signingRoot) signed.signature
+  -- Before PQ its BLS key, from PQ its leanXMSS key.
+  return checks.verifyAt pubkey xmssPubkey signingRoot signed.signature signed.xmssSignature
 
 /-- From Gloas: the payload request of an envelope, for the execution layer.
 
@@ -91,9 +96,50 @@ def ExecutionPayloadEnvelope.newPayloadRequest (envelope : ExecutionPayloadEnvel
   parentBeaconBlockRoot _ := envelope.parentBeaconBlockRoot
   executionRequests _ := envelope.executionRequests
 
+/-- From Gloas: check that an envelope matches a block, the parent of that block, and its bid.
+
+The caller gives the root and slot of the block, the root of its parent, and the hash to extend.
+
+The checks run in the order of the specification, and the first that fails gives the error.
+
+[EIP-7732] states these checks.
+
+[EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#state-transition
+-/
+def checkEnvelopeMatchesBlock (gloas : .glamsterdam ≤ fork)
+    (envelope : ExecutionPayloadEnvelope preset fork) (beaconBlockRoot : Root) (slot : Slot)
+    (parentBeaconBlockRoot : Root) (parentBlockHash : Hash32)
+    (bid : ExecutionPayloadBid preset fork) : Except TransitionError Unit := do
+  let payload := envelope.payload
+  -- It agrees with the bid on the builder and the gas limit.
+  ensure (envelope.builderIndex = bid.builderIndex)
+    (.envelopeWrongBuilder envelope.builderIndex bid.builderIndex)
+  ensure (payload.gasLimit = bid.gasLimit) (.wrongPayloadGasLimit payload.gasLimit bid.gasLimit)
+  -- Its payload is for the slot of the block.
+  ensure (payload.slotNumber gloas = slot) (.wrongPayloadSlot (payload.slotNumber gloas) slot)
+  -- It names the block, and the parent of the block.
+  ensure (envelope.beaconBlockRoot = beaconBlockRoot)
+    (.envelopeWrongBlockRoot envelope.beaconBlockRoot beaconBlockRoot)
+  ensure (envelope.parentBeaconBlockRoot = parentBeaconBlockRoot)
+    (.envelopeWrongParentRoot envelope.parentBeaconBlockRoot parentBeaconBlockRoot)
+  -- It agrees with the bid on the RANDAO mix and the block hash.
+  ensure (payload.prevRandao = bid.prevRandao)
+    (.wrongPayloadRandao payload.prevRandao bid.prevRandao)
+  ensure (payload.blockHash = bid.blockHash)
+    (.wrongPayloadBlockHash payload.blockHash bid.blockHash)
+  -- Its payload extends the given block hash.
+  ensure (payload.parentHash = parentBlockHash)
+    (.wrongPayloadParentHash payload.parentHash parentBlockHash)
+  -- It agrees with the bid on the root of its requests.
+  let requestsRoot ← liftSsz (hashTreeRoot envelope.executionRequests)
+  ensure (requestsRoot = bid.executionRequestsRoot)
+    (.wrongPayloadRequestsRoot requestsRoot bid.executionRequestsRoot)
+
 /-- From Gloas: check an envelope against the state after its block.
 
 [EIP-7732] makes this a pure check: the beacon state changes only at the next block.
+
+The signature is checked after the timestamp and the withdrawals, before the execution layer.
 
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#state-transition
 -/
@@ -103,36 +149,13 @@ def verifyExecutionPayloadEnvelope (config : Config) (checks : SignatureChecks)
     Except TransitionError Unit := do
   let envelope := signed.message
   let payload := envelope.payload
-  -- The signature of its signer verifies.
-  let signatureValid ← verifyExecutionPayloadEnvelopeSignature config checks state gloas signed
-  ensure (signatureValid = true)
-    (.invalidEnvelopeSignature envelope.builderIndex envelope.beaconBlockRoot)
-  -- It names the latest block, whose header takes the root of the state as its state root.
+  -- The latest block, whose header takes the root of the state as its state root.
   let stateRoot ← liftSsz (hashTreeRoot state)
   let blockRoot ← liftSsz (hashTreeRoot { state.latestBlockHeader with stateRoot })
-  ensure (envelope.beaconBlockRoot = blockRoot)
-    (.envelopeWrongBlockRoot envelope.beaconBlockRoot blockRoot)
-  -- It names the parent of that block.
-  ensure (envelope.parentBeaconBlockRoot = state.latestBlockHeader.parentRoot)
-    (.envelopeWrongParentRoot envelope.parentBeaconBlockRoot state.latestBlockHeader.parentRoot)
-  -- It agrees with the bid of that block on the builder, the RANDAO mix and the gas limit.
+  -- It matches that block at the slot of the state, its parent, the latest block hash and the bid.
   let bid := state.latestExecutionPayloadBid gloas
-  ensure (envelope.builderIndex = bid.builderIndex)
-    (.envelopeWrongBuilder envelope.builderIndex bid.builderIndex)
-  ensure (payload.prevRandao = bid.prevRandao)
-    (.wrongPayloadRandao payload.prevRandao bid.prevRandao)
-  ensure (payload.gasLimit = bid.gasLimit) (.wrongPayloadGasLimit payload.gasLimit bid.gasLimit)
-  -- It agrees on the block hash and on the root of the requests.
-  ensure (payload.blockHash = bid.blockHash)
-    (.wrongPayloadBlockHash payload.blockHash bid.blockHash)
-  let requestsRoot ← liftSsz (hashTreeRoot envelope.executionRequests)
-  ensure (requestsRoot = bid.executionRequestsRoot)
-    (.wrongPayloadRequestsRoot requestsRoot bid.executionRequestsRoot)
-  -- The payload is for the slot of the state, and extends the latest block hash.
-  ensure (payload.slotNumber gloas = state.slot)
-    (.wrongPayloadSlot (payload.slotNumber gloas) state.slot)
-  ensure (payload.parentHash = state.latestBlockHash gloas)
-    (.wrongPayloadParentHash payload.parentHash (state.latestBlockHash gloas))
+  checkEnvelopeMatchesBlock gloas envelope blockRoot state.slot state.latestBlockHeader.parentRoot
+    (state.latestBlockHash gloas) bid
   -- Its timestamp is the time of the slot.
   let time ← liftAccessor (liftArith (computeTimeAtSlot config state.genesisTime state.slot))
   ensure (payload.timestamp = time) (.wrongPayloadTimestamp payload.timestamp time)
@@ -144,6 +167,10 @@ def verifyExecutionPayloadEnvelope (config : Config) (checks : SignatureChecks)
   let expected := (state.payloadExpectedWithdrawals gloas).data
   ensure (withdrawalsRoot = expectedRoot)
     (.wrongWithdrawals (firstDifference carried expected) carried.size expected.size)
+  -- The signature of its signer verifies.
+  let signatureValid ← verifyExecutionPayloadEnvelopeSignature config checks state gloas signed
+  ensure (signatureValid = true)
+    (.invalidEnvelopeSignature envelope.builderIndex envelope.beaconBlockRoot)
   -- The versioned hashes come from the commitments of the bid.
   --
   -- A request holds at most `MAX_BLOB_COMMITMENTS_PER_BLOCK` of them.
@@ -166,17 +193,27 @@ def bidPaymentPosition (preset : Preset) (slot : Slot) :
     return ⟨preset.SLOTS_PER_EPOCH.toNat + (slot % preset.SLOTS_PER_EPOCH).toNat, by
       have := toNat_mod_lt (i := slot) nonzero; omega⟩
 
+/-- Whether a bid carries the empty signature of a self-build.
+
+Before PQ it is the point at infinity, from PQ the leanXMSS signature of zero bytes only. -/
+def SignedExecutionPayloadBid.signatureEmpty (signed : SignedExecutionPayloadBid preset fork) :
+    Bool :=
+  -- Before PQ: the BLS point at infinity, as EIP-7732 specifies.
+  if before : fork < .pq then signed.signature before == Signatures.G2_POINT_AT_INFINITY
+  -- From PQ: the leanXMSS signature of zero bytes only.
+  else signed.xmssSignature (Nat.le_of_not_lt before) == Vector.replicate _ 0
+
 /-- The checks of the builder of a bid. -/
 def checkBidBuilder (config : Config) (checks : SignatureChecks)
     (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork)
     (signed : SignedExecutionPayloadBid preset fork) : Except TransitionError Unit := do
   let bid := signed.message
   let builder := bid.builderIndex
-  -- A self-built bid has a value of 0 and the point at infinity as its signature.
+  -- A self-built bid has a value of 0 and the empty signature.
   --
   -- EIP-7732 specifies it.
   if builder = BUILDER_INDEX_SELF_BUILD then
-    ensure (bid.value = 0 ∧ signed.signature = Signatures.G2_POINT_AT_INFINITY)
+    ensure (bid.value = 0 ∧ signed.signatureEmpty = true)
       (.selfBuildBidPaid bid.value)
   else
     -- Otherwise the builder is active.

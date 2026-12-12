@@ -47,29 +47,31 @@ theorem not_since_of_before_altair {added : Base.Fork} (before : fork < .altair)
 
 /-- The empty body of a block before Altair, whose root the empty genesis header holds. -/
 def emptyBody (before : fork < .altair) : BeaconBlockBody preset fork where
-  randaoReveal := Vector.replicate 96 0
+  randaoReveal := fun _ => Vector.replicate 96 0
+  vrfReveal := fun since => (not_since_of_before_altair before (by decide) since).elim
   eth1Data := fun _ => ⟨Vector.replicate 32 0, 0, Vector.replicate 32 0⟩
   graffiti := Vector.replicate 32 0
   proposerSlashings := ⟨#[], withinBound_zero _⟩
   attesterSlashings := ⟨#[], withinBound_zero _⟩
   attestations := ⟨#[], withinBound_zero _⟩
   deposits := fun _ => ⟨#[], withinBound_zero _⟩
-  voluntaryExits := ⟨#[], withinBound_zero _⟩
-  syncAggregate := fun since => (not_since_of_before_altair before (by decide) since).elim
+  voluntaryExits := fun _ => ⟨#[], withinBound_zero _⟩
+  syncAggregate := fun during => (not_since_of_before_altair before (by decide) during.1).elim
   executionPayload := fun during =>
     (not_since_of_before_altair before (by decide) during.1).elim
-  blsToExecutionChanges := fun since =>
-    (not_since_of_before_altair before (by decide) since).elim
+  blsToExecutionChanges := fun during =>
+    (not_since_of_before_altair before (by decide) during.1).elim
   blobKzgCommitments := fun during =>
     (not_since_of_before_altair before (by decide) during.1).elim
   executionRequests := fun during =>
     (not_since_of_before_altair before (by decide) during.1).elim
   signedExecutionPayloadBid := fun since =>
     (not_since_of_before_altair before (by decide) since).elim
-  payloadAttestations := fun since =>
-    (not_since_of_before_altair before (by decide) since).elim
+  payloadAttestations := fun during =>
+    (not_since_of_before_altair before (by decide) during.1).elim
   parentExecutionRequests := fun since =>
     (not_since_of_before_altair before (by decide) since).elim
+  proof := fun since => (not_since_of_before_altair before (by decide) since).elim
 
 /-- The empty state before Altair from which genesis starts.
 
@@ -109,8 +111,9 @@ def emptyGenesisState (config : Config) (before : fork < .altair) (genesisTime :
   currentJustifiedCheckpoint := ⟨GENESIS_EPOCH, Vector.replicate 32 0⟩
   finalizedCheckpoint := ⟨GENESIS_EPOCH, Vector.replicate 32 0⟩
   inactivityScores := fun since => (not_since_of_before_altair before (by decide) since).elim
-  currentSyncCommittee := fun since => (not_since_of_before_altair before (by decide) since).elim
-  nextSyncCommittee := fun since => (not_since_of_before_altair before (by decide) since).elim
+  currentSyncCommittee := fun during =>
+    (not_since_of_before_altair before (by decide) during.1).elim
+  nextSyncCommittee := fun during => (not_since_of_before_altair before (by decide) during.1).elim
   latestExecutionPayloadHeader := fun during =>
     (not_since_of_before_altair before (by decide) during.1).elim
   latestBlockHash := fun since => (not_since_of_before_altair before (by decide) since).elim
@@ -148,6 +151,15 @@ def emptyGenesisState (config : Config) (before : fork < .altair) (genesisTime :
   payloadExpectedWithdrawals := fun since =>
     (not_since_of_before_altair before (by decide) since).elim
   ptcWindow := fun since => (not_since_of_before_altair before (by decide) since).elim
+  validatorPqRegistrations := fun during =>
+    (not_since_of_before_altair before (by decide) during.1).elim
+  builderPqRegistrations := fun during =>
+    (not_since_of_before_altair before (by decide) during.1).elim
+  validatorPreregistrations := fun since =>
+    (not_since_of_before_altair before (by decide) since).elim
+  builderPreregistrations := fun since => (not_since_of_before_altair before (by decide) since).elim
+  aggregationCommitteeWindow := fun since =>
+    (not_since_of_before_altair before (by decide) since).elim
 
 /-- The largest number of deposits that the deposit contract holds: two to the depth of its tree.
 -/

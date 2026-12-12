@@ -73,7 +73,7 @@ structure SubmitContext (preset : Preset) (fork : Fork) where
   /-- From Gloas: the hash of the execution header of the payload of an envelope. -/
   blockHashOf : BlockHashOf preset fork
   /-- The fork choice store of the node. -/
-  store : Store preset fork
+  store : Store preset
   /-- The statuses of the payloads that the execution layer judged. -/
   statuses : PayloadStatuses
   /-- The time of the request, in milliseconds since the Unix epoch. -/
@@ -142,21 +142,22 @@ The node then validates the item on subnet 0. -/
 /-- The subnet of the committee of an index, at the slot and the target epoch of a vote. -/
 def voteSubnet (context : SubmitContext preset fork) (data : AttestationData)
     (index : CommitteeIndex) : UInt64 :=
-  match context.store.headState context.config with
+  match context.store.headState context.config fork context.checks with
   -- Subnet 0 when the head state cannot be computed.
   | .error _ => 0
   | .ok state =>
     -- The head state gives the number of committees per slot of the target epoch.
-    let committees := getCommitteeCountPerSlot state data.target.epoch
+    let committees := getCommitteeCountPerSlot context.config state data.target.epoch
     -- The source: the appropriate subnet, that of the committee of the index at the slot.
     --
     -- Subnet 0 when it cannot be computed.
-    (computeSubnetForAttestation preset context.config committees data.slot index).toOption.getD 0
+    (computeSubnetForAttestation preset context.config fork committees data.slot
+      index).toOption.getD 0
 
 /-- From Altair: the subnets of the seats of the validator of a message, once each, in order. -/
 def syncSubnets (context : SubmitContext preset fork) (altair : .altair ≤ fork)
     (message : SyncCommitteeMessage) : List UInt64 :=
-  match context.store.headState context.config with
+  match context.store.headState context.config fork context.checks with
   -- Subnet 0 alone when the head state cannot be computed.
   | .error _ => [0]
   | .ok state =>
@@ -175,11 +176,11 @@ inductive PoolRequest (preset : Preset) (fork : Fork) where
   /-- Before Electra: attestations. -/
   | attestations (early : fork < .pectra) (items : List (Attestation preset fork))
   /-- From Electra: single attestations. -/
-  | singleAttestations (electra : .pectra ≤ fork) (items : List SingleAttestation)
+  | singleAttestations (electra : .pectra ≤ fork) (items : List (SingleAttestation fork))
   /-- One attester slashing. -/
   | attesterSlashing (slashing : AttesterSlashing preset fork)
   /-- One proposer slashing. -/
-  | proposerSlashing (slashing : ProposerSlashing)
+  | proposerSlashing (slashing : ProposerSlashing fork)
   /-- One voluntary exit. -/
   | voluntaryExit (signed : SignedVoluntaryExit)
   /-- From Capella: changes of withdrawal credentials. -/
@@ -187,14 +188,16 @@ inductive PoolRequest (preset : Preset) (fork : Fork) where
   /-- From Altair: sync committee messages. -/
   | syncCommitteeMessages (altair : .altair ≤ fork) (items : List SyncCommitteeMessage)
   /-- From Gloas: payload votes. -/
-  | payloadAttestations (gloas : .glamsterdam ≤ fork) (items : List PayloadAttestationMessage)
+  | payloadAttestations (gloas : .glamsterdam ≤ fork)
+    (items : List (PayloadAttestationMessage fork))
   /-- Aggregates. -/
   | aggregateAndProofs (items : List (SignedAggregateAndProof preset fork))
   /-- From Altair: contributions. -/
   | contributionAndProofs (altair : .altair ≤ fork)
     (items : List (SignedContributionAndProof preset))
   /-- From Gloas: preferences of proposers. -/
-  | proposerPreferences (gloas : .glamsterdam ≤ fork) (items : List SignedProposerPreferences)
+  | proposerPreferences (gloas : .glamsterdam ≤ fork)
+    (items : List (SignedProposerPreferences fork))
   /-- From Gloas: one bid of a builder. -/
   | executionPayloadBid (gloas : .glamsterdam ≤ fork) (bid : SignedExecutionPayloadBid preset fork)
 

@@ -22,12 +22,17 @@ The source exits, and its balance moves once it can withdraw.
 
 A request with one key for both source and target switches that validator to compounding instead.
 
+From PQ the execution layer also requests voluntary exits, by the leanXMSS key of the validator.
+
+[EIP-8531] adds those requests.
+
 A request that fails a condition changes nothing.
 
 A 64-bit overflow is an error, and so is a known key at a position of `2^64` or more.
 
 [EIP-7002]: https://eips.ethereum.org/EIPS/eip-7002#consensus-layer
 [EIP-7251]: https://eips.ethereum.org/EIPS/eip-7251#consensus-layer-1
+[EIP-8531]: https://github.com/ethereum/EIPs/blob/caebdb20acad081f068a882f6b834838aa5fe421/EIPS/eip-8531.md#consensus-layer
 -/
 
 @[expose] public section
@@ -114,6 +119,29 @@ def processWithdrawalRequest (config : Config) (state : BeaconState preset fork)
   -- Any other amount asks for a partial withdrawal.
   else requestPartialWithdrawal config state electra index validator request.amount owed
 
+/-- From PQ: the state after a voluntary exit request.
+
+The system contract checked the signature of the exit, so the request carries none.
+
+[EIP-8531] gives the checks below, which leave the state unchanged when one fails.
+
+A known key at a position of `2^64` or more is an overflow.
+
+[EIP-8531]: https://github.com/ethereum/EIPs/blob/caebdb20acad081f068a882f6b834838aa5fe421/EIPS/eip-8531.md#request-processing -/
+def processVoluntaryExitRequest (config : Config) (state : BeaconState preset fork)
+    (pq : .pq ≤ fork) (request : VoluntaryExitRequest) :
+    Except TransitionError (BeaconState preset fork) := do
+  have electra : .pectra ≤ fork := Nat.le_trans (by decide) pq
+  -- The key is that of a validator, in the request form that the registry holds from PQ.
+  let some position := findValidatorByPubkey state (requestPubkey request.pubkey) | return state
+  let index ← liftAccessor (liftArith (ofNatChecked position.val))
+  -- It is active, its exit epoch is `FAR_FUTURE_EPOCH`, and it has been active long enough.
+  unless ← canRequestWithdrawal config state state.validators.data[position] do return state
+  -- No partial withdrawal of it waits.
+  unless (← liftAccessor (getPendingBalanceToWithdraw state electra index)) = 0 do return state
+  -- It then starts to exit.
+  liftAccessor (initiateValidatorExit config state index)
+
 /-- From Electra: whether a validator may switch to compounding credentials on a request. -/
 def isValidSwitchToCompoundingRequest (state : BeaconState preset fork)
     (request : ConsolidationRequest) (validator : Validator) : Bool :=
@@ -141,7 +169,9 @@ def queueConsolidation (config : Config) (state : BeaconState preset fork)
   -- The consolidation then waits in the queue.
   let pending ← liftAccessor (appendWithinLimit (state.pendingConsolidations electra)
     ⟨sourceIndex, targetIndex⟩)
-  return { state with pendingConsolidations := fun _ => pending }
+  -- From Heze the PQ registration of the source goes.
+  return removeValidatorPqRegistration { state with pendingConsolidations := fun _ => pending }
+    sourceIndex
 
 /-- From Electra: the state after a consolidation request.
 

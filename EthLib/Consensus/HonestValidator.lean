@@ -7,6 +7,7 @@ public import EthLib.Consensus.Gossip.SyncCommittee
 public import EthLib.Consensus.Mutators
 public import EthLib.Consensus.PayloadTimeliness
 public import EthLib.Cryptography.Bls.Signatures
+public import EthLib.Cryptography.Xmss.Leaves
 
 /-!
 # `Consensus.HonestValidator`
@@ -21,7 +22,11 @@ From Altair, it finds whether it serves on a sync committee, and on which subnet
 
 From Gloas, it finds the slot of its payload timeliness committee, and the slots it will propose.
 
-Each message it sends carries its BLS signature of the message's signing root.
+Each message it sends carries its signature of the message's signing root.
+
+The signature is BLS before PQ, and leanXMSS from PQ.
+
+From PQ each kind of message signs at its own leaves of the leanXMSS tree.
 
 The root joins the root of the message with a domain of a kind of message, a fork and a chain.
 
@@ -44,10 +49,6 @@ The later forks, up to Heze, change none of these duties and only add others.
 
 Gloas adds the payload timeliness duties and the preferences of proposers.
 
-Heze adds the inclusion list committee and the signed inclusion list.
-
-It also adds the view of the lists that a proposer and a builder put in the payload and the bid.
-
 The steps that read the network or the execution layer are not specified here.
 
 The choice of a head is one of them.
@@ -57,7 +58,7 @@ The choice of a head is one of them.
 
 namespace EthLib.Consensus
 
-open Base Uint64 Cryptography.Bls Serialization.Ssz
+open Base Uint64 Cryptography.Bls Serialization.Ssz Cryptography.Xmss
 
 variable {preset : Preset} {fork : Base.Fork}
 
@@ -97,10 +98,10 @@ inductive ValidatorDutyError where
   | pendingPayloadStatus (slot headSlot : Slot)
   /-- The aggregate signature is the point at infinity, so the aggregate is not broadcast. -/
   | aggregateAtInfinity
-  /-- From Heze: an inclusion list holds more transactions than a payload may.
-
-  The error gives the count of transactions, then the limit. -/
-  | tooManyTransactions (count limit : Nat)
+  /-- A step of the state transition fails. -/
+  | transition (error : TransitionError)
+  /-- From PQ: a STARK proof has more bytes than the limit of a proof. -/
+  | proofTooLarge (size limit : Nat)
 
 /-- The code of an error at the C boundary, one for each constructor. -/
 def ValidatorDutyError.code : ValidatorDutyError → UInt32
@@ -118,7 +119,8 @@ def ValidatorDutyError.code : ValidatorDutyError → UInt32
   | .indexOutOfRange .. => 12
   | .pendingPayloadStatus .. => 13
   | .aggregateAtInfinity => 14
-  | .tooManyTransactions .. => 15
+  | .transition _ => 15
+  | .proofTooLarge .. => 16
 
 /-- The message of an error, with the values that its check compared. -/
 instance : ToString ValidatorDutyError where
@@ -145,8 +147,8 @@ instance : ToString ValidatorDutyError where
       s!"the head block at slot {headSlot}, not the slot {slot} of the vote, " ++
         "has a pending payload status"
     | .aggregateAtInfinity => "the aggregate signature is the point at infinity"
-    | .tooManyTransactions count limit =>
-      s!"{count} inclusion list transactions exceed the limit {limit}"
+    | .transition error => s!"state transition: {error}"
+    | .proofTooLarge size limit => s!"the proof of {size} bytes exceeds the limit {limit}"
 
 /-! ## Assignments -/
 
@@ -174,12 +176,12 @@ def findCommitteeOf (preset : Preset) (validatorIndex : ValidatorIndex) (perSlot
     findCommitteeOf preset validatorIndex perSlot active shuffled rest
 
 /-- The slots of an epoch, each with the indices of its committees, in order. -/
-def committeePositions (state : BeaconState preset fork) (epoch : Epoch) :
+def committeePositions (config : Config) (state : BeaconState preset fork) (epoch : Epoch) :
     Except ValidatorDutyError (List (Slot × CommitteeIndex)) := do
   -- The `SLOTS_PER_EPOCH` slots of the epoch `e`, from slot `e * SLOTS_PER_EPOCH`.
   let slots ← (epochSlots preset epoch).mapError .arith
   -- The count `c` of committees per slot in `e`.
-  let perSlot := getCommitteeCountPerSlot state epoch
+  let perSlot := getCommitteeCountPerSlot config state epoch
   -- Each slot with each index `i`, for `0 ≤ i < c`, slot by slot.
   return slots.flatMap fun slot =>
     (List.range perSlot.toNat).map fun index => (slot, index.toUInt64)
@@ -195,14 +197,14 @@ It also fails when a committee it reads, up to the one with the validator, has n
 It fails too when the next epoch, the first slot or that slot plus an epoch overflows 64 bits.
 
 The committees share one shuffle of the active validators, computed at most once per call. -/
-def getCommitteeAssignment (state : BeaconState preset fork) (epoch : Epoch)
+def getCommitteeAssignment (config : Config) (state : BeaconState preset fork) (epoch : Epoch)
     (validatorIndex : ValidatorIndex) :
     Except ValidatorDutyError (Option (Array ValidatorIndex × CommitteeIndex × Slot)) := do
   -- Let `e` be the epoch asked, and `n = c + 1` for the current epoch `c`.
   let nextEpoch ← (addChecked (getCurrentEpoch state) 1).mapError .arith
   -- `e ≤ n`, since the committees of later epochs are not known yet.
   if epoch ≤ nextEpoch then
-    match ← committeePositions state epoch with
+    match ← committeePositions config state epoch with
     -- Only a preset with no slot in an epoch lists no committee.
     --
     -- There a failing shuffle would turn the empty answer into an error, so it is not read.
@@ -215,8 +217,8 @@ def getCommitteeAssignment (state : BeaconState preset fork) (epoch : Epoch)
     | positions@(_ :: _) =>
       let (active, shuffled) ← (attesterShuffle state epoch).mapError .accessor
       -- The first committee of `e` that holds the validator, slot by slot and index by index.
-      findCommitteeOf preset validatorIndex (getCommitteeCountPerSlot state epoch) active shuffled
-        positions
+      findCommitteeOf preset validatorIndex (getCommitteeCountPerSlot config state epoch) active
+        shuffled positions
   -- An epoch after `n` is an error.
   else throw (.epochTooFar epoch nextEpoch)
 
@@ -281,25 +283,29 @@ def getUpcomingProposalSlots (state : BeaconState preset fork) (gloas : .glamste
 
 /-- From Altair: whether a validator serves on the sync committee of the period of an epoch.
 
-It fails for a period other than the current one or the next. -/
+It fails for a period other than the current one or the next.
+
+From PQ there is no sync committee, so no validator serves on one. -/
 def isAssignedToSyncCommittee (state : BeaconState preset fork) (altair : .altair ≤ fork)
     (epoch : Epoch) (validatorIndex : ValidatorIndex) : Except ValidatorDutyError Bool := do
-  -- The period `p = floor(e / EPOCHS_PER_SYNC_COMMITTEE_PERIOD)` of the epoch `e`.
-  let period := computeSyncCommitteePeriod preset epoch
-  -- The period `q` of the current epoch.
-  let currentPeriod := computeSyncCommitteePeriod preset (getCurrentEpoch state)
-  -- `p` is `q` or `q + 1`, since the state holds only those two committees.
-  let nextPeriod ← (addChecked currentPeriod 1).mapError .arith
-  unless period = currentPeriod ∨ period = nextPeriod do
-    throw (.periodOutOfRange period currentPeriod)
-  -- The key of the validator.
-  let pubkey := (← (getValidator state validatorIndex).mapError .accessor).pubkey
-  -- In period `q` the key is in the current committee.
-  if period = currentPeriod then
-    return (state.currentSyncCommittee altair).value.pubkeys.contains pubkey
-  -- In period `q + 1` the key is in the next committee.
-  else
-    return (state.nextSyncCommittee altair).value.pubkeys.contains pubkey
+  if early : fork < .pq then
+    -- The period `p = floor(e / EPOCHS_PER_SYNC_COMMITTEE_PERIOD)` of the epoch `e`.
+    let period := computeSyncCommitteePeriod preset epoch
+    -- The period `q` of the current epoch.
+    let currentPeriod := computeSyncCommitteePeriod preset (getCurrentEpoch state)
+    -- `p` is `q` or `q + 1`, since the state holds only those two committees.
+    let nextPeriod ← (addChecked currentPeriod 1).mapError .arith
+    unless period = currentPeriod ∨ period = nextPeriod do
+      throw (.periodOutOfRange period currentPeriod)
+    -- The key of the validator.
+    let pubkey := (← (getValidator state validatorIndex).mapError .accessor).pubkey
+    -- In period `q` the key is in the current committee.
+    if period = currentPeriod then
+      return (state.currentSyncCommittee ⟨altair, early⟩).value.pubkeys.contains pubkey
+    -- In period `q + 1` the key is in the next committee.
+    else
+      return (state.nextSyncCommittee ⟨altair, early⟩).value.pubkeys.contains pubkey
+  else return false
 
 /-- From Altair: the sync committee subnets of a validator for its messages of a slot.
 
@@ -350,7 +356,21 @@ def signAtEpoch {α : Type} [SszType α] (config : Config) (state : BeaconState 
   let signingRoot ← (computeSigningRoot object domain).mapError .ssz
   (Signatures.sign key (bytesOfVector signingRoot)).mapError .bls
 
-/-- The RANDAO reveal of a block: the signature of the epoch of its slot. -/
+/-- From PQ: the leanXMSS signature of an object by a secret key, under a domain type at an epoch.
+
+It signs at the given leaf. -/
+def xmssSignAtEpoch {α : Type} [SszType α] (config : Config) (state : BeaconState preset fork)
+    (prover : XMSSProver) (domainType : DomainType) (epoch : Epoch) (object : α)
+    (leafIndex : UInt64) (key : Bytes32) : Except ValidatorDutyError XMSSSignature := do
+  -- The domain of the type at the epoch, from the state.
+  let domain ← (getDomain config state domainType (some epoch)).mapError .accessor
+  -- The leanXMSS signature of the signing root of the object under that domain, at the leaf.
+  let signingRoot ← (computeSigningRoot object domain).mapError .ssz
+  return prover.sign key leafIndex signingRoot
+
+/-- Before PQ: the RANDAO reveal of a block, the signature of the epoch of its slot.
+
+From PQ the reveal is the VRF reveal of the slot, which a BLS key does not make. -/
 def getEpochSignature (config : Config) (state : BeaconState preset fork)
     (block : BeaconBlock preset fork) (key : Signatures.SecretKey) :
     Except ValidatorDutyError BLSSignature :=
@@ -359,19 +379,43 @@ def getEpochSignature (config : Config) (state : BeaconState preset fork)
   -- The signature of `e` under the RANDAO domain at `e`.
   signAtEpoch config state DOMAIN_RANDAO epoch epoch key
 
-/-- The signature of a block by its proposer, in the epoch of its slot. -/
+/-- Before PQ: the signature of a block by its proposer, in the epoch of its slot.
+
+From PQ a block carries a leanXMSS signature, which a BLS key does not make. -/
 def getBlockSignature (config : Config) (state : BeaconState preset fork)
     (block : BeaconBlock preset fork) (key : Signatures.SecretKey) :
     Except ValidatorDutyError BLSSignature :=
   -- The signature of the block under the proposer domain at the epoch of its slot.
   signAtEpoch config state DOMAIN_BEACON_PROPOSER (computeEpochAtSlot preset block.slot) block key
 
-/-- The signature of attestation data, in its target epoch. -/
+/-- From PQ: the leanXMSS signature of a block by its proposer, in the epoch of its slot.
+
+It signs at the given leaf. -/
+def getBlockXmssSignature (config : Config) (state : BeaconState preset fork)
+    (prover : XMSSProver) (block : BeaconBlock preset fork) (key : Bytes32) (leafIndex : UInt64) :
+    Except ValidatorDutyError XMSSSignature :=
+  -- The signature under the proposer domain at the epoch of the slot.
+  xmssSignAtEpoch config state prover DOMAIN_BEACON_PROPOSER (computeEpochAtSlot preset block.slot)
+    block leafIndex key
+
+/-- Before PQ: the signature of attestation data, in its target epoch.
+
+From PQ attestation data carries a leanXMSS signature, which a BLS key does not make. -/
 def getAttestationSignature (config : Config) (state : BeaconState preset fork)
     (attestationData : AttestationData) (key : Signatures.SecretKey) :
     Except ValidatorDutyError BLSSignature :=
   -- The signature of the data under the attester domain at its target epoch.
   signAtEpoch config state DOMAIN_BEACON_ATTESTER attestationData.target.epoch attestationData key
+
+/-- From PQ: the leanXMSS signature of attestation data, in its target epoch.
+
+It signs at the given leaf. -/
+def getAttestationXmssSignature (config : Config) (state : BeaconState preset fork)
+    (prover : XMSSProver) (attestationData : AttestationData) (key : Bytes32)
+    (leafIndex : UInt64) : Except ValidatorDutyError XMSSSignature :=
+  -- The signature under the attester domain at the target epoch.
+  xmssSignAtEpoch config state prover DOMAIN_BEACON_ATTESTER attestationData.target.epoch
+    attestationData leafIndex key
 
 /-- The selection proof of a slot: the signature of the slot, in its epoch.
 
@@ -381,22 +425,68 @@ def getSlotSignature (config : Config) (state : BeaconState preset fork) (slot :
   -- The signature of the slot under the selection proof domain at the epoch of the slot.
   signAtEpoch config state DOMAIN_SELECTION_PROOF (computeEpochAtSlot preset slot) slot key
 
-/-- An aggregate with the index of its aggregator and its selection proof. -/
+/-- An aggregate with the index of its aggregator, and the proof that goes with it.
+
+Before PQ the proof is the selection proof of the slot of the aggregate, which the key signs.
+
+From PQ it is the given STARK proof of the signatures of its attesters, and the key signs nothing.
+-/
 def getAggregateAndProof (config : Config) (state : BeaconState preset fork)
     (aggregatorIndex : ValidatorIndex) (aggregate : Attestation preset fork)
-    (key : Signatures.SecretKey) : Except ValidatorDutyError (AggregateAndProof preset fork) := do
-  -- The aggregate and its aggregator, with the selection proof of the slot of the aggregate.
-  return {
-    aggregatorIndex, aggregate,
-    selectionProof := ← getSlotSignature config state aggregate.data.slot key }
+    (proof : Since .pq fork (AttestationProof preset)) (key : Signatures.SecretKey) :
+    Except ValidatorDutyError (AggregateAndProof preset fork) := do
+  -- Before PQ, the selection proof of the slot of the aggregate.
+  let selectionProof : Until .pq fork BLSSignature ← if before : fork < .pq then do
+      let signature ← getSlotSignature config state aggregate.data.slot key
+      pure fun _ => signature
+    else pure fun early => absurd early before
+  -- The aggregate and its aggregator, with that selection proof and the given STARK proof.
+  return { aggregatorIndex, aggregate, selectionProof, proof }
 
-/-- The signature of an aggregate and proof, in the epoch of the aggregate's slot. -/
+/-- Before PQ: the signature of an aggregate and proof, in the epoch of the aggregate's slot.
+
+From PQ the aggregate and proof carries a leanXMSS signature, which a BLS key does not make. -/
 def getAggregateAndProofSignature (config : Config) (state : BeaconState preset fork)
     (aggregateAndProof : AggregateAndProof preset fork) (key : Signatures.SecretKey) :
     Except ValidatorDutyError BLSSignature :=
   -- The signature under the aggregate and proof domain at the epoch of the aggregate's slot.
   signAtEpoch config state DOMAIN_AGGREGATE_AND_PROOF
     (computeEpochAtSlot preset aggregateAndProof.aggregate.data.slot) aggregateAndProof key
+
+/-- From PQ: the leanXMSS signature of an aggregate and proof, in the epoch of the aggregate's slot.
+
+It signs at the given leaf. -/
+def getAggregateAndProofXmssSignature (config : Config) (state : BeaconState preset fork)
+    (prover : XMSSProver) (aggregateAndProof : AggregateAndProof preset fork) (key : Bytes32)
+    (leafIndex : UInt64) : Except ValidatorDutyError XMSSSignature :=
+  -- The signature under the aggregate and proof domain at the epoch of the aggregate's slot.
+  xmssSignAtEpoch config state prover DOMAIN_AGGREGATE_AND_PROOF
+    (computeEpochAtSlot preset aggregateAndProof.aggregate.data.slot) aggregateAndProof leafIndex
+    key
+
+/-- An aggregate and proof with the signature of its aggregator.
+
+The signature is BLS before PQ, by the BLS key, and leanXMSS from PQ, by the leanXMSS key.
+
+From PQ it signs at the given leaf. -/
+def getSignedAggregateAndProof (config : Config) (state : BeaconState preset fork)
+    (prover : XMSSProver) (message : AggregateAndProof preset fork)
+    (key : Until .pq fork Signatures.SecretKey) (xmssKey : Since .pq fork Bytes32)
+    (leafIndex : Since .pq fork UInt64) :
+    Except ValidatorDutyError (SignedAggregateAndProof preset fork) :=
+  if before : fork < .pq then do
+    -- Before PQ: the BLS signature, and no leanXMSS signature.
+    let signature ← getAggregateAndProofSignature config state message (key before)
+    return {
+      message, signature := fun _ => signature
+      xmssSignature := fun pq => absurd before (Nat.not_lt_of_le pq) }
+  else do
+    -- From PQ: the leanXMSS signature, and no BLS signature.
+    let pq := Nat.le_of_not_lt before
+    let xmssSignature ←
+      getAggregateAndProofXmssSignature config state prover message (xmssKey pq) (leafIndex pq)
+    return { message, signature := fun early => absurd early before, xmssSignature := fun _ =>
+      xmssSignature }
 
 /-- From Altair: the message of a sync committee member for a block root, at the slot of the state.
 -/
@@ -435,17 +525,29 @@ def getContributionAndProofSignature (config : Config) (state : BeaconState pres
   signAtEpoch config state DOMAIN_CONTRIBUTION_AND_PROOF
     (computeEpochAtSlot preset contributionAndProof.contribution.slot) contributionAndProof key
 
-/-- From Gloas: the signature of the data of a payload attestation message, at its slot's epoch.
+/-- From Gloas to Heze: the signature of the data of a payload attestation message, in its epoch.
 
-The message names its validator, but the signature covers only the data. -/
+The message names its validator, but the signature covers only the data.
+
+From PQ the message carries a leanXMSS signature, which a BLS key does not make. -/
 def getPayloadAttestationMessageSignature (config : Config) (state : BeaconState preset fork)
-    (message : PayloadAttestationMessage) (key : Signatures.SecretKey) :
+    (message : PayloadAttestationMessage fork) (key : Signatures.SecretKey) :
     Except ValidatorDutyError BLSSignature :=
   -- The signature of the data alone under the PTC attester domain at the epoch of its slot.
   signAtEpoch config state DOMAIN_PTC_ATTESTER (computeEpochAtSlot preset message.data.slot)
     message.data key
 
-/-- From Gloas: the signature of the preferences of a proposer.
+/-- From PQ: the leanXMSS signature of the data of a payload attestation message, in its epoch.
+
+It signs at the given leaf. -/
+def getPayloadAttestationMessageXmssSignature (config : Config) (state : BeaconState preset fork)
+    (prover : XMSSProver) (message : PayloadAttestationMessage fork) (key : Bytes32)
+    (leafIndex : UInt64) : Except ValidatorDutyError XMSSSignature :=
+  -- The signature of the data alone under the PTC attester domain at the epoch of its slot.
+  xmssSignAtEpoch config state prover DOMAIN_PTC_ATTESTER
+    (computeEpochAtSlot preset message.data.slot) message.data leafIndex key
+
+/-- From Gloas to Heze: the signature of the preferences of a proposer.
 
 The domain is that of preferences, at the fork version of the proposal epoch.
 
@@ -458,102 +560,49 @@ def getProposerPreferencesSignature (config : Config) (state : BeaconState prese
   -- The BLS signature of that root.
   (Signatures.sign key (bytesOfVector root)).mapError .bls
 
+/-- From PQ: the leanXMSS signature of the preferences of a proposer.
+
+The domain is that of preferences, at the fork version of the proposal epoch.
+
+It signs at the given leaf. -/
+def getProposerPreferencesXmssSignature (config : Config) (state : BeaconState preset fork)
+    (prover : XMSSProver) (preferences : ProposerPreferences) (key : Bytes32)
+    (leafIndex : UInt64) : Except ValidatorDutyError XMSSSignature := do
+  -- The signing root under the preferences domain, at the fork version of the proposal epoch.
+  let root ← (proposerPreferencesSigningRoot config state preferences).mapError .ssz
+  -- The leanXMSS signature of that root, at the leaf.
+  return prover.sign key leafIndex root
+
 /-- From Gloas: the signed preferences of a proposer for a slot, on the chain of a head.
 
-The dependent root is the block that fixes the proposers of the epoch of the slot, on that chain. -/
-def getSignedProposerPreferences (config : Config) (store : Store preset fork)
-    (state : BeaconState preset fork) (headRoot : Root) (proposalSlot : Slot)
+The dependent root is the block that fixes the proposers of the epoch of the slot, on that chain.
+
+The signature is BLS before PQ, by the BLS key, and leanXMSS from PQ, by the leanXMSS key.
+
+From PQ it signs at the given leaf. -/
+def getSignedProposerPreferences (config : Config) (store : Store preset)
+    (state : BeaconState preset fork) (prover : XMSSProver) (headRoot : Root) (proposalSlot : Slot)
     (validatorIndex : ValidatorIndex) (feeRecipient : ExecutionAddress) (targetGasLimit : UInt64)
-    (key : Signatures.SecretKey) : Except ValidatorDutyError SignedProposerPreferences := do
+    (key : Until .pq fork Signatures.SecretKey) (xmssKey : Since .pq fork Bytes32)
+    (leafIndex : Since .pq fork UInt64) :
+    Except ValidatorDutyError (SignedProposerPreferences fork) := do
   -- The dependent root of the epoch of the proposal slot, on the chain of the head.
-  let dependentRoot ← (store.getShufflingDependentRoot headRoot
+  let dependentRoot ← (store.getShufflingDependentRoot fork headRoot
     (computeEpochAtSlot preset proposalSlot)).mapError .forkChoice
   -- The preferences of the validator for the slot, with that root.
   let message := { dependentRoot, proposalSlot, validatorIndex, feeRecipient, targetGasLimit }
-  -- The preferences with their signature.
-  return { message, signature := ← getProposerPreferencesSignature config state message key }
-
-/-! ## Inclusion lists -/
-
-/-- From Heze: the signed inclusion list of a committee member for a slot, on the chain of a head.
-
-The member sends it during that slot, by the deadline of inclusion lists.
-
-The dependent root is the block that fixes the committees of the epoch of the slot, on that chain.
-
-The transactions are those that the execution layer offers from its mempool.
-
-More of them than the limit of the transactions of a payload are an error. -/
-def getSignedInclusionList (config : Config) (store : Store preset fork)
-    (state : BeaconState preset fork) (headRoot : Root) (slot : Slot)
-    (validatorIndex : ValidatorIndex) (transactions : List InclusionListTransaction)
-    (key : Signatures.SecretKey) : Except ValidatorDutyError (SignedInclusionList preset) := do
-  -- The dependent root of the epoch of the slot, on the chain of the head.
-  let dependentRoot ← (store.getShufflingDependentRoot headRoot
-    (computeEpochAtSlot preset slot)).mapError .forkChoice
-  -- The list names the slot, the member, that root and the transactions.
-  --
-  -- More transactions than the limit of a payload are an error.
-  let limit := preset.MAX_TRANSACTIONS_PER_PAYLOAD.toNat
-  if within : transactions.toArray.size ≤ limit then
-    let message : InclusionList preset :=
-      { slot, validatorIndex, dependentRoot, transactions := ⟨transactions.toArray, within⟩ }
-    -- The signature of the list by the member.
-    let signature ← (getInclusionListSignature config state message key).mapError fun
-      | .root error => .ssz error
-      | .bls error => .bls error
-    return { message, signature }
-  else throw (.tooManyTransactions transactions.length limit)
-
-/-- From Heze: the key of the inclusion lists that a payload of a slot answers to.
-
-A slot 0 has no slot before it, and that is an error. -/
-def inclusionListKey (store : Store preset fork) (parentRoot : Root) (slot : Slot) :
-    Except ValidatorDutyError (Slot × Root) := do
-  -- The slot `s - 1` before the slot `s`.
-  let previous ← (subChecked slot 1).mapError .arith
-  -- The dependent root of the epoch of `s - 1`, on the chain of the parent block.
-  let dependentRoot ← (store.getShufflingDependentRoot parentRoot
-    (computeEpochAtSlot preset previous)).mapError .forkChoice
-  -- The key is `s - 1` with that root.
-  return (previous, dependentRoot)
-
-/-- From Heze: the transactions that a proposer asks its payload to include, on a head.
-
-The payload is for the slot of the state.
-
-They come from every valid list that the proposer saw, timely or not, without equivocators. -/
-def getPayloadInclusionListTransactions (store : Store preset fork) (heze : .hegota ≤ fork)
-    (state : BeaconState preset fork) (headRoot : Root) :
-    Except ValidatorDutyError (List InclusionListTransaction) := do
-  -- The key of the lists for the slot of the state, on the chain of the head.
-  let (previous, dependentRoot) ← inclusionListKey store headRoot state.slot
-  -- The transactions of the lists under that key, timely or not, without equivocators.
-  return (store.inclusionLists heze).transactions previous dependentRoot false
-
-/-- From Heze: the bits that a builder sets in its bid, from the lists it saw. -/
-def getBidInclusionListBits (store : Store preset fork) (heze : .hegota ≤ fork)
-    (state : BeaconState preset fork) (bid : ExecutionPayloadBid preset fork) :
-    Except ValidatorDutyError (InclusionListBits preset) := do
-  -- The key of the lists for the slot of the bid, on the chain of its parent block.
-  let (previous, dependentRoot) ← inclusionListKey store bid.parentBlockRoot bid.slot
-  -- The inclusion list committee of the slot before the bid.
-  let committee ← (getInclusionListCommittee state previous).mapError .accessor
-  -- A seat is set when its member sent a list that counts under the key, timely or not.
-  return (store.inclusionLists heze).bits committee previous dependentRoot false
-
-/-- From Heze: whether the bits of a bid cover every list that the proposer saw.
-
-A proposer includes only a bid whose bits set every seat whose member sent a list that counts. -/
-def isBidInclusionListInclusive (store : Store preset fork) (heze : .hegota ≤ fork)
-    (state : BeaconState preset fork) (bid : ExecutionPayloadBid preset fork) :
-    Except ValidatorDutyError Bool := do
-  -- The key of the lists for the slot of the bid, on the chain of its parent block.
-  let (previous, dependentRoot) ← inclusionListKey store bid.parentBlockRoot bid.slot
-  -- The inclusion list committee of the slot before the bid.
-  let committee ← (getInclusionListCommittee state previous).mapError .accessor
-  -- Each seat that the lists seen set, timely or not, is set in the bits of the bid.
-  return (store.inclusionLists heze).isInclusive committee previous dependentRoot
-    (bid.inclusionListBits heze) false
+  if before : fork < .pq then do
+    -- Before PQ: the BLS signature, and no leanXMSS signature.
+    let signature ← getProposerPreferencesSignature config state message (key before)
+    return {
+      message, signature := fun _ => signature
+      xmssSignature := fun pq => absurd before (Nat.not_lt_of_le pq) }
+  else do
+    -- From PQ: the leanXMSS signature, and no BLS signature.
+    let pq := Nat.le_of_not_lt before
+    let xmssSignature ←
+      getProposerPreferencesXmssSignature config state prover message (xmssKey pq) (leafIndex pq)
+    return { message, signature := fun early => absurd early before, xmssSignature := fun _ =>
+      xmssSignature }
 
 end EthLib.Consensus

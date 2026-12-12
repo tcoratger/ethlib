@@ -75,9 +75,10 @@ def getAggregateSignatureOf (args : String × String × List ByteArray) :
     Result (Option ByteArray) := do
   let (name, fork, attestations) := args
   let (preset, fork) ← transitionPresetAndFork name.toUTF8 fork.toUTF8
+  let ⟨before⟩ ← holds (fork < .pq) s!"no aggregate signature at {fork.name}"
   let attestations ← attestations.mapM (decodeInput (Attestation preset fork))
   let signature ←
-    toResult none ((getAggregateSignature attestations).mapError ValidatorDutyError.bls)
+    toResult none ((getAggregateSignature before attestations).mapError ValidatorDutyError.bls)
   return signature.map bytesOfVector
 
 /-- The aggregate of the signatures of attestations, as 96 bytes, or none at infinity.
@@ -118,10 +119,12 @@ def constructSingleAttestationOf
   let (preset, fork) ← transitionPresetAndFork name.toUTF8 fork.toUTF8
   let config ← configWithValue name replacements
   let ⟨_⟩ ← holds (.pectra ≤ fork) s!"no single attestation at {fork.name}"
+  let ⟨before⟩ ← holds (fork < .pq) s!"no BLS single attestation at {fork.name}"
   let state ← decodeInput (BeaconState preset fork) state
   let data ← decodeInput AttestationData data
-  let single ← toResult none (constructSingleAttestation config state data committeeIndex
-    validatorIndex (← secretKeyOf secretKey))
+  let key ← secretKeyOf secretKey
+  let single ← toResult none (constructSingleAttestation config state .zero data committeeIndex
+    validatorIndex (fun _ => key) (.absent before) (.absent before))
   toResult none ((SszType.serialize single).mapError fun e =>
     UnreadArgument.mk s!"attestation rejected: {reprStr e}")
 
@@ -143,7 +146,8 @@ def constructAggregateExport (name fork state data : ByteArray) (attestations : 
   let state ← decodeInput (BeaconState preset fork) state
   let data ← decodeInput AttestationData data
   let attestations ← attestations.toList.mapM (decodeInput (Attestation preset fork))
-  let aggregate ← toResult none (constructAggregate state before data attestations)
+  let aggregate ← toResult none (constructAggregate (← configOf (← nameOf name)) state before data
+    attestations)
   toResult none ((SszType.serialize aggregate).mapError fun e =>
     UnreadArgument.mk s!"aggregate rejected: {reprStr e}")
 
@@ -157,9 +161,10 @@ def constructAggregateOfSingleAttestationsExport (name fork state data : ByteArr
   let ⟨_⟩ ← holds (.pectra ≤ fork) s!"no aggregate of single attestations at {fork.name}"
   let state ← decodeInput (BeaconState preset fork) state
   let data ← decodeInput AttestationData data
-  let singles ← singles.toList.mapM (decodeInput SingleAttestation)
+  let singles ← singles.toList.mapM (decodeInput (SingleAttestation fork))
   let aggregate ← toResult none
-    (constructAggregateOfSingleAttestations state data committeeIndex singles)
+    (constructAggregateOfSingleAttestations (← configOf (← nameOf name)) state data committeeIndex
+      singles)
   toResult none ((SszType.serialize aggregate).mapError fun e =>
     UnreadArgument.mk s!"aggregate rejected: {reprStr e}")
 

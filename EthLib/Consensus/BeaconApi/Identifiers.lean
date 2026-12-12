@@ -7,7 +7,7 @@ public import EthLib.Consensus.ForkChoice.OptimisticSync
 /-!
 # `Consensus.BeaconApi.Identifiers`
 
-The identifiers that name a state, a block or a validator in a path of the Beacon API.
+The identifiers that name a state, a block, a validator or a builder in the Beacon API.
 
 Each identifier is read from its text, and resolved against the store of the fork choice.
 
@@ -17,12 +17,15 @@ The finalized flag is read from the same store, and the optimistic flag from the
 
 [`validator.yaml`] defines the validator identifier.
 
+From PQ a validator is also named by its leanXMSS key, as [the PQ validator ID text] adds.
+
 [`types/primitive.yaml`] defines the two flags.
 
 SOUNDNESS.md records how this module reads the points that the source leaves open.
 
 [`params/index.yaml`]: https://github.com/ethereum/beacon-APIs/blob/2178c8426a92d514d179a8c5ef7e00e948da3a50/params/index.yaml
 [`validator.yaml`]: https://github.com/ethereum/beacon-APIs/blob/2178c8426a92d514d179a8c5ef7e00e948da3a50/apis/beacon/states/validator.yaml
+[the PQ validator ID text]: https://github.com/barnabasbusa/beacon-APIs/blob/e20171e840de95fe00df0964ade75c6da017d209/apis/beacon/states/validator.yaml
 [`types/primitive.yaml`]: https://github.com/ethereum/beacon-APIs/blob/64763d44e4ed09eef432c5b94d9688a444064b13/types/primitive.yaml
 -/
 
@@ -30,7 +33,7 @@ SOUNDNESS.md records how this module reads the points that the source leaves ope
 
 namespace EthLib.Consensus.BeaconApi
 
-open Serialization.Ssz Cryptography.Bls
+open Serialization.Ssz Cryptography.Bls Cryptography.Xmss
 
 /-- The name of a state in a path: a word, a slot, or the root of the state. -/
 inductive StateId where
@@ -62,13 +65,21 @@ inductive BlockId where
   | root (root : Root)
   deriving DecidableEq, Repr
 
-/-- The name of a validator in a path: its index, or its public key. -/
-inductive ValidatorId where
-  /-- The validator at an index of the registry. -/
-  | index (index : ValidatorIndex)
-  /-- The first validator of the registry whose public key is the given one. -/
+/-- The name of an entry of a registry, of validators or of builders: its index, or a key. -/
+inductive RegistryId where
+  /-- The entry at an index of the registry. -/
+  | index (index : UInt64)
+  /-- Any 48-byte key: before PQ, the first entry whose BLS public key it is; from PQ, none. -/
   | pubkey (pubkey : BLSPubkey)
+  /-- From PQ, the first entry of the registry whose leanXMSS public key is the given one. -/
+  | xmssPubkey (pubkey : XMSSPubkey)
   deriving DecidableEq, Repr
+
+/-- The name of a validator in a request: its index, or a public key. -/
+abbrev ValidatorId := RegistryId
+
+/-- The name of a builder in a request: its index, or a public key. -/
+abbrev BuilderId := RegistryId
 
 /-- The number below 2^64 that a text writes in plain decimal, or none. -/
 def parseUInt64 (text : String) : Option UInt64 :=
@@ -116,16 +127,30 @@ def parseBlockId (text : String) : Except ErrorMessage BlockId :=
       -- Else an invalid block identifier: code 400.
       | none => .error (invalidId "block" text)
 
-/-- The validator identifier that a text writes, or an error with code 400. -/
-def parseValidatorId (text : String) : Except ErrorMessage ValidatorId :=
-  -- The validator endpoint and the lists of identifiers: a validator index.
+/-- The registry identifier that a text writes at a fork, or an error with code 400.
+
+The kind names the registry in the message of the error. -/
+def parseRegistryId (kind : String) (fork : Base.Fork) (text : String) :
+    Except ErrorMessage RegistryId :=
+  -- The source: an index of the registry.
   match parseUInt64 text with
   | some index => .ok (.index index)
-  -- Else a public key: any 48 bytes, hex encoded with the 0x prefix.
+  -- Else a public key: any 48 bytes, hex encoded with the 0x prefix, at every fork.
   | none => match parseHexBytes 48 text with
     | some pubkey => .ok (.pubkey ⟨pubkey⟩)
-    -- Else an invalid validator identifier: code 400.
-    | none => .error (invalidId "validator" text)
+    -- The PQ validator ID text: from PQ, also any leanXMSS key, hex encoded with the 0x prefix.
+    | none => match if .pq ≤ fork then parseHexBytes XMSS_PUBKEY_SIZE text else none with
+      | some key => .ok (.xmssPubkey ⟨key⟩)
+      -- Else an invalid identifier: code 400.
+      | none => .error (invalidId kind text)
+
+/-- The validator identifier that a text writes at a fork, or an error with code 400. -/
+def parseValidatorId (fork : Base.Fork) (text : String) : Except ErrorMessage ValidatorId :=
+  parseRegistryId "validator" fork text
+
+/-- The builder identifier that a text writes at a fork, or an error with code 400. -/
+def parseBuilderId (fork : Base.Fork) (text : String) : Except ErrorMessage BuilderId :=
+  parseRegistryId "builder" fork text
 
 /-- The text of a state identifier, with lowercase hex. -/
 def printStateId : StateId → String
@@ -144,87 +169,112 @@ def printBlockId : BlockId → String
   | .slot slot => toString slot.toNat
   | .root root => toHex ⟨root.toArray⟩
 
-/-- The text of a validator identifier, with lowercase hex. -/
-def printValidatorId : ValidatorId → String
+/-- The text of a registry identifier, with lowercase hex. -/
+def printRegistryId : RegistryId → String
   | .index index => toString index.toNat
   | .pubkey pubkey => toHex ⟨pubkey.bytes.toArray⟩
+  | .xmssPubkey key => toHex ⟨key.bytes.toArray⟩
 
 variable {preset : Preset} {fork : Base.Fork}
 
 /-- The root of the head of the fork choice, or none when the head cannot be computed. -/
-def headRoot (config : Config) (store : Store preset fork) : Option Root :=
+def headRoot (config : Config) (fork : Base.Fork) (store : Store preset) : Option Root :=
   -- The source: the canonical head in the node's view, here the head of the fork choice.
-  (store.getHead config).toOption.map (·.root)
+  (store.getHead config fork).toOption.map (·.root)
 
 /-- The root of the block at a slot on the chain of a block, or none. -/
-def blockAtSlot (store : Store preset fork) (start : Root) (slot : Slot) : Option Root := do
+def blockAtSlot (fork : Base.Fork) (store : Store preset) (start : Root) (slot : Slot) :
+    Option Root := do
   -- The latest ancestor of the block at or below the slot.
-  let node ← (store.getAncestor ⟨start, .pending⟩ slot).toOption
+  let node ← (store.getAncestor fork ⟨start, .pending⟩ slot).toOption
   let block ← store.blocks[node.root]?
   -- It must be at the slot itself, so a slot with no block names none.
   if block.slot = slot then some node.root else none
 
 /-- The root of the block that an identifier names in the store, or none. -/
-def resolveBlockId (config : Config) (store : Store preset fork) : BlockId → Option Root
+def resolveBlockId (config : Config) (fork : Base.Fork) (store : Store preset) :
+    BlockId → Option Root
   -- The canonical head in the node's view.
-  | .head => headRoot config store
+  | .head => headRoot config fork store
   -- EthLib's choice: the block of slot 0 on the chain of the head.
-  | .genesis => (headRoot config store).bind fun head => blockAtSlot store head GENESIS_SLOT
+  | .genesis => (headRoot config fork store).bind fun head =>
+    blockAtSlot fork store head GENESIS_SLOT
   -- The block of the finalized checkpoint, as the store records it.
   | .finalized => some store.finalizedCheckpoint.root
   -- EthLib's choice: the block at the slot on the chain of the head.
-  | .slot slot => (headRoot config store).bind fun head => blockAtSlot store head slot
+  | .slot slot => (headRoot config fork store).bind fun head => blockAtSlot fork store head slot
   -- A root names a block only when the store holds it.
   | .root root => if store.blocks.contains root then some root else none
 
 /-- The root of the block whose state root field is the given root, the first in the order of roots.
 
 The store checks that the state after each of its blocks has the root that the block gives. -/
-def blockOfStateRoot (store : Store preset fork) (stateRoot : Root) : Option Root :=
+def blockOfStateRoot (store : Store preset) (stateRoot : Root) : Option Root :=
   -- The first block, in the order of roots, whose state root field is the root.
   (store.blocks.toList.find? fun (_, block) => block.stateRoot = stateRoot).map (·.1)
 
-/-- The root of a block and the state after it, when the store holds that state. -/
-def stateAfterBlock (store : Store preset fork) (root : Root) :
-    Option (Root × BeaconState preset fork) :=
+/-- The root of a block and the state after it, with its fork, when the store holds that state. -/
+def stateAfterBlock (store : Store preset) (root : Root) :
+    Option (Root × ForkedBeaconState preset) :=
   store.blockStates[root]?.map (root, ·)
 
-/-- The state that an identifier names in the store, with the root of the block it follows. -/
-def resolveStateId (config : Config) (store : Store preset fork) :
-    StateId → Option (Root × BeaconState preset fork)
+/-- The state that an identifier names, with its fork and the root of the block it follows.
+
+The given fork is the one whose rules find the head and walk the chain.
+
+The state keeps its own fork, which can version the answer. -/
+def resolveStateId (config : Config) (fork : Base.Fork) (store : Store preset) :
+    StateId → Option (Root × ForkedBeaconState preset)
   -- A word names the state after the block that the same block identifier names.
-  | .head => (resolveBlockId config store .head).bind (stateAfterBlock store)
-  | .genesis => (resolveBlockId config store .genesis).bind (stateAfterBlock store)
+  | .head => (resolveBlockId config fork store .head).bind (stateAfterBlock store)
+  | .genesis => (resolveBlockId config fork store .genesis).bind (stateAfterBlock store)
   -- EthLib's choice: the state after the checkpoint block, not the checkpoint state.
-  | .finalized => (resolveBlockId config store .finalized).bind (stateAfterBlock store)
+  | .finalized => (resolveBlockId config fork store .finalized).bind (stateAfterBlock store)
   -- EthLib's choice: the state after the block of the justified checkpoint, as for finalized.
   | .justified => stateAfterBlock store store.justifiedCheckpoint.root
   -- EthLib's choice: the state after the block at the slot, so a slot with no block names none.
-  | .slot slot => (resolveBlockId config store (.slot slot)).bind (stateAfterBlock store)
+  | .slot slot => (resolveBlockId config fork store (.slot slot)).bind (stateAfterBlock store)
   -- EthLib's choice: the state after the first block whose state root field is the root.
   --
   -- So the root of a state after empty slots names none.
   | .root root => (blockOfStateRoot store root).bind (stateAfterBlock store)
 
-/-- The index of the validator that an identifier names in a state, or none. -/
-def resolveValidatorId (state : BeaconState preset fork) : ValidatorId → Option ValidatorIndex
-  -- An index names a validator when it is below the size of the registry.
-  | .index index => if index.toNat < state.validators.data.size then some index else none
-  -- A public key names the first validator of the registry that holds it, EthLib's choice.
+/-- The index of the entry that an identifier names in a registry at a fork, or none.
+
+The two functions read the BLS key and the leanXMSS key of an entry. -/
+def resolveRegistryId {α : Type} (fork : Base.Fork) (registry : Array α)
+    (pubkey : α → BLSPubkey) (xmssPubkey : α → XMSSPubkey) : RegistryId → Option UInt64
+  -- An index names an entry when it is below the size of the registry.
+  | .index index => if index.toNat < registry.size then some index else none
+  -- Before PQ, a public key names the first entry of the registry that holds it.
   --
-  -- The source does not say which validator a key held twice names.
-  | .pubkey pubkey => (state.validators.data.findIdx? (·.pubkey == pubkey)).map UInt64.ofNat
+  -- The source does not say which entry a key held twice names: the first, EthLib's choice.
+  --
+  -- The PQ validator ID text: from PQ, validators and builders hold 32-byte leanXMSS keys.
+  --
+  -- So a 48-byte key names no entry, also in the form of 16 zero bytes then a leanXMSS key.
+  | .pubkey key =>
+    if .pq ≤ fork then none else (registry.findIdx? (pubkey · == key)).map UInt64.ofNat
+  -- From PQ, a leanXMSS key names the first entry of the registry that holds it.
+  --
+  -- Before PQ it names none: the reader gives no such identifier then.
+  | .xmssPubkey key =>
+    if .pq ≤ fork then (registry.findIdx? (xmssPubkey · == key)).map UInt64.ofNat else none
+
+/-- The index of the validator that an identifier names in a state, or none. -/
+def resolveValidatorId (state : BeaconState preset fork) : ValidatorId → Option ValidatorIndex :=
+  resolveRegistryId fork state.validators.data (·.pubkey) (·.xmssPubkey)
 
 /-- Whether a block is the block of the finalized checkpoint or one of its ancestors.
 
 The source asks whether a response references the finalized history of the chain. -/
-def isFinalizedRoot (store : Store preset fork) (root : Root) : Bool :=
+def isFinalizedRoot (fork : Base.Fork) (store : Store preset) (root : Root) : Bool :=
   match store.blocks[root]? with
   -- A block that the store does not hold is not reported finalized.
   | none => false
   | some block =>
     -- The ancestor of the finalized block at the slot of the block is the block itself.
-    match store.getAncestor ⟨store.finalizedCheckpoint.root, .pending⟩ block.slot with
+    match store.getAncestor fork ⟨store.finalizedCheckpoint.root, .pending⟩ block.slot with
     | .ok node => node.root == root
     -- A block with no such ancestor is not reported finalized.
     | .error _ => false

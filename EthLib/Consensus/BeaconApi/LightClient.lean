@@ -54,30 +54,55 @@ def noBootstrap (root : Root) : ErrorMessage :=
   { code := 404, message := s!"No bootstrap for block {toHex ⟨root.toArray⟩}" }
 
 /-- The bootstrap of a block of the store, from the block and its post state. -/
-def bootstrapFor (config : Config) (store : Store preset fork) (root : Root) :
+def bootstrapFor (config : Config) (fork : Fork) (store : Store preset) (root : Root) :
     Except ErrorMessage (LightClientBootstrap preset fork) :=
   -- The source: to fulfil a request, the post state of the block must be known.
-  match store.blocks[root]?, store.blockStates[root]? with
-  | some block, some state =>
-    -- EthLib's choice: a block whose slot is of another fork than the store's gives code 404.
-    if config.consensusForkAtEpoch (computeEpochAtSlot preset block.slot) ≠ fork then
+  match store.blocks[root]?, store.blockState? fork root with
+  | some forked, some state =>
+    -- EthLib's choice: a block whose slot is of another fork in the schedule gives code 404.
+    if config.consensusForkAtEpoch (computeEpochAtSlot preset forked.slot) ≠ fork then
       .error (noBootstrap root)
     else
+    -- So does a block held at another fork.
+    match forked.get? fork with
+    | none => .error (noBootstrap root)
+    | some block =>
       -- The source: the bootstrap of the block, which only a block from Altair has.
       --
       -- It reads only the message of the block, so the signature is left at zero.
       --
       -- The source: a bootstrap that cannot be produced gives code 404.
-      (createLightClientBootstrap config state ⟨block, Vector.replicate 96 0⟩).mapError
+      (createLightClientBootstrap config state
+          ⟨block, fun _ => Vector.replicate 96 0, fun _ => Vector.replicate _ 0⟩).mapError
         fun _ => noBootstrap root
   -- A block or a post state that the store lacks gives code 404 too.
+  --
+  -- EthLib's choice: so does a post state held at another fork.
   | _, _ => .error (noBootstrap root)
 
-/-- The response of the bootstrap endpoint, with the version of the store's fork. -/
-def bootstrapResponse (config : Config) (store : Store preset fork) (root : Root) :
+/-- The response of the bootstrap endpoint, with the version of a fork. -/
+def bootstrapResponse (config : Config) (fork : Fork) (store : Store preset) (root : Root) :
     Except ErrorMessage ApiEnvelope :=
   -- The source: the version and the bootstrap under the data key.
-  versioned fork (bootstrapFor config store root)
+  versioned fork (bootstrapFor config fork store root)
+
+/-- The bootstrap of a block of the store at the fork of the block, with that fork.
+
+A block that the store lacks gives code 404. -/
+def bootstrapAtBlockFork (config : Config) (store : Store preset) (root : Root) :
+    Except ErrorMessage ((fork : Fork) × LightClientBootstrap preset fork) :=
+  -- The source: the version is that of the block, whatever the fork of the node's rules.
+  match store.blocks[root]? with
+  | some block => return ⟨block.fork, ← bootstrapFor config block.fork store root⟩
+  | none => .error (noBootstrap root)
+
+/-- The answer of the bootstrap endpoint: the response at the fork of the block, its version. -/
+def bootstrapAnswer (config : Config) (store : Store preset) (root : Root) :
+    Except ErrorMessage ApiEnvelope :=
+  -- The source: the version is that of the block, whatever the fork of the node's rules.
+  match store.blocks[root]? with
+  | some block => bootstrapResponse config block.fork store root
+  | none => .error (noBootstrap root)
 
 /-! ## Updates -/
 

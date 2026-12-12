@@ -58,8 +58,8 @@ variable {preset : Preset} {fork : Fork}
 The noun names the sidecar in the reasons, and the signed noun names its header there.
 
 The proofs of the data run after the finalized ancestor and before the expected proposer. -/
-def validateSidecarHeader (config : Config) (checks : SignatureChecks) (store : Store preset fork)
-    (noun signedNoun : String) (signed : SignedBeaconBlockHeader) (currentTimeMs : UInt64)
+def validateSidecarHeader (config : Config) (checks : SignatureChecks) (store : Store preset)
+    (noun signedNoun : String) (signed : SignedBeaconBlockHeader fork) (currentTimeMs : UInt64)
     (proofs : Unit → Except ForkChoiceError ValidationResult) :
     Except ForkChoiceError ValidationResult := do
   -- Let `s` be the slot of the header, and `t` the time in milliseconds.
@@ -81,14 +81,20 @@ def validateSidecarHeader (config : Config) (checks : SignatureChecks) (store : 
   | none => return .reject s!"{noun}'s parent failed validation"
   | some parentState => do
   -- The signature checks read the state of the head.
-  let state ← store.headState config
+  --
+  -- A head state of an earlier fork is advanced to the slot of the header, across the upgrades.
+  --
+  -- EthLib's choice: the source reads it as it is.
+  --
+  -- Its domain and keys are then those of the earlier fork, which reject it at a new fork.
+  let headRoot := (← store.getHead config fork).root
+  let state ← store.blockStateAcross config fork checks headRoot header.slot
   -- Reject it unless the proposer index names a validator of that state.
   match state.validators.data[header.proposerIndex.toNat]? with
   | none => return .reject "proposer index out of range"
   | some proposer => do
   -- Reject it unless the proposer signed the header, under the proposer domain at the epoch of `s`.
-  let valid ← isValidSignatureAtSlot config checks state DOMAIN_BEACON_PROPOSER header.slot header
-    proposer.pubkey signed.signature
+  let valid ← isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey signed
   (rejectUnless valid s!"invalid proposer signature on {signedNoun}").andThenM fun _ =>
   -- Reject it unless `s` is above the slot of the parent.
   (rejectUnless (parent.slot < header.slot)
@@ -96,7 +102,8 @@ def validateSidecarHeader (config : Config) (checks : SignatureChecks) (store : 
   -- Reject it unless the finalized checkpoint is an ancestor of the block.
   --
   -- The ancestor of the parent at the first slot of the finalized epoch is the finalized root.
-  let finalizedBlock ← store.getCheckpointBlock header.parentRoot store.finalizedCheckpoint.epoch
+  let finalizedBlock ←
+    store.getCheckpointBlock fork header.parentRoot store.finalizedCheckpoint.epoch
   (rejectUnless (finalizedBlock == store.finalizedCheckpoint.root)
     s!"finalized checkpoint is not an ancestor of {noun}'s block").andThenM fun _ => do
   -- The proofs of the data, which reject the message when they fail.
@@ -104,9 +111,16 @@ def validateSidecarHeader (config : Config) (checks : SignatureChecks) (store : 
   -- Reject it unless the proposer index is that of the proposer of `s`.
   --
   -- That proposer comes from the parent state, advanced to `s`.
-  let expected ← expectedProposer config checks parentState header.slot
+  let expected ← expectedProposer config fork checks header.parentRoot parentState header.slot
   return rejectUnless (header.proposerIndex == expected)
     s!"{noun} proposer_index does not match expected proposer"
+
+/-- The signed header of a blob sidecar, read at the fork of the rule.
+
+Blob sidecars travel from Deneb to Electra, before PQ, so the header keeps its BLS signature. -/
+def blobSidecarHeader (blobs : .dencun ≤ fork ∧ fork < .fusaka) (sidecar : BlobSidecar preset) :
+    SignedBeaconBlockHeader fork :=
+  sidecar.signedBlockHeader.congr ⟨fun _ => Nat.lt_trans blobs.2 (by decide), fun _ => by decide⟩
 
 /-- The key of a blob sidecar among the keys seen: its slot, its proposer and its index. -/
 def blobSidecarKey (sidecar : BlobSidecar preset) : Slot × ValidatorIndex × BlobIndex :=
@@ -128,7 +142,7 @@ def blobSidecarProofs (setup : TrustedSetup) (fork : Fork) (sidecar : BlobSideca
 
 /-- At Deneb and Electra: the checks of a blob sidecar on a subnet, at a time in milliseconds. -/
 def validateBlobSidecar (config : Config) (checks : SignatureChecks) (setup : TrustedSetup)
-    (seen : Seen) (store : Store preset fork) (_blobs : .dencun ≤ fork ∧ fork < .fusaka)
+    (seen : Seen) (store : Store preset) (blobs : .dencun ≤ fork ∧ fork < .fusaka)
     (sidecar : BlobSidecar preset) (currentTimeMs subnetId : UInt64) :
     Except ForkChoiceError ValidationResult :=
   -- Ignore it unless it is the first valid sidecar of its slot, its proposer and its index `i`.
@@ -143,7 +157,7 @@ def validateBlobSidecar (config : Config) (checks : SignatureChecks) (setup : Tr
   (rejectUnless (subnet == subnetId) "blob sidecar is for wrong subnet").andThenM fun _ =>
   -- The checks of its signed header, with its proofs before the expected proposer.
   validateSidecarHeader config checks store "blob sidecar" "blob sidecar block header"
-    sidecar.signedBlockHeader currentTimeMs fun _ => blobSidecarProofs setup fork sidecar
+    (blobSidecarHeader blobs sidecar) currentTimeMs fun _ => blobSidecarProofs setup fork sidecar
 
 /-- The keys after a valid blob sidecar: its slot, its proposer and its index. -/
 def Seen.recordBlobSidecar (seen : Seen) (sidecar : BlobSidecar preset) : Seen :=
@@ -175,7 +189,7 @@ def dataColumnSidecarProofs (setup : TrustedSetup) (before : fork < .glamsterdam
 /-- From Fulu, before Gloas: the checks of a column sidecar on a subnet, at a time in milliseconds.
 -/
 def validateDataColumnSidecar (config : Config) (checks : SignatureChecks) (setup : TrustedSetup)
-    (seen : Seen) (store : Store preset fork) (columns : .fusaka ≤ fork ∧ fork < .glamsterdam)
+    (seen : Seen) (store : Store preset) (columns : .fusaka ≤ fork ∧ fork < .glamsterdam)
     (sidecar : DataColumnSidecar preset fork) (currentTimeMs subnetId : UInt64) :
     Except ForkChoiceError ValidationResult :=
   -- Ignore it unless it is the first valid sidecar of its slot, its proposer and its column `j`.
@@ -214,7 +228,7 @@ The sidecar is checked against the commitments of the bid of its block, as [EIP-
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#p2p-changes
 -/
 def validateGloasDataColumnSidecar (config : Config) (setup : TrustedSetup) (seen : Seen)
-    (store : Store preset fork) (gloas : .glamsterdam ≤ fork)
+    (store : Store preset) (gloas : .glamsterdam ≤ fork)
     (sidecar : DataColumnSidecar preset fork) (currentTimeMs subnetId : UInt64) :
     Except ForkChoiceError ValidationResult :=
   -- Let `r` be the block root that the sidecar names, and `j` its column.
@@ -234,6 +248,12 @@ def validateGloasDataColumnSidecar (config : Config) (setup : TrustedSetup) (see
   -- Ignore it unless the block `r` is known.
   match store.blocks[root]? with
   | none => return .ignore "block for sidecar's beacon block root has not been seen"
+  | some forked =>
+  -- EthLib's choice: reject it unless the block is of the fork of the sidecar.
+  --
+  -- A block of another fork has a slot of that fork, which the slot check rejects too.
+  match forked.get? fork with
+  | none => return .reject "sidecar's block is of another fork"
   | some block =>
   -- Reject it unless that block passed validation: the store holds its state.
   match store.blockStates[root]? with
@@ -304,7 +324,7 @@ def PartialHeaders.record (headers : PartialHeaders preset fork) (root : Root)
 
 /-- The checks of the header of a partial sidecar, for the block with a root. -/
 def partialHeaderOutcome (config : Config) (checks : SignatureChecks)
-    (headers : PartialHeaders preset fork) (store : Store preset fork) (root : Root)
+    (headers : PartialHeaders preset fork) (store : Store preset) (root : Root)
     (header : PartialDataColumnHeader preset fork) (currentTimeMs : UInt64) :
     Except ForkChoiceError ValidationResult :=
   -- Let `r` be the root of the block.
@@ -337,7 +357,7 @@ def partialHeaderOutcome (config : Config) (checks : SignatureChecks)
 
 /-- The checks of the cells of a partial sidecar, against the header recorded for their block. -/
 def partialCellsOutcome (config : Config) (setup : TrustedSetup)
-    (headers : PartialHeaders preset fork) (store : Store preset fork) (root : Root)
+    (headers : PartialHeaders preset fork) (store : Store preset) (root : Root)
     (sidecar : PartialDataColumnSidecar preset fork) (currentTimeMs : UInt64)
     (columnIndex : DataAvailability.ColumnIndex) : Except ForkChoiceError ValidationResult :=
   -- Ignore it unless a valid header is recorded for the root of the block.
@@ -387,7 +407,7 @@ The outcome comes with the headers after the message.
 
 A valid header is recorded before its cells are checked, so it stays recorded when they fail. -/
 def validatePartialDataColumnSidecar (config : Config) (checks : SignatureChecks)
-    (setup : TrustedSetup) (headers : PartialHeaders preset fork) (store : Store preset fork)
+    (setup : TrustedSetup) (headers : PartialHeaders preset fork) (store : Store preset)
     (_fulu : .fusaka ≤ fork ∧ fork < .glamsterdam) (sidecar : PartialDataColumnSidecar preset fork)
     (currentTimeMs : UInt64) (group : PartialDataColumnGroupID fork)
     (columnIndex : DataAvailability.ColumnIndex) :
@@ -417,7 +437,7 @@ def validatePartialDataColumnSidecar (config : Config) (checks : SignatureChecks
 /-- From Gloas: the checks of a partial sidecar of a group and a column.
 
 The rule reads no clock and records nothing. -/
-def validateGloasPartialDataColumnSidecar (setup : TrustedSetup) (store : Store preset fork)
+def validateGloasPartialDataColumnSidecar (setup : TrustedSetup) (store : Store preset)
     (gloas : .glamsterdam ≤ fork) (sidecar : PartialDataColumnSidecar preset fork)
     (group : PartialDataColumnGroupID fork) (columnIndex : DataAvailability.ColumnIndex) :
     Except ForkChoiceError ValidationResult :=
@@ -428,6 +448,12 @@ def validateGloasPartialDataColumnSidecar (setup : TrustedSetup) (store : Store 
   -- Ignore it unless the block `r` is known.
   match store.blocks[root]? with
   | none => return .ignore "group id's block has not been seen"
+  | some forked =>
+  -- EthLib's choice: reject it unless the block is of the fork of the sidecar.
+  --
+  -- A block of another fork has a slot of that fork, which the slot check rejects too.
+  match forked.get? fork with
+  | none => return .reject "group id's block is of another fork"
   | some block =>
   -- Reject it unless that block passed validation: the store holds its state.
   match store.blockStates[root]? with

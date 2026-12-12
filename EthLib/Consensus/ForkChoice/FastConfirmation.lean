@@ -103,7 +103,7 @@ def validatorAt (state : BeaconState preset fork) (index : ValidatorIndex) :
 
 namespace Store
 
-variable (config : Config) (store : Store preset fork)
+variable (config : Config) (store : Store preset)
 
 /-- The epoch of a known block. -/
 def getBlockEpoch (root : Root) : Except ForkChoiceError Epoch :=
@@ -111,14 +111,15 @@ def getBlockEpoch (root : Root) : Except ForkChoiceError Epoch :=
   return computeEpochAtSlot preset (← store.block root).slot
 
 /-- The checkpoint of an epoch in the chain of a block. -/
-def getCheckpointForBlock (root : Root) (epoch : Epoch) : Except ForkChoiceError Checkpoint :=
+def getCheckpointForBlock (fork : Fork) (root : Root) (epoch : Epoch) :
+    Except ForkChoiceError Checkpoint :=
   -- The epoch, with the ancestor of the block at the first slot of the epoch.
-  return ⟨epoch, ← store.getCheckpointBlock root epoch⟩
+  return ⟨epoch, ← store.getCheckpointBlock fork root epoch⟩
 
 /-- The target of the current epoch in the chain of the head. -/
-def getCurrentTarget (head : Root) : Except ForkChoiceError Checkpoint := do
+def getCurrentTarget (fork : Fork) (head : Root) : Except ForkChoiceError Checkpoint := do
   -- The checkpoint of the current epoch of the store, in the chain of the head.
-  store.getCheckpointForBlock head (← store.getCurrentStoreEpoch config)
+  store.getCheckpointForBlock fork head (← store.getCurrentStoreEpoch config)
 
 /-- The roots from a block back to a terminal block, oldest first, without the terminal block.
 
@@ -148,30 +149,35 @@ decreasing_by
   simp only [_found, _parentFound, Option.map_some, Option.getD_some]
   exact UInt64.lt_iff_toNat_lt.mp _lower
 
-/-- The members of every committee of a slot, shuffled as in the state of the head. -/
-def getSlotCommittee (head : Root) (slot : Slot) :
+/-- The members of every committee of a slot, shuffled as in the state of the head.
+
+Their count follows the rules of the given fork. -/
+def getSlotCommittee (fork : Fork) (head : Root) (slot : Slot) :
     Except ForkChoiceError (Std.TreeSet ValidatorIndex) := do
-  -- The shuffle comes from the state of the head.
-  let shufflingSource ← store.blockState head
+  -- The shuffle comes from the state of the head, read at its own fork.
+  let ⟨_, shufflingSource⟩ ← store.forkedBlockState head
   -- The union of the committees of index `0` to `c - 1`, for `c` committees per slot.
-  let count := getCommitteeCountPerSlot shufflingSource (computeEpochAtSlot preset slot)
+  let count :=
+    getCommitteeCountPerSlot config shufflingSource (computeEpochAtSlot preset slot) fork
   (List.range count.toNat).foldlM (init := ∅) fun participants index => do
-    let committee ← (getBeaconCommittee shufflingSource slot index.toUInt64).mapError .accessor
+    let committee ←
+      (getBeaconCommittee config shufflingSource slot index.toUInt64 fork).mapError .accessor
     return committee.foldl (·.insert ·) participants
 
 /-- The members of every committee of the slots from a start to an end, both included. -/
-def getCommitteesBetweenSlots (head : Root) (startSlot endSlot : Slot) :
+def getCommitteesBetweenSlots (fork : Fork) (head : Root) (startSlot endSlot : Slot) :
     Except ForkChoiceError (Std.TreeSet ValidatorIndex) := do
   -- The union of the committees of each slot `s` with `a ≤ s ≤ b`, for the bounds `a` and `b`.
   let afterEnd ← (addChecked endSlot 1).mapError .arith
   (List.range (afterEnd.toNat - startSlot.toNat)).foldlM (init := ∅) fun participants offset => do
-    let committee ← store.getSlotCommittee head (startSlot + offset.toUInt64)
+    let committee ← store.getSlotCommittee config fork head (startSlot + offset.toUInt64)
     return committee.foldl (·.insert ·) participants
 
 /-- The weight of the committees of the slots from a start to an end, both included.
 
 The members of those committees come with it when it reads them. -/
-def computeCommitteeWeightAndMembers (head : Root) (balanceSource : BeaconState preset fork)
+def computeCommitteeWeightAndMembers (fork : Fork) (head : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork)
     (startSlot endSlot : Slot) :
     Except ForkChoiceError (Gwei × Option (Std.TreeSet ValidatorIndex)) := do
   -- A range that starts after it ends weighs nothing.
@@ -180,7 +186,7 @@ def computeCommitteeWeightAndMembers (head : Root) (balanceSource : BeaconState 
   if ← isFullValidatorSetCovered preset startSlot endSlot then
     return (← (getTotalActiveBalance balanceSource).mapError .accessor, none)
   -- Else each member of the committees counts once.
-  let participants ← store.getCommitteesBetweenSlots head startSlot endSlot
+  let participants ← store.getCommitteesBetweenSlots config fork head startSlot endSlot
   -- It counts when it is active in the current epoch of the source of balances.
   let epoch := getCurrentEpoch balanceSource
   let active ← participants.toList.filterM fun index =>
@@ -189,23 +195,27 @@ def computeCommitteeWeightAndMembers (head : Root) (balanceSource : BeaconState 
   return (← (getTotalBalance balanceSource active).mapError .accessor, some participants)
 
 /-- The weight of the committees of the slots from a start to an end, both included. -/
-def computeCommitteeWeightBetweenSlots (head : Root) (balanceSource : BeaconState preset fork)
+def computeCommitteeWeightBetweenSlots (fork : Fork) (head : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork)
     (startSlot endSlot : Slot) : Except ForkChoiceError Gwei := do
   -- The weight alone, without the members.
-  return (← store.computeCommitteeWeightAndMembers head balanceSource startSlot endSlot).1
+  return (← store.computeCommitteeWeightAndMembers config fork head balanceSource startSlot
+    endSlot).1
 
 /-- The state of the head, with its slots processed to the current epoch if it is older.
 
+It is read at its own fork, and its slots cross the upgrades on the way.
+
 The pending deposits of an epoch from Electra check the signatures of new keys with BLS. -/
-def getPulledUpHeadState (head : Root) : Except ForkChoiceError (BeaconState preset fork) := do
-  let headState ← store.blockState head
+def getPulledUpHeadState (head : Root) : Except ForkChoiceError (ForkedBeaconState preset) := do
+  let headState ← store.forkedBlockState head
   let currentEpoch ← store.getCurrentStoreEpoch config
   -- A state of an epoch before the current epoch `e` of the store has its slots processed.
   --
   -- They run up to slot `e * SLOTS_PER_EPOCH`.
-  if getCurrentEpoch headState < currentEpoch then
+  if getCurrentEpoch headState.state < currentEpoch then
     let start ← (computeStartSlotAtEpoch preset currentEpoch).mapError .arith
-    (processSlots config .bls headState start).mapError .transition
+    (processSlotsAcross config .bls headState start).mapError .transition
   -- Else it is the state of the head.
   else return headState
 
@@ -216,10 +226,11 @@ The list is read as a set, since only membership in it is tested.
 A voter counts when it is active and not slashed in the source of balances, and not an equivocator.
 
 A vote from outside the range by a member of it may count too, which keeps the rule safe. -/
-def getNodeSupportBetweenSlots (head : Root) (balanceSource : BeaconState preset fork)
+def getNodeSupportBetweenSlots (fork : Fork) (head : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork)
     (nodes : List ForkChoiceNode) (startSlot endSlot : Slot) : Except ForkChoiceError Gwei := do
   -- The members of the committees of the range.
-  let participants ← store.getCommitteesBetweenSlots head startSlot endSlot
+  let participants ← store.getCommitteesBetweenSlots config fork head startSlot endSlot
   -- Those not slashed and active in the current epoch of the source of balances.
   let epoch := getCurrentEpoch balanceSource
   let counted ← participants.toList.filterM fun index => do
@@ -231,14 +242,14 @@ def getNodeSupportBetweenSlots (head : Root) (balanceSource : BeaconState preset
     | none => return 0
     | some message =>
       -- An equivocator adds nothing.
-      if (← store.getSupportedNode message) ∈ nodes ∧ index ∉ store.equivocatingIndices then
+      if (← store.getSupportedNode fork message) ∈ nodes ∧ index ∉ store.equivocatingIndices then
         return (← validatorAt balanceSource index).effectiveBalance
       else return 0
 
 /-- The weight of the equivocators among a set of validators.
 
 An equivocator counts when it is active in the source of balances. -/
-def getEquivocationScoreOf (balanceSource : BeaconState preset fork)
+def getEquivocationScoreOf {stateFork : Fork} (balanceSource : BeaconState preset stateFork)
     (participants : Std.TreeSet ValidatorIndex) : Except ForkChoiceError Gwei := do
   -- The equivocators of the set that are active in the current epoch of the source of balances.
   let epoch := getCurrentEpoch balanceSource
@@ -249,36 +260,39 @@ def getEquivocationScoreOf (balanceSource : BeaconState preset fork)
   sumGwei active fun index => return (← validatorAt balanceSource index).effectiveBalance
 
 /-- The weight of the equivocators among the members of the committees of a range of slots. -/
-def getEquivocationScore (head : Root) (balanceSource : BeaconState preset fork)
+def getEquivocationScore (fork : Fork) (head : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork)
     (startSlot endSlot : Slot) : Except ForkChoiceError Gwei := do
   -- The weight of the equivocators among the members of the committees of the range.
   store.getEquivocationScoreOf balanceSource
-    (← store.getCommitteesBetweenSlots head startSlot endSlot)
+    (← store.getCommitteesBetweenSlots config fork head startSlot endSlot)
 
 /-- The largest weight that the adversary can hold in the committees of a range of slots.
 
 The members of the committees are read once: by the weight when it needs them, else here. -/
-def computeAdversarialWeight (head : Root) (balanceSource : BeaconState preset fork)
+def computeAdversarialWeight (fork : Fork) (head : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork)
     (startSlot endSlot : Slot) : Except ForkChoiceError Gwei := do
   -- Let `W` be the weight of the committees of the range.
   --
   -- Let `β` be `CONFIRMATION_BYZANTINE_THRESHOLD`.
   let (maximumWeight, members) ←
-    store.computeCommitteeWeightAndMembers head balanceSource startSlot endSlot
+    store.computeCommitteeWeightAndMembers config fork head balanceSource startSlot endSlot
   -- The Byzantine share is `floor(W / 100) * β`.
   let maxAdversarialWeight ←
     (mulChecked (maximumWeight / 100) config.CONFIRMATION_BYZANTINE_THRESHOLD).mapError .arith
   -- The members come from the weight when it read them, so they are read once, the same set.
   let participants ← match members with
     | some participants => pure participants
-    | none => store.getCommitteesBetweenSlots head startSlot endSlot
+    | none => store.getCommitteesBetweenSlots config fork head startSlot endSlot
   -- Let `Q` be the weight of the equivocators among them.
   let equivocationScore ← store.getEquivocationScoreOf balanceSource participants
   -- The share less `Q`, or 0 when `Q` is larger.
   return saturatingSub maxAdversarialWeight equivocationScore
 
 /-- The largest weight that the adversary can give a block, from its slot to the last slot. -/
-def getAdversarialWeight (head : Root) (balanceSource : BeaconState preset fork) (root : Root) :
+def getAdversarialWeight (fork : Fork) (head : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork) (root : Root) :
     Except ForkChoiceError Gwei := do
   let currentSlot ← store.getCurrentSlot config
   let block ← store.block root
@@ -291,7 +305,7 @@ def getAdversarialWeight (head : Root) (balanceSource : BeaconState preset fork)
   -- The range ends at slot `t - 1`, for the current slot `t`.
   let lastSlot ← (subChecked currentSlot 1).mapError .arith
   -- The adversarial weight of the committees of that range.
-  store.computeAdversarialWeight config head balanceSource startSlot lastSlot
+  store.computeAdversarialWeight config fork head balanceSource startSlot lastSlot
 
 /-- The votes for the parent of a block from the committees of the empty slots between them.
 
@@ -306,7 +320,8 @@ From Gloas the votes for the node of the parent that the block builds on count w
 That node is the full or the empty one, and it is the ancestor of the block at the parent's slot.
 
 The other of those two nodes is not an ancestor of the block, so the votes for it stay out. -/
-def computeEmptySlotSupportDiscount (head : Root) (balanceSource : BeaconState preset fork)
+def computeEmptySlotSupportDiscount (fork : Fork) (head : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork)
     (root : Root) : Except ForkChoiceError Gwei := do
   -- Let `p` be the slot of the parent and `s` the slot of the block.
   let block ← store.block root
@@ -319,16 +334,16 @@ def computeEmptySlotSupportDiscount (head : Root) (balanceSource : BeaconState p
   let parentNodes ←
     -- From Gloas they also hold the ancestor of the block at slot `p`.
     (if .glamsterdam ≤ fork then do
-      let parentNode ← store.getAncestor ⟨root, .pending⟩ parentBlock.slot
+      let parentNode ← store.getAncestor fork ⟨root, .pending⟩ parentBlock.slot
       pure [parentPendingNode, parentNode]
     else pure [parentPendingNode])
   -- Let `S` be the votes for those nodes from the committees of slots `p + 1` to `s - 1`.
   let lastEmpty ← (subChecked block.slot 1).mapError .arith
   let parentSupport ←
-    store.getNodeSupportBetweenSlots head balanceSource parentNodes firstEmpty lastEmpty
+    store.getNodeSupportBetweenSlots config fork head balanceSource parentNodes firstEmpty lastEmpty
   -- Let `A` be the adversarial weight of the same slots.
   let adversarialWeight ←
-    store.computeAdversarialWeight config head balanceSource firstEmpty lastEmpty
+    store.computeAdversarialWeight config fork head balanceSource firstEmpty lastEmpty
   -- The discount is `S - A`, or 0 when `A` is larger.
   return saturatingSub parentSupport adversarialWeight
 
@@ -337,7 +352,8 @@ def computeEmptySlotSupportDiscount (head : Root) (balanceSource : BeaconState p
 Its discount for empty slots must not exceed the weight of the committees since its parent.
 
 A larger discount is an error. -/
-def computeSafetyThreshold (head : Root) (root : Root) (balanceSource : BeaconState preset fork) :
+def computeSafetyThreshold (fork : Fork) (head : Root) (root : Root)
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork) :
     Except ForkChoiceError Gwei := do
   -- Let `t` be the current slot and `p` the slot of the parent.
   let currentSlot ← store.getCurrentSlot config
@@ -346,13 +362,13 @@ def computeSafetyThreshold (head : Root) (root : Root) (balanceSource : BeaconSt
   -- Let `B` be the boost, from the source of balances.
   let proposerScore ← computeProposerScore config balanceSource
   -- Let `M` be the weight of the committees of slots `p + 1` to `t - 1`.
-  let maximumSupport ← store.computeCommitteeWeightBetweenSlots head balanceSource
+  let maximumSupport ← store.computeCommitteeWeightBetweenSlots config fork head balanceSource
     (← (addChecked parentBlock.slot 1).mapError .arith)
     (← (subChecked currentSlot 1).mapError .arith)
   -- Let `D` be the discount for the empty slots before the block.
-  let supportDiscount ← store.computeEmptySlotSupportDiscount config head balanceSource root
+  let supportDiscount ← store.computeEmptySlotSupportDiscount config fork head balanceSource root
   -- Let `A` be the adversarial weight that can support the block.
-  let adversarialWeight ← store.getAdversarialWeight config head balanceSource root
+  let adversarialWeight ← store.getAdversarialWeight config fork head balanceSource root
   -- `D ≤ M`, else an error.
   if supportDiscount > maximumSupport then throw (.supportDiscountAboveMaximum root)
   -- The threshold is `floor((M + B + 2A - D) / 2)`, which is `floor((M + B - D) / 2) + A`.
@@ -369,12 +385,13 @@ The block must also be valid under optimistic sync, so its pending node must not
 
 The store of the fork choice drops the blocks whose pending node reads an invalid payload. -/
 def isOneConfirmed (optimistic : OptimisticStore preset fork) (head : Root)
-    (balanceSource : BeaconState preset fork) (tally : VoteTally) (root : Root) :
+    {stateFork : Fork} (balanceSource : BeaconState preset stateFork) (tally : VoteTally)
+    (root : Root) :
     Except ForkChoiceError Bool := do
   -- The votes for the pending node of the block exceed its safety threshold.
-  let support ← store.scoreFromTally tally ⟨root, .pending⟩
-  let threshold ← store.computeSafetyThreshold config head root balanceSource
-  -- The pending node of the block is not optimistic.
+  let support ← store.scoreFromTally fork tally ⟨root, .pending⟩
+  let threshold ← store.computeSafetyThreshold config fork head root balanceSource
+  -- The pending node of the block is not optimistic, read at the fork of the block.
   let block ← store.block root
   return support > threshold && !optimistic.isPendingOptimistic root block
 
@@ -386,7 +403,7 @@ def isConfirmedChainSafe (optimistic : OptimisticStore preset fork) (fcr : FastC
     Except ForkChoiceError Bool := do
   -- The observed justified checkpoint of the current epoch is in the chain of the confirmed block.
   let observed := fcr.currentEpochObservedJustifiedCheckpoint
-  if observed ≠ (← store.getCheckpointForBlock confirmedRoot observed.epoch) then return false
+  if observed ≠ (← store.getCheckpointForBlock fork confirmedRoot observed.epoch) then return false
   -- Let `e` be the current epoch and `j` the epoch of that checkpoint.
   let currentEpoch ← store.getCurrentStoreEpoch config
   let startRootExclusive ←
@@ -396,7 +413,7 @@ def isConfirmedChainSafe (optimistic : OptimisticStore preset fork) (fcr : FastC
       -- Else let `a` be the ancestor of the confirmed block at slot `(e - 1) * SLOTS_PER_EPOCH`.
       let previousEpoch ← (subChecked currentEpoch 1).mapError .arith
       let previousStart ← (computeStartSlotAtEpoch preset previousEpoch).mapError .arith
-      let ancestor := (← store.getAncestor ⟨confirmedRoot, .pending⟩ previousStart).root
+      let ancestor := (← store.getAncestor fork ⟨confirmedRoot, .pending⟩ previousStart).root
       -- When `a` is of epoch `e - 1`, the chain starts at `a`, after its parent.
       if (← (addChecked (← store.getBlockEpoch ancestor) 1).mapError .arith) = currentEpoch then
         pure (← store.block ancestor).parentRoot
@@ -407,16 +424,16 @@ def isConfirmedChainSafe (optimistic : OptimisticStore preset fork) (fcr : FastC
   --
   -- Its votes are tallied once, for every block of the chain.
   let source := store.checkpointState fcr.previousEpochObservedJustifiedCheckpoint
-  let tally := source.map store.tallyVotes
+  let tally := source.map fun forked => store.tallyVotes fork forked.state
   -- Each block of the chain is safe for LMD-GHOST.
   chainRoots.allM fun root => do
-    store.isOneConfirmed config optimistic head (← source) (← tally) root
+    store.isOneConfirmed config optimistic head (← source).state (← tally) root
 
 /-- An estimate of the votes for the target of the current epoch, from the latest messages. -/
-def getCurrentTargetScore (head : Root) : Except ForkChoiceError Gwei := do
-  let target ← store.getCurrentTarget config head
+def getCurrentTargetScore (fork : Fork) (head : Root) : Except ForkChoiceError Gwei := do
+  let target ← store.getCurrentTarget config fork head
   -- The validators active and not slashed in the pulled-up state of the head.
-  let state ← store.getPulledUpHeadState config head
+  let ⟨_, state⟩ ← store.getPulledUpHeadState config head
   let counted ← (getActiveValidatorIndices state (getCurrentEpoch state)).filterM fun index =>
     return !(← validatorAt state index).slashed
   -- The sum of their effective balances there, over those whose latest vote is for the target.
@@ -427,26 +444,29 @@ def getCurrentTargetScore (head : Root) : Except ForkChoiceError Gwei := do
       -- An equivocator adds nothing.
       if index ∈ store.equivocatingIndices then return 0
       -- The vote is for the target when the checkpoint of its block at its epoch is the target.
-      let epoch := getLatestMessageEpoch preset message
-      if target = (← store.getCheckpointForBlock message.root epoch) then
+      --
+      -- EthLib's choice: the epoch is read at the fork of the vote, which every fork defines.
+      let epoch := message.epoch preset
+      if target = (← store.getCheckpointForBlock fork message.root epoch) then
         return (← validatorAt state index).effectiveBalance
       else return 0
 
 /-- The honest votes that the target of the current epoch will get, at the least. -/
-def computeHonestFfgSupportForCurrentTarget (head : Root) : Except ForkChoiceError Gwei := do
+def computeHonestFfgSupportForCurrentTarget (fork : Fork) (head : Root) :
+    Except ForkChoiceError Gwei := do
   -- Let `t` be the current slot and `e` its epoch.
   let currentSlot ← store.getCurrentSlot config
   let currentEpoch := computeEpochAtSlot preset currentSlot
   -- Let `T` be the total active balance of the pulled-up state of the head.
-  let balanceSource ← store.getPulledUpHeadState config head
+  let ⟨_, balanceSource⟩ ← store.getPulledUpHeadState config head
   let totalActiveBalance ← (getTotalActiveBalance balanceSource).mapError .accessor
   -- Let `S` be the estimate of the votes for the target.
-  let ffgSupportForCheckpoint ← store.getCurrentTargetScore config head
+  let ffgSupportForCheckpoint ← store.getCurrentTargetScore config fork head
   -- Let `W` be the weight of the committees of slots `e * SLOTS_PER_EPOCH` to `t - 1`.
   let epochStart ← (computeStartSlotAtEpoch preset currentEpoch).mapError .arith
   let lastSlot ← (subChecked currentSlot 1).mapError .arith
   let ffgWeightTillNow ←
-    store.computeCommitteeWeightBetweenSlots head balanceSource epochStart lastSlot
+    store.computeCommitteeWeightBetweenSlots config fork head balanceSource epochStart lastSlot
   -- Let `β` be `CONFIRMATION_BYZANTINE_THRESHOLD`.
   --
   -- The honest share of the slots to come is `floor((T - W) / 100) * (100 - β)`.
@@ -456,31 +476,33 @@ def computeHonestFfgSupportForCurrentTarget (head : Root) : Except ForkChoiceErr
     (mulChecked (remainingFfgWeight / 100) honestShare).mapError .arith
   -- Let `A` be the adversarial weight of the same slots as `W`.
   let adversarialWeight ←
-    store.computeAdversarialWeight config head balanceSource epochStart lastSlot
+    store.computeAdversarialWeight config fork head balanceSource epochStart lastSlot
   -- The votes so far less the adversary, `S - A` or 0 when `A` is larger.
   let minHonestFfgSupport := saturatingSub ffgSupportForCheckpoint adversarialWeight
   -- The sum of the two.
   (addChecked minHonestFfgSupport remainingHonestFfgWeight).mapError .arith
 
 /-- Whether no checkpoint that conflicts with the current target can become justified. -/
-def willNoConflictingCheckpointBeJustified (head : Root) : Except ForkChoiceError Bool := do
+def willNoConflictingCheckpointBeJustified (fork : Fork) (head : Root) :
+    Except ForkChoiceError Bool := do
   -- When the target is the unrealized justified checkpoint of the store, no other can be justified.
-  if (← store.getCurrentTarget config head) = store.unrealizedJustifiedCheckpoint then return true
+  if (← store.getCurrentTarget config fork head) = store.unrealizedJustifiedCheckpoint then
+    return true
   -- Let `T` be the total active balance of the pulled-up state of the head.
-  let state ← store.getPulledUpHeadState config head
+  let ⟨_, state⟩ ← store.getPulledUpHeadState config head
   let totalActiveBalance ← (getTotalActiveBalance state).mapError .accessor
   -- Let `H` be the honest votes for the target, at the least.
-  let honestFfgSupport ← store.computeHonestFfgSupportForCurrentTarget config head
+  let honestFfgSupport ← store.computeHonestFfgSupportForCurrentTarget config fork head
   -- `T < 3H`.
   return totalActiveBalance < (← (mulChecked 3 honestFfgSupport).mapError .arith)
 
 /-- Whether the target of the current epoch will become justified. -/
-def willCurrentTargetBeJustified (head : Root) : Except ForkChoiceError Bool := do
+def willCurrentTargetBeJustified (fork : Fork) (head : Root) : Except ForkChoiceError Bool := do
   -- Let `T` be the total active balance of the pulled-up state of the head.
-  let state ← store.getPulledUpHeadState config head
+  let ⟨_, state⟩ ← store.getPulledUpHeadState config head
   let totalActiveBalance ← (getTotalActiveBalance state).mapError .accessor
   -- Let `H` be the honest votes for the target, at the least.
-  let honestFfgSupport ← store.computeHonestFfgSupportForCurrentTarget config head
+  let honestFfgSupport ← store.computeHonestFfgSupportForCurrentTarget config fork head
   -- `2T ≤ 3H`.
   return (← (mulChecked 2 totalActiveBalance).mapError .arith) ≤
     (← (mulChecked 3 honestFfgSupport).mapError .arith)
@@ -524,7 +546,7 @@ def findLatestConfirmedDescendant (optimistic : OptimisticStore preset fork)
   --
   -- Its votes are tallied once, for both walks.
   let source := store.checkpointState fcr.currentEpochObservedJustifiedCheckpoint
-  let tally := source.map store.tallyVotes
+  let tally := source.map fun forked => store.tallyVotes fork forked.state
   let mut confirmedRoot := latestConfirmedRoot
   -- The blocks of the previous epoch.
   let previousEpochOk ← do
@@ -537,7 +559,7 @@ def findLatestConfirmedDescendant (optimistic : OptimisticStore preset fork)
     -- Then the start of an epoch is enough.
     else if isEpochStart then pure true
     -- Else no checkpoint that conflicts with the current target can become justified.
-    else if !(← store.willNoConflictingCheckpointBeJustified config head) then pure false
+    else if !(← store.willNoConflictingCheckpointBeJustified config fork head) then pure false
     -- And the unrealized justification of the head of the previous slot, or of the head, is recent.
     --
     -- Recent means within 1 epoch.
@@ -549,9 +571,9 @@ def findLatestConfirmedDescendant (optimistic : OptimisticStore preset fork)
       -- It stops at the first block of epoch `e`.
       if (← store.getBlockEpoch root) = currentEpoch then break
       -- It stops at a block that the head of the previous slot does not descend from.
-      if !(← store.isAncestor ⟨fcr.previousSlotHead, .pending⟩ ⟨root, .pending⟩) then break
+      if !(← store.isAncestor fork ⟨fcr.previousSlotHead, .pending⟩ ⟨root, .pending⟩) then break
       -- It stops at a block that is not safe for LMD-GHOST.
-      if !(← store.isOneConfirmed config optimistic head (← source) (← tally) root) then break
+      if !(← store.isOneConfirmed config optimistic head (← source).state (← tally) root) then break
       -- Else the block is confirmed.
       confirmedRoot := root
   -- The blocks of the current epoch.
@@ -567,19 +589,20 @@ def findLatestConfirmedDescendant (optimistic : OptimisticStore preset fork)
       --
       -- That target must be predicted to become justified.
       if (← store.getBlockEpoch root) > (← store.getBlockEpoch tentativeRoot) then
-        if !(← store.willCurrentTargetBeJustified config head) then break
+        if !(← store.willCurrentTargetBeJustified config fork head) then break
       -- It stops at a block that is not safe for LMD-GHOST.
-      if !(← store.isOneConfirmed config optimistic head (← source) (← tally) root) then break
+      if !(← store.isOneConfirmed config optimistic head (← source).state (← tally) root) then break
       -- Else the block becomes the tentative block.
       tentativeRoot := root
     -- The tentative block is confirmed when it is of epoch `e`.
     let accept ← do
       if (← store.getBlockEpoch tentativeRoot) = currentEpoch then pure true
       -- Else its voting source is recent within 2.
-      else if !(← recent (← store.getVotingSource config tentativeRoot).epoch 2) then pure false
+      else if !(← recent (← store.getVotingSource config tentativeRoot).epoch 2) then
+        pure false
       -- It is also the start of an epoch, or no conflicting checkpoint can become justified.
       else if isEpochStart then pure true
-      else store.willNoConflictingCheckpointBeJustified config head
+      else store.willNoConflictingCheckpointBeJustified config fork head
     if accept then confirmedRoot := tentativeRoot
   return confirmedRoot
 
@@ -599,7 +622,7 @@ def getLatestConfirmed (optimistic : OptimisticStore preset fork) (fcr : FastCon
     if (← arith (addChecked (← store.getBlockEpoch confirmedRoot) 1)) < currentEpoch then
       pure true
     -- It is off the chain of the head.
-    else if !(← store.isAncestor ⟨head, .pending⟩ ⟨confirmedRoot, .pending⟩) then pure true
+    else if !(← store.isAncestor fork ⟨head, .pending⟩ ⟨confirmedRoot, .pending⟩) then pure true
     -- At the start of an epoch, its chain is not safe.
     else if ← isStartSlotAtEpoch preset currentSlot then
       pure !(← store.isConfirmedChainSafe config optimistic fcr head confirmedRoot)
@@ -645,7 +668,8 @@ def blockShouldBeFinalized (root : Root) : Except ForkChoiceError Bool := do
   return earliestFinalitySlot ≤ (← store.getCurrentSlot config)
 
 /-- The confirmed block after a restart: the block confirmed before it, when that is still sound. -/
-def getRestartResilientConfirmedRoot (fcr : FastConfirmationStore) (head rootBeforeRestart : Root) :
+def getRestartResilientConfirmedRoot (fork : Fork) (fcr : FastConfirmationStore)
+    (head rootBeforeRestart : Root) :
     Except ForkChoiceError Root := do
   -- Let `r` be the block confirmed before the restart.
   --
@@ -655,7 +679,7 @@ def getRestartResilientConfirmedRoot (fcr : FastConfirmationStore) (head rootBef
   -- It stays when `r` is old enough to be due for finality.
   if ← store.blockShouldBeFinalized config rootBeforeRestart then return fcr.confirmedRoot
   -- It stays when `r` is off the chain of the head.
-  if !(← store.isAncestor ⟨head, .pending⟩ ⟨rootBeforeRestart, .pending⟩) then
+  if !(← store.isAncestor fork ⟨head, .pending⟩ ⟨rootBeforeRestart, .pending⟩) then
     return fcr.confirmedRoot
   -- Else the block confirmed before the restart is the confirmed block.
   return rootBeforeRestart
@@ -663,7 +687,7 @@ def getRestartResilientConfirmedRoot (fcr : FastConfirmationStore) (head rootBef
 end Store
 
 /-- The fast confirmation store that starts from the finalized checkpoint of a store. -/
-def getFastConfirmationStore (store : Store preset fork) : FastConfirmationStore where
+def getFastConfirmationStore (store : Store preset) : FastConfirmationStore where
   -- Each field is the finalized checkpoint of the store, or its root.
   confirmedRoot := store.finalizedCheckpoint.root
   previousEpochObservedJustifiedCheckpoint := store.finalizedCheckpoint
@@ -674,7 +698,7 @@ def getFastConfirmationStore (store : Store preset fork) : FastConfirmationStore
 
 namespace Store
 
-variable (config : Config) (store : Store preset fork)
+variable (config : Config) (store : Store preset)
 
 /-- The fast confirmation of a slot: record the head, then move the confirmed block.
 
@@ -684,7 +708,7 @@ The store of the fork choice does not change meanwhile, so its head is computed 
 def onFastConfirmation (optimistic : OptimisticStore preset fork) (fcr : FastConfirmationStore) :
     Except ForkChoiceError FastConfirmationStore := do
   -- The head, computed once for the whole slot.
-  let head := (← store.getHead config).root
+  let head := (← store.getHead config fork).root
   -- The tracked heads and checkpoints move first.
   let fcr ← store.updateFastConfirmationVariables config fcr head
   -- Then the confirmed block becomes the latest confirmed block.
@@ -692,17 +716,30 @@ def onFastConfirmation (optimistic : OptimisticStore preset fork) (fcr : FastCon
 
 /-- From Bellatrix: the hash of the execution block that a block of the store stands for.
 
-It fails when the store does not hold the block. -/
-def executionBlockHashAt (root : Root) (bellatrix : .bellatrix ≤ fork) :
+The block is read at its own fork, which may be earlier than the fork of the rule.
+
+EthLib's choice: a block before Gloas gives the hash of its own payload, under any rules.
+
+The source reads a bid there, which such a block does not carry.
+
+EthLib's choice: a block before Bellatrix carries no payload, and stands for the zero hash.
+
+So does the default payload of a block before the merge.
+
+The fork of the rule only guards that the rule starts at Bellatrix. -/
+def executionBlockHashAt (root : Root) (_bellatrix : .bellatrix ≤ fork) :
     Except ForkChoiceError Hash32 := do
-  let block ← store.block root
+  let ⟨blockFork, block⟩ ← store.block root
   -- From Gloas a block carries a bid instead of a payload.
   --
   -- The hash is that of the parent payload that the bid builds on.
-  if gloas : .glamsterdam ≤ fork then
+  if gloas : .glamsterdam ≤ blockFork then
     return (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash
-  -- Before Gloas it is the block hash of the payload of the block.
-  else return (block.body.executionPayload ⟨bellatrix, Nat.lt_of_not_le gloas⟩).blockHash
+  -- From Bellatrix to Gloas it is the block hash of the payload of the block.
+  else if bellatrix : .bellatrix ≤ blockFork then
+    return (block.body.executionPayload ⟨bellatrix, Nat.lt_of_not_le gloas⟩).blockHash
+  -- Before Bellatrix the block carries no payload.
+  else return ZERO_HASH
 
 /-- The hash of the execution block that the execution layer takes as safe.
 

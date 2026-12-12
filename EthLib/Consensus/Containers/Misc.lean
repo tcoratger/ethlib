@@ -2,12 +2,15 @@ module
 
 public import EthLib.Base.Hash32
 public import EthLib.Consensus.Constants
+public import EthLib.Consensus.DepositPubkey
 public import EthLib.Consensus.Preset
 public import EthLib.Cryptography.Bls.Signatures
+public import EthLib.Cryptography.Xmss.Types
 public import EthLib.Serialization.Ssz.Typed.Basic
 public import EthLib.Serialization.Ssz.Typed.Collections
 public import EthLib.Serialization.Ssz.Typed.Container
 public import EthLib.Serialization.Ssz.Typed.Rooted
+public import EthLib.Serialization.Ssz.Typed.Since
 
 /-!
 # `Consensus.Containers.Misc`
@@ -16,14 +19,18 @@ The small containers of the beacon chain, from Phase 0 on.
 
 They name forks, checkpoints, validators, deposits and block headers.
 
-Each one encodes as an SSZ container of its fields, in declaration order.
+Each one but a validator encodes as an SSZ container of its fields, in declaration order.
+
+A validator takes the layout of its fork, which [EIP-8530][eip-8530] changes at PQ.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#keys-and-signatures
 -/
 
 @[expose] public section
 
 namespace EthLib.Consensus
 
-open Base Cryptography.Bls Serialization.Ssz
+open Base Cryptography.Bls Serialization.Ssz Cryptography.Xmss
 
 /-- The current and previous versions of the fork of a state, and when the current one began. -/
 structure ForkVersions where
@@ -56,9 +63,11 @@ instance : SszType Checkpoint :=
   .container ["epoch", "root"] (fun c => (c.epoch, c.root))
     (fun (epoch, root) => ⟨epoch, root⟩)
 
-/-- A validator in the registry, with its key, its balance and the epochs of its life. -/
+/-- A validator; the fork picks its layout, which omits some fields: see `KeysAt` below. -/
 structure Validator where
-  /-- The public key that signs for the validator. -/
+  /-- Before PQ: the BLS public key that signs for the validator.
+
+  From PQ: the 48 bytes that requests name the validator by, 16 zero bytes then its leanXMSS key. -/
   pubkey : BLSPubkey
   /-- The commitment to the key or address that may withdraw the balance. -/
   withdrawalCredentials : Bytes32
@@ -74,20 +83,75 @@ structure Validator where
   exitEpoch : Epoch
   /-- The epoch from which the balance can be withdrawn. -/
   withdrawableEpoch : Epoch
+  /-- From PQ: the leanXMSS public key that signs for the validator. -/
+  xmssPubkey : XMSSPubkey
+  /-- From PQ: the root of a Merkle tree with one leaf per slot, each committing to a secret. -/
+  vrfRoot : Root
   deriving DecidableEq, Repr
 
-instance : SszType Validator :=
+namespace Validator
+
+
+/-- The zero leanXMSS key, which the layout of Phase 0 reads back. -/
+def zeroXmssPubkey : XMSSPubkey := ⟨Vector.replicate XMSS_PUBKEY_SIZE 0⟩
+
+/-- Before PQ: the eight fields of Phase 0, with the BLS key; the PQ fields read back as zero. -/
+@[instance_reducible] def sszPhase0 : SszType Validator :=
   .container ["pubkey", "withdrawal_credentials", "effective_balance", "slashed",
       "activation_eligibility_epoch", "activation_epoch", "exit_epoch", "withdrawable_epoch"]
     (fun v => (v.pubkey, v.withdrawalCredentials, v.effectiveBalance, v.slashed,
       v.activationEligibilityEpoch, v.activationEpoch, v.exitEpoch, v.withdrawableEpoch))
     (fun (pubkey, withdrawalCredentials, effectiveBalance, slashed, activationEligibilityEpoch,
         activationEpoch, exitEpoch, withdrawableEpoch) =>
-      ⟨pubkey, withdrawalCredentials, effectiveBalance, slashed, activationEligibilityEpoch,
-        activationEpoch, exitEpoch, withdrawableEpoch⟩)
+      { pubkey, withdrawalCredentials, effectiveBalance, slashed, activationEligibilityEpoch,
+        activationEpoch, exitEpoch, withdrawableEpoch, xmssPubkey := zeroXmssPubkey,
+        vrfRoot := ZERO_HASH })
 
-/-- A validator has only fixed-size fields, so it mixes in no count. -/
-instance : SszType.CountsBounded Validator := ⟨by decide⟩
+/--
+From PQ: the fields of PQ, with the leanXMSS key in the place of the BLS key, and the VRF root.
+
+The 48-byte key field reads back as the request form of the leanXMSS key.
+-/
+@[instance_reducible] def sszPq : SszType Validator :=
+  .container ["pubkey", "vrf_root", "withdrawal_credentials", "effective_balance", "slashed",
+      "activation_eligibility_epoch", "activation_epoch", "exit_epoch", "withdrawable_epoch"]
+    (fun v => (v.xmssPubkey, v.vrfRoot, v.withdrawalCredentials, v.effectiveBalance, v.slashed,
+      v.activationEligibilityEpoch, v.activationEpoch, v.exitEpoch, v.withdrawableEpoch))
+    (fun (xmssPubkey, vrfRoot, withdrawalCredentials, effectiveBalance, slashed,
+        activationEligibilityEpoch, activationEpoch, exitEpoch, withdrawableEpoch) =>
+      { pubkey := requestPubkey xmssPubkey, withdrawalCredentials, effectiveBalance, slashed,
+        activationEligibilityEpoch, activationEpoch, exitEpoch, withdrawableEpoch, xmssPubkey,
+        vrfRoot })
+
+/-- The layout of a validator in the registry: the PQ one from PQ, the Phase 0 one before. -/
+@[instance_reducible] def sszAt (fork : Fork) : SszType Validator :=
+  if .pq ≤ fork then sszPq else sszPhase0
+
+/--
+The fields that the layout at a fork omits are the ones its decoding gives back.
+
+From PQ the 48-byte key is the request form of the leanXMSS key.
+
+Before PQ, the leanXMSS key and the VRF root are zero.
+-/
+def KeysAt (fork : Fork) (validator : Validator) : Prop :=
+  if .pq ≤ fork then validator.pubkey = requestPubkey validator.xmssPubkey
+  else validator.xmssPubkey = zeroXmssPubkey ∧ validator.vrfRoot = ZERO_HASH
+
+instance {fork : Fork} {validator : Validator} : Decidable (KeysAt fork validator) := by
+  unfold KeysAt
+  infer_instance
+
+end Validator
+
+/-- A validator has only fixed-size fields at every fork, so it mixes in no count. -/
+instance Validator.countsBoundedAt {fork : Fork} :
+    @SszType.CountsBounded Validator (Validator.sszAt fork) :=
+  @SszType.CountsBounded.mk Validator (Validator.sszAt fork) (by
+    show (@SszType.desc Validator (if .pq ≤ fork then sszPq else sszPhase0)).countsBounded
+    by_cases pq : .pq ≤ fork
+    · rw [ite_eq_left pq]; decide
+    · rw [ite_eq_right pq]; decide)
 
 /-- What an attestation votes for: a head block, and a source and target checkpoint. -/
 structure AttestationData where
@@ -211,17 +275,50 @@ instance : SszType BeaconBlockHeader :=
     (fun (slot, proposerIndex, parentRoot, stateRoot, bodyRoot) =>
       ⟨slot, proposerIndex, parentRoot, stateRoot, bodyRoot⟩)
 
-/-- A block header with the signature of its proposer. -/
-structure SignedBeaconBlockHeader where
+/-- A block header with the signature of its proposer.
+
+The signature is BLS before PQ, and leanXMSS from PQ, as [EIP-8530][eip-8530] specifies.
+
+EthLib follows the consensus specification, whose check accepts a signature at any leaf.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#keys-and-signatures
+-/
+structure SignedBeaconBlockHeader (fork : Fork) where
   /-- The header. -/
   message : BeaconBlockHeader
-  /-- The signature of the header by its proposer. -/
-  signature : BLSSignature
-  deriving DecidableEq, Repr
+  /-- Before PQ: the BLS signature of the header by its proposer. -/
+  signature : Until .pq fork BLSSignature
+  /-- From PQ: the leanXMSS signature of the header by its proposer. -/
+  xmssSignature : Since .pq fork XMSSSignature
+  deriving DecidableEq
 
-instance : SszType SignedBeaconBlockHeader :=
-  .container ["message", "signature"] (fun s => (s.message, s.signature))
-    (fun (message, signature) => ⟨message, signature⟩)
+instance {fork : Fork} : SszType (SignedBeaconBlockHeader fork) :=
+  .container ["message", "signature"]
+    (fun s => (s.message, s.signature, s.xmssSignature))
+    (fun (message, signature, xmssSignature) => ⟨message, signature, xmssSignature⟩)
+
+/-- A signed header of one fork, read at another fork on the same side of PQ.
+
+The two forks have the same signature field, so the header keeps its signature. -/
+def SignedBeaconBlockHeader.congr {a b : Fork} (signed : SignedBeaconBlockHeader a)
+    (same : a < .pq ↔ b < .pq) : SignedBeaconBlockHeader b where
+  message := signed.message
+  signature := signed.signature.congr same
+  xmssSignature := signed.xmssSignature.congr
+    ⟨fun later => Nat.le_of_not_lt fun before => Nat.not_lt.mpr later (same.mpr before),
+      fun later => Nat.le_of_not_lt fun before => Nat.not_lt.mpr later (same.mp before)⟩
+
+/-- Reading a signed header at another fork keeps its header. -/
+@[simp] theorem SignedBeaconBlockHeader.congr_message {a b : Fork}
+    (signed : SignedBeaconBlockHeader a) (same : a < .pq ↔ b < .pq) :
+    (signed.congr same).message = signed.message :=
+  rfl
+
+/-- Reading a signed header at another fork keeps its BLS signature. -/
+@[simp] theorem SignedBeaconBlockHeader.congr_signature {a b : Fork}
+    (signed : SignedBeaconBlockHeader a) (same : a < .pq ↔ b < .pq) (before : b < .pq) :
+    (signed.congr same).signature before = signed.signature (same.mpr before) :=
+  rfl
 
 /-- The fields of an execution block that a proposer reads to vote on the deposit contract.
 
