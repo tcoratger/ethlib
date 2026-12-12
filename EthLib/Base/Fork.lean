@@ -18,7 +18,7 @@ Before the Merge the two layers forked apart, so their forks interleave by date.
 
 [EIP-7568][eip-7568] orders them up to Shapella.
 
-From Shapella on, one upgrade changes both layers, and it is one fork.
+From Shapella on, one upgrade is one fork, whether it changes one layer or both.
 
 When a fork activates is chain configuration, so the type holds only the order.
 
@@ -170,7 +170,15 @@ inductive Fork where
 
   It schedules EIP-7805 and EIP-8141.
 
-  Heze also holds EIP-8015 and EIP-8365, which EIP-8081 only considers or proposes.
+  EthLib leaves out EIP-7805, which the consensus specification of Heze does not hold.
+
+  On the execution layer it holds EIP-8141 with its proof frames and its reserved nonce keys.
+
+  It also holds EIP-7851, EIP-8151 and the execution side of EIP-8483.
+
+  That is the scope of the execution layer of hegota-devnet-0.
+
+  Heze also holds EIP-8015 and EIP-8365, and the consensus side of EIP-8483.
 
   On 2026-11-03 all of these EIPs are Drafts, and so is EIP-8081.
 
@@ -180,6 +188,36 @@ inductive Fork where
 
   [8081]: https://eips.ethereum.org/EIPS/eip-8081 -/
   | hegota
+  /-- PQ, the post-quantum upgrade, changes the consensus layer.
+
+  [EIP-8530][8530] replaces BLS signatures with XMSS on the consensus layer.
+
+  On 2026-12-05 the EIP is a Draft, and no EIP schedules it.
+
+  EthLib holds only some of its rules, and a rule it lacks still reads PQ as Heze.
+
+  An export whose rules at this fork are missing rejects it as not yet specified.
+
+  [8530]: https://eips.ethereum.org/EIPS/eip-8530 -/
+  | pq
+  /-- A provisional fork that changes only the execution layer.
+
+  It holds the execution EIPs that EIP-8081 considers for Hegotá but hegota-devnet-0 leaves out.
+
+  They are EIP-4758, EIP-7906, EIP-8250, EIP-8253 and EIP-8272.
+
+  Their scope is pending.
+
+  The post-quantum execution breakout of 2026-12-08 and ACDC of 2026-12-10 discuss it.
+
+  ACDE 251 of 2026-12-17 decides it.
+
+  So the name says only that the fork is provisional, and so does its place after PQ.
+
+  A rule of the consensus layer reads it as PQ.
+
+  An export whose rules at this fork are missing rejects it as not yet specified. -/
+  | provisional
   deriving DecidableEq, Ord, Repr
 
 namespace Fork
@@ -225,6 +263,8 @@ def name : Fork → String
   | bpo5 => "bpo5"
   | glamsterdam => "glamsterdam"
   | hegota => "hegota"
+  | pq => "pq"
+  | provisional => "provisional"
 
 /-- The last fork, in the order of the cases.
 
@@ -239,7 +279,7 @@ def last : Fork :=
   -- So do the proofs that each name reads back, and those that the fork upgrades stop.
   --
   -- Then the library does not build.
-  hegota
+  provisional
 
 /-- The fork with a name, if one has it. -/
 def ofName? (s : String) : Option Fork :=
@@ -256,6 +296,10 @@ Before `f` no such proof exists, so the field has one value and holds nothing.
 
 From `f` on, the field holds one value of `α`. -/
 def Since (f fork : Fork) (α : Type) : Type := f ≤ fork → α
+
+/-- The value of a field that a fork adds, at a fork before it, where there is nothing to hold. -/
+def Since.absent {f fork : Fork} {α : Type} (before : fork < f) : Since f fork α :=
+  fun later => absurd later (Nat.not_le.mpr before)
 
 /-- A field from fork `f`, read at another fork that has it exactly when the first does. -/
 def Since.congr {f a b : Fork} {α : Type} (h : f ≤ a ↔ f ≤ b) (x : Since f a α) : Since f b α :=
@@ -279,6 +323,10 @@ Before `f`, the field holds one value of `α`.
 
 From `f` on, no such proof exists, so the field has one value and holds nothing. -/
 def Until (f fork : Fork) (α : Type) : Type := fork < f → α
+
+/-- A field until fork `f`, read at another fork that has it exactly when the first does. -/
+def Until.congr {f a b : Fork} {α : Type} (h : a < f ↔ b < f) (x : Until f a α) : Until f b α :=
+  fun hb => x (h.mpr hb)
 
 /-- A field that fork `f` adds and a later fork `l` removes, in a type at fork `fork`.
 

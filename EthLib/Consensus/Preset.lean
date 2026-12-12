@@ -14,9 +14,15 @@ The parameters at a fork take, for each such value, the field in force at that f
 
 The values of Gloas come from EIP-7732 and EIP-8282, in Last Call on 2026-11-03.
 
-The values of Heze come from EIP-7805, a Draft then.
+The values of Heze come from [EIP-8483], a Draft on 2026-12-07.
+
+EIP-8530, a Draft on 2026-12-05, fixes 16 committees per slot and an inclusion delay of two slots.
+
+The other values of PQ are provisional, since no EIP fixes them yet.
 
 From Gloas the list types declare their limits, so no preset bounds the size of a message for them.
+
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#consensus-layer
 -/
 
 @[expose] public section
@@ -25,7 +31,7 @@ namespace EthLib.Consensus
 
 open Base
 
-/-- The values of a preset, from Phase 0 to Heze. -/
+/-- The values of a preset, from Phase 0 to PQ. -/
 structure Preset where
   /-- The most committees in one slot. -/
   MAX_COMMITTEES_PER_SLOT : UInt64
@@ -125,7 +131,7 @@ structure Preset where
   BYTES_PER_LOGS_BLOOM : UInt64
   /-- From Bellatrix: the most bytes of extra data in an execution payload. -/
   MAX_EXTRA_DATA_BYTES : UInt64
-  /-- From Capella: the most changes of withdrawal credentials in one block. -/
+  /-- From Capella to Heze: the most changes of withdrawal credentials in one block. -/
   MAX_BLS_TO_EXECUTION_CHANGES : UInt64
   /-- From Capella: the most withdrawals in one execution payload. -/
   MAX_WITHDRAWALS_PER_PAYLOAD : UInt64
@@ -185,7 +191,7 @@ structure Preset where
 
   [EIP-7732](https://eips.ethereum.org/EIPS/eip-7732#misc-1) defines it. -/
   PTC_SIZE : UInt64
-  /-- From Gloas: the most payload attestations in one block. -/
+  /-- From Gloas to Heze: the most payload attestations in one block. -/
   MAX_PAYLOAD_ATTESTATIONS : UInt64
   /-- From Gloas: the most builder deposit requests in one execution payload. -/
   MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD : UInt64
@@ -193,14 +199,34 @@ structure Preset where
   MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD : UInt64
   /-- From Gloas: the most builders that one sweep for withdrawals reads. -/
   MAX_BUILDERS_PER_WITHDRAWALS_SWEEP : UInt64
-  /-- From Heze: the number of members of the inclusion list committee of a slot.
+  /-- From Heze: the most validator PQ registration requests in one execution payload. -/
+  MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD : UInt64
+  /-- From Heze: the most builder PQ registration requests in one execution payload. -/
+  MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD : UInt64
+  /-- From PQ: the most committees in one slot, the length of the committee bits. -/
+  MAX_COMMITTEES_PER_SLOT_PQ : UInt64
+  /-- From PQ: the number of members of the payload timeliness committee of a slot. -/
+  PTC_SIZE_PQ : UInt64
+  /-- From PQ: the fewest slots from the slot of an attestation to the block that includes it.
 
-  [EIP-7805][eip7805-preset] defines it.
+  [EIP-8530][eip8530-delay] raises it from one slot to two.
 
-  [eip7805-preset]: https://github.com/ethereum/EIPs/blob/edba685d7f9a99910c0b5bb5d8c99ffd58e9f56d/EIPS/eip-7805.md#preset -/
-  INCLUSION_LIST_COMMITTEE_SIZE : UInt64
-  /-- From Heze: the most bytes of a signed inclusion list, before compression. -/
-  MAX_SIGNED_INCLUSION_LIST_SIZE : UInt64
+  [eip8530-delay]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#attestation-inclusion-delay -/
+  MIN_ATTESTATION_INCLUSION_DELAY_PQ : Slot
+  /-- From PQ: the most bytes of a STARK proof of attestations, a placeholder value. -/
+  MAX_STARK_PROOF_SIZE : UInt64
+  /-- From PQ: the most attestations in one block. -/
+  MAX_ATTESTATIONS_PQ : UInt64
+  /-- From PQ: the most validator preregistration requests in one execution payload. -/
+  MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD : UInt64
+  /-- From PQ: the most builder preregistration requests in one execution payload. -/
+  MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD : UInt64
+  /-- From PQ: the most preregistrations of each kind that the state can hold. -/
+  PREREGISTRATIONS_LIMIT : UInt64
+  /-- From PQ: the epochs from storing a preregistration to its expiry. -/
+  PREREGISTRATION_EXPIRY_EPOCHS : Epoch
+  /-- From PQ: the most voluntary exit requests in one execution payload. -/
+  MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD : UInt64
   deriving DecidableEq, Repr
 
 namespace Preset
@@ -296,8 +322,18 @@ def mainnet : Preset where
   MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD := 2 ^ 6
   MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD := 2 ^ 4
   MAX_BUILDERS_PER_WITHDRAWALS_SWEEP := 2 ^ 14
-  INCLUSION_LIST_COMMITTEE_SIZE := 2 ^ 4
-  MAX_SIGNED_INCLUSION_LIST_SIZE := 41112
+  MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD := 2 ^ 10
+  MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD := 2 ^ 10
+  MAX_COMMITTEES_PER_SLOT_PQ := 2 ^ 4
+  PTC_SIZE_PQ := 2 ^ 5
+  MIN_ATTESTATION_INCLUSION_DELAY_PQ := 2 ^ 1
+  MAX_STARK_PROOF_SIZE := 2 ^ 20
+  MAX_ATTESTATIONS_PQ := 2 ^ 4
+  MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD := 2 ^ 6
+  MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD := 2 ^ 2
+  PREREGISTRATIONS_LIMIT := 2 ^ 19
+  PREREGISTRATION_EXPIRY_EPOCHS := 2 ^ 13
+  MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD := 2 ^ 4
 
 /-- The minimal preset, which shrinks the mainnet preset for tests. -/
 def minimal : Preset :=
@@ -321,7 +357,11 @@ def minimal : Preset :=
     PENDING_CONSOLIDATIONS_LIMIT := 2 ^ 6
     MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP := 2 ^ 1
     PTC_SIZE := 2 ^ 4
-    MAX_BUILDERS_PER_WITHDRAWALS_SWEEP := 2 ^ 4 }
+    MAX_BUILDERS_PER_WITHDRAWALS_SWEEP := 2 ^ 4
+    MAX_COMMITTEES_PER_SLOT_PQ := 2 ^ 2
+    PTC_SIZE_PQ := 2 ^ 3
+    PREREGISTRATIONS_LIMIT := 2 ^ 6
+    PREREGISTRATION_EXPIRY_EPOCHS := 2 ^ 3 }
 
 end Preset
 
@@ -351,7 +391,13 @@ Electra also lowers the most attestations and attester slashings in one block.
 
 An attestation can then cover every committee of a slot, so it grows.
 
-[EIP-7549](https://eips.ethereum.org/EIPS/eip-7549#rationale) gives these limits. -/
+[EIP-7549](https://eips.ethereum.org/EIPS/eip-7549#rationale) gives these limits.
+
+PQ raises the most attestations in one block to `MAX_ATTESTATIONS_PQ`.
+
+A block then carries one proof of all its attestations, as [EIP-8530][eip-8530] describes.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#attestation-proofs -/
 def parameters (preset : Preset) (fork : Fork) : Parameters where
   INACTIVITY_PENALTY_QUOTIENT :=
     if fork ≥ .bellatrix then preset.INACTIVITY_PENALTY_QUOTIENT_BELLATRIX
@@ -373,6 +419,8 @@ def parameters (preset : Preset) (fork : Fork) : Parameters where
     if fork ≥ .pectra then preset.MAX_ATTESTER_SLASHINGS_ELECTRA
     else preset.MAX_ATTESTER_SLASHINGS
   MAX_ATTESTATIONS :=
-    if fork ≥ .pectra then preset.MAX_ATTESTATIONS_ELECTRA else preset.MAX_ATTESTATIONS
+    if fork ≥ .pq then preset.MAX_ATTESTATIONS_PQ
+    else if fork ≥ .pectra then preset.MAX_ATTESTATIONS_ELECTRA
+    else preset.MAX_ATTESTATIONS
 
 end EthLib.Consensus
