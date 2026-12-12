@@ -16,6 +16,10 @@ The source is `Paper.tex` at `efc5f9a`:
 It returns the address that signed a 32-byte hash, so contracts can check signatures.
 
 A rejected signature gives empty output, and the call still succeeds.
+
+From Hegotá, the frame that runs it also checks the code of the account that signed.
+
+A signer whose code fails the check may vouch for a call at a slot of its transient storage.
 -/
 
 @[expose] public section
@@ -73,11 +77,41 @@ def output (hash : Vector UInt8 32) (v r s : Nat) : ByteArray :=
     | _ => ByteArray.empty
   else ByteArray.empty
 
+/-- The address in the last 20 bytes of a 32-byte output, or none for any other size. -/
+def outputSigner (output : ByteArray) : Option Base.Address :=
+  -- An output that is not empty has 32 bytes, the address in the last 20.
+  if h : output.size = 32 then some (Vector.ofFn fun i => output[12 + i.val]'(by omega))
+  else none
+
 /-- The operation of the precompile: read the four words, then compute the output. -/
 def compute (data : ByteArray) : ByteArray :=
   -- `h = d[0..31]`, `v = d[32..63]`, `r = d[64..95]` and `s = d[96..127]`.
   output (word data 0) (Base.ByteOrder.ofBE (word data 32).toList)
     (Base.ByteOrder.ofBE (word data 64).toList) (Base.ByteOrder.ofBE (word data 96).toList)
+
+/-- The prefix of the slots of vouches: the Keccak-256 hash of the text `EIP-8151 vouch`.
+
+[EIP-8151][eip8151] gives it, from Hegotá.
+
+[eip8151]: https://github.com/ethereum/EIPs/blob/78597b809ff30dec636687e60885710b3d227972/EIPS/eip-8151.md#vouched-signatures
+-/
+def VOUCH_PREFIX : Vector UInt8 32 :=
+  -- `VOUCH_PREFIX = keccak256(b"EIP-8151 vouch")`.
+  Cryptography.Hash.Keccak.keccak256 "EIP-8151 vouch".toUTF8
+
+/-- The slot of transient storage where a signer vouches for a call on `data`, from Hegotá.
+
+The slot covers the four words that the recovery reads, so a vouch holds for one signature.
+
+[EIP-8151][eip8151] defines it.
+
+[eip8151]: https://github.com/ethereum/EIPs/blob/78597b809ff30dec636687e60885710b3d227972/EIPS/eip-8151.md#vouched-signatures
+-/
+def vouchSlot (data : ByteArray) : Vector UInt8 32 :=
+  -- `slot = keccak256(VOUCH_PREFIX + hash + v + r + s)`, with the words zero-padded as read.
+  Cryptography.Hash.Keccak.keccak256
+    ⟨VOUCH_PREFIX.toArray ++ (word data 0).toArray ++ (word data 32).toArray ++
+      (word data 64).toArray ++ (word data 96).toArray⟩
 
 /-- Run the precompile on `data` with `gas` available.
 

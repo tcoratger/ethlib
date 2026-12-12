@@ -35,7 +35,7 @@ The run records what it reads, for the block access list of EIP-7928.
 [eip7702]: https://eips.ethereum.org/EIPS/eip-7702#behavior
 [eip2780]: https://eips.ethereum.org/EIPS/eip-2780#runtime-gas-costs
 [eip8037]: https://eips.ethereum.org/EIPS/eip-8037#transaction-level-gas-accounting-reservoir-model
-[eip8246]: https://eips.ethereum.org/EIPS/eip-8246#specification
+[eip8246]: https://github.com/ethereum/EIPs/blob/f1ade090fd315895461fc3e249cb1a675aeb55a9/EIPS/eip-8246.md#specification
 -/
 
 @[expose] public section
@@ -183,7 +183,14 @@ variable {Meter : Type} [GasMeter Meter]
 
 /-- The output of a message that ends with the frame `evm`, with `refund` gas from before it.
 
-A message that fails keeps its gas left and the earlier refund, and nothing else. -/
+A message that fails keeps its gas left and the earlier refund, and nothing else.
+
+A message that succeeds ends a top-level frame, so from Hegotá it writes the pending indicators.
+
+That is [EIP-7851][eip7851].
+
+[eip7851]: https://github.com/ethereum/EIPs/blob/3e077bf4a72708a04cf0afeb98eabf66eeabe190/EIPS/eip-7851.md#setselfdelegate
+-/
 def CallOutput.ofFrame {fork : Fork} (evm : Evm fork Meter) (refund : Nat)
     (touched : Std.ExtTreeSet Address) : CallOutput :=
   let gasLeft := GasMeter.gasLeft evm.gas
@@ -202,7 +209,8 @@ def CallOutput.ofFrame {fork : Fork} (evm : Evm fork Meter) (refund : Nat)
   --
   -- From any other state the counter can be negative, and the frame then passes on none of it.
   else
-    ⟨evm.state, gasLeft, reservoir, refund + evm.substate.refundCounter.toNat, evm.substate.logs,
+    ⟨evm.state.writePendingCode fork, gasLeft, reservoir, refund + evm.substate.refundCounter.toNat,
+      evm.substate.logs,
       evm.substate.simulatedLogs, evm.substate.accountsToDelete, touched, none, evm.output, used⟩
 
 /-- The output of a message whose first frame never runs, because of `error`.
@@ -317,7 +325,10 @@ def prepareFirstFrame {fork : Fork} (chainId : Nat) (message : Message fork)
     let state := state.recordAccountRead target
     let code ← (state.getCode (state.getAccount target).codeHash).mapError (.state ·, state)
     -- From Pectra, a code that is a delegation indicator names a delegate.
-    match if fork ≥ .pectra then delegatedAddress code else none with
+    --
+    -- From Hegotá, an indicator at a protocol verifier names none, by EIP-8141.
+    match if fork ≥ .pectra ∧ !isProtocolVerifier fork target then delegatedAddress fork code
+      else none with
     | some delegate =>
       -- The access to the delegate costs the price of a warm access if it is accessed, else cold.
       --
@@ -438,28 +449,36 @@ structure TransactionOutput where
 def TransactionOutput.block (output : TransactionOutput) : BlockState :=
   output.state.incorporateTxIntoBlock.parent
 
+/-- The state after the accounts that SELFDESTRUCT marked, `marked`, are deleted at `fork`.
+
+Before Glamsterdam, each one is deleted.
+
+From Glamsterdam, each one loses its nonce, code and storage, and keeps its balance.
+
+It goes only when that leaves it empty.
+
+That rule is [EIP-8246][eip8246], in Last Call.
+
+[eip8246]: https://github.com/ethereum/EIPs/blob/f1ade090fd315895461fc3e249cb1a675aeb55a9/EIPS/eip-8246.md#specification -/
+def deleteMarkedAccounts (fork : Fork) (state : TransactionState)
+    (marked : Std.ExtTreeSet Address) : Except State.StateError TransactionState :=
+  -- Each account to delete, the paper's `sigma'[i] = {}` for `i in A_s`.
+  marked.foldlM (init := state) fun state address =>
+    -- From Glamsterdam, it loses its nonce, code and storage, and keeps its balance.
+    if fork ≥ .glamsterdam then state.clearAccountPreservingBalance fork address
+    -- Before, it is deleted.
+    else pure (state.destroyAccount address)
+
 /-- The state after the end of a transaction at `fork`: the deletions of its accounts.
 
 Each account that SELFDESTRUCT marked is handled first.
 
 Then, from Spurious Dragon to Paris, each touched empty one goes, by [EIP-161][eip161].
 
-From Glamsterdam, a marked account loses its nonce, code and storage, and keeps its balance.
-
-It goes only when that leaves it empty.
-
-That rule is [EIP-8246][eip8246], in Last Call.
-
-[eip161]: https://eips.ethereum.org/EIPS/eip-161#specification
-[eip8246]: https://eips.ethereum.org/EIPS/eip-8246#specification -/
+[eip161]: https://eips.ethereum.org/EIPS/eip-161#specification -/
 def deleteAccounts (fork : Fork) (state : TransactionState) (output : CallOutput) :
     Except State.StateError TransactionState := do
-  -- Each account to delete, the paper's `sigma'[i] = {}` for `i in A_s`.
-  let state ← output.accountsToDelete.foldlM (init := state) fun state address =>
-    -- From Glamsterdam, it loses its nonce, code and storage, and keeps its balance.
-    if fork ≥ .glamsterdam then state.clearAccountPreservingBalance fork address
-    -- Before, it is deleted.
-    else pure (state.destroyAccount address)
+  let state ← deleteMarkedAccounts fork state output.accountsToDelete
   -- `sigma'[i] = {}` for `i in A_t` if `DEAD(sigma*, i)`, from Spurious Dragon to Paris.
   return state.destroyTouchedEmptyAccounts fork output.touchedAccounts.toList
 
@@ -552,11 +571,11 @@ It runs in the monad `M`, and the observer sees each event of the run of its fra
 
 The checks of the transaction gave `included`.
 
+Those checks reject a frame transaction, which runs by the rules of EIP-8141 instead.
+
 If the observer never fails, the run fails only with an error that aborts the whole execution.
 
 Missing code is such an error.
-
-From Hegotá it fails, since the rules of that fork are not yet specified here.
 
 By default a call runs the precompile at its own address.
 
@@ -567,14 +586,12 @@ def processTransactionWith {fork : Fork} {M : Type → Type} [Monad M] [MonadExc
     (included : Included) (tx : Transaction) (precompiles : Address → Option Address := some)
     (lifted : LiftedRules := {}) (onAuthorizationRefund : Nat → M Unit := fun _ => pure ()) :
     M TransactionOutput :=
-  -- No EIP fixes the rules of Hegotá yet.
-  if .hegota ≤ fork then throw (.forkNotYetSpecified fork)
   -- The gas meter of EIP-8037, with state gas, from Glamsterdam.
   --
   -- Up to BPO5, the meter is one counter of the gas left.
   --
   -- `onAuthorizationRefund` sees the refund of the authorizations before the first frame runs.
-  else if fork ≥ .glamsterdam then
+  if fork ≥ .glamsterdam then
     runTransactionWith StateGasMeter observe env block included tx precompiles lifted
       onAuthorizationRefund
   else
@@ -582,9 +599,7 @@ def processTransactionWith {fork : Fork} {M : Type → Type} [Monad M] [MonadExc
 
 /-- Run a transaction that may enter its block, on the block state `block` at `fork`.
 
-It is the run with no observer, in the monad of errors.
-
-From Hegotá it fails, since the rules of that fork are not yet specified here. -/
+It is the run with no observer, in the monad of errors. -/
 def processTransaction {fork : Fork} (env : BlockEnvironment fork) (block : BlockState)
     (included : Included) (tx : Transaction) (precompiles : Address → Option Address := some)
     (lifted : LiftedRules := {}) : Except EvmError TransactionOutput :=

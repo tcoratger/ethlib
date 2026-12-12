@@ -54,7 +54,7 @@ inductive EvmError where
   | unspecifiedOpcode (code : UInt8)
   /-- The address of a creation has no RLP preimage, which no nonce below 2^256 gives. -/
   | encoding (e : Serialization.Rlp.RlpError)
-  /-- The rules of a transaction at the fork are not yet specified here. -/
+  /-- The rules of an operation at the fork are not yet specified here. -/
   | forkNotYetSpecified (fork : Base.Fork)
   /-- An instruction pushes `value`, a value of the block or the transaction of `2^256` or more.
 
@@ -64,6 +64,22 @@ inductive EvmError where
 
   Only a node that answers a query, with fewer blocks than the chain, stops a run so. -/
   | unknownBlockHash (number : Nat)
+  /-- An instruction reads what this transaction does not have.
+
+  It has no frame transaction, an index is out of range, or the protocol withholds the value.
+
+  TXTRACE and EVENTDATACOPY fail so outside an assertion frame.
+
+  So does TXTRACE with a nonzero reserved index, and EVENTDATACOPY with a range past the end. -/
+  | unavailable
+  /-- SETSELFDELEGATE runs for an account whose code is not a delegation indicator. -/
+  | selfDelegateWithoutDelegation
+  /-- SETSELFDELEGATE names the zero address as its delegate. -/
+  | selfDelegateToZero
+  /-- A verifier in a proof frame runs an instruction that its pure context forbids. -/
+  | impureInstruction (code : UInt8)
+  /-- A message calls a protocol verifier, which only a proof frame evaluates. -/
+  | protocolVerifierCall (address : Base.Address)
   deriving DecidableEq
 
 /-- A constructor of the error, named in full, applied to its arguments. -/
@@ -97,6 +113,12 @@ def EvmError.reprPrec : EvmError → Nat → Std.Format
   | .wordOverflow value, p => evmErrorFormat "wordOverflow" [namedArg "value" value] p
   | .unknownBlockHash number, p =>
     evmErrorFormat "unknownBlockHash" [namedArg "number" number] p
+  | .unavailable, p => evmErrorFormat "unavailable" [] p
+  | .selfDelegateWithoutDelegation, p => evmErrorFormat "selfDelegateWithoutDelegation" [] p
+  | .selfDelegateToZero, p => evmErrorFormat "selfDelegateToZero" [] p
+  | .impureInstruction code, p => evmErrorFormat "impureInstruction" [namedArg "code" code] p
+  | .protocolVerifierCall address, p =>
+    evmErrorFormat "protocolVerifierCall" [namedArg "address" address] p
 
 instance : Repr EvmError := ⟨EvmError.reprPrec⟩
 
@@ -106,7 +128,7 @@ A state that lacks data aborts, and so does an opcode whose instruction is not y
 
 So does a creation whose address has no preimage, which no nonce below 2^256 gives.
 
-So does a transaction at a fork whose rules are not yet specified.
+So does an operation at a fork whose rules are not yet specified.
 
 So does a value of the environment that no word holds, and a block hash that the node lacks. -/
 def EvmError.aborts : EvmError → Bool

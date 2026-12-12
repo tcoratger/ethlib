@@ -3,6 +3,7 @@ module
 public import EthLib.Execution.Evm.Interpreter
 public import EthLib.Execution.Evm.Machine.JumpDest
 public import EthLib.Execution.Evm.Precompiles.Table
+public import EthLib.Execution.Evm.ProtocolVerifiers
 public import EthLib.Execution.Evm.TransferLog
 
 /-!
@@ -20,12 +21,15 @@ Source: [`Paper.tex` at `efc5f9a`][yp] of the Yellow Paper.
 
 [EIP-7708][eip7708] adds the transfer log of a move of value.
 
+[EIP-8151][eip8151] makes ECRECOVER read the code of the account that signed, from Hegotá.
+
 [yp]: https://github.com/ethereum/yellowpaper/blob/efc5f9a1f356cba376c978eedb63cb0363c2aa85/Paper.tex
 [eip2]: https://eips.ethereum.org/EIPS/eip-2#specification
 [eip161]: https://eips.ethereum.org/EIPS/eip-161#specification
 [eip170]: https://eips.ethereum.org/EIPS/eip-170#specification
 [eip3541]: https://eips.ethereum.org/EIPS/eip-3541#specification
 [eip7708]: https://eips.ethereum.org/EIPS/eip-7708#specification
+[eip8151]: https://github.com/ethereum/EIPs/blob/78597b809ff30dec636687e60885710b3d227972/EIPS/eip-8151.md#specification
 -/
 
 @[expose] public section
@@ -47,7 +51,9 @@ def Substate.child (substate : Substate) : Substate :=
   { Substate.empty with
     accountsToDelete := substate.accountsToDelete
     accessedAddresses := substate.accessedAddresses
-    accessedStorageKeys := substate.accessedStorageKeys }
+    accessedStorageKeys := substate.accessedStorageKeys
+    -- EIP-8141: the approval context and the records of a frame transaction pass to the child.
+    frame := substate.frame }
 
 /-- The frame of a message at its start, with the state, the substate and the meter it starts from.
 
@@ -69,40 +75,180 @@ def startFrame (message : Message fork) (state : TransactionState) (substate : S
   substate := substate
   error := none
 
+/-- The frame of ECRECOVER after it checks the code of the account that signed, from Hegotá.
+
+The frame pays for the access to the account and for its code, then reads the code.
+
+It keeps the address as its output when that code is empty or a delegation indicator.
+
+It keeps it too when the account vouches for the call in its own transient storage.
+
+[EIP-8151][eip8151] adds the check and the vouch.
+
+[eip8151]: https://github.com/ethereum/EIPs/blob/78597b809ff30dec636687e60885710b3d227972/EIPS/eip-8151.md#modified-ecrecover-behavior
+-/
+def checkSignerCode (signer : Address) (evm : Evm fork Meter) : Except EvmError (Evm fork Meter) :=
+  -- Step 3: cold or warm comes from the accessed addresses, before the account is read.
+  let access := accessAddress evm signer
+  -- Steps 3 and 4: a cold or warm access, then a warm access for the code.
+  --
+  -- Without that gas the frame halts, with no access and no read.
+  match chargeGas access.2 (externalBaseCost fork access.1) with
+  | .error e => .ok (exceptionalHalt evm e)
+  | .ok paid => do
+    -- Step 5: the read of the account, which the block access list records once paid.
+    let paid := recordAccountRead paid signer
+    -- Step 5: the raw code of the account, with no delegation followed.
+    let code ← accountCode paid signer
+    -- Step 6: the address stays for empty code or a delegation indicator.
+    --
+    -- That indicator is `0xef0100 || address` exactly, so one of EIP-7851 fails this check.
+    if code.isEmpty || isValidDelegation code then return paid
+    -- Step 7: the address stays when the account vouches for the call in its transient storage.
+    --
+    -- The read adds no gas, no accessed address and no record to the block access list.
+    else if paid.state.getTransientStorage signer
+        (Precompiles.Ecrecover.vouchSlot evm.message.data) ≠ 0 then return paid
+    -- Step 8: otherwise the output is empty.
+    else return { paid with output := .empty }
+
 /-- The frame after the precompile at `address` runs on the call data, or none for no precompile.
 
 A precompile that succeeds charges its price and gives its output.
 
-A precompile that fails halts the frame exceptionally. -/
-def runPrecompile (fork : Fork) (address : Nat) (evm : Evm fork Meter) : Option (Evm fork Meter) :=
+From Hegotá, ECRECOVER then checks the code of the account that signed.
+
+That check may cost more and empty the output.
+
+A precompile that fails halts the frame exceptionally.
+
+The run fails only with an error that aborts the whole execution. -/
+def runPrecompile (fork : Fork) (address : Nat) (evm : Evm fork Meter) :
+    Except EvmError (Option (Evm fork Meter)) :=
   -- The precompile at the code address runs on the call data.
   --
   -- The price is charged after the run; either failure halts the frame exceptionally.
   match Precompiles.run fork address evm.message.data (GasMeter.gasLeft evm.gas) with
-  | none => none
-  | some (.error _) => some (exceptionalHalt evm (.precompile address))
+  | none => .ok none
+  | some (.error _) => .ok (some (exceptionalHalt evm (.precompile address)))
   | some (.ok output) =>
     match GasMeter.charge evm.gas ((Precompiles.price fork address evm.message.data).getD 0) with
-    | .error e => some (exceptionalHalt evm e)
-    | .ok gas => some { evm with gas, output, running := false }
+    | .error e => .ok (some (exceptionalHalt evm e))
+    | .ok gas =>
+      let evm := { evm with gas := gas, output := output, running := false }
+      -- EIP-8151, from Hegotá: ECRECOVER then checks the code of the account that signed.
+      --
+      -- A failed recovery gives no address, and its frame is done.
+      if fork ≥ .hegota ∧ address = 0x01 then
+        match Precompiles.Ecrecover.outputSigner output with
+        | some signer => some <$> checkSignerCode signer evm
+        | none => .ok (some evm)
+      else .ok (some evm)
 
-/-- A precompile ends with no more gas than its frame. -/
-theorem gasHeld_runPrecompile_le [LawfulGasMeter Meter] {address : Nat}
-    {evm after : Evm fork Meter} (h : runPrecompile fork address evm = some after) :
+/-- A check of the code of the account that signed halts, or pays and records the read. -/
+theorem checkSignerCode_eq_ok {signer : Address} {evm after : Evm fork Meter}
+    (h : checkSignerCode signer evm = .ok after) :
+    (∃ e, GasMeter.charge evm.gas (externalBaseCost fork (accessAddress evm signer).1) =
+      .error e ∧ after = exceptionalHalt evm e) ∨ ∃ gas accessed output,
+      GasMeter.charge evm.gas (externalBaseCost fork (accessAddress evm signer).1) = .ok gas ∧
+      after =
+        { evm with
+          gas := gas, output := output, state := evm.state.recordAccountRead signer
+          substate := { evm.substate with accessedAddresses := accessed } } := by
+  have hcost : (accessAddress evm signer).2.gas = evm.gas := by
+    unfold accessAddress
+    split <;> rfl
+  unfold checkSignerCode at h
+  dsimp only at h
+  split at h
+  · rename_i e he
+    cases h
+    refine .inl ⟨e, ?_, rfl⟩
+    unfold chargeGas at he
+    rw [hcost] at he
+    revert he
+    cases GasMeter.charge evm.gas (externalBaseCost fork (accessAddress evm signer).1) <;>
+      simp [bind, Except.bind, pure, Except.pure]
+  · rename_i paid hc
+    obtain ⟨code, -, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨gas, hg, hp⟩ := Base.bind_ok_iff.mp hc
+    cases hp
+    rw [hcost] at hg
+    refine .inr ⟨gas, (accessAddress evm signer).2.substate.accessedAddresses, ?_, hg, ?_⟩
+    · exact if code.isEmpty || isValidDelegation code then evm.output
+        else if (evm.state.recordAccountRead signer).getTransientStorage signer
+          (Precompiles.Ecrecover.vouchSlot evm.message.data) ≠ 0 then evm.output else .empty
+    · have hs : (accessAddress evm signer).2 = { evm with substate := { evm.substate with
+          accessedAddresses := (accessAddress evm signer).2.substate.accessedAddresses } } := by
+        unfold accessAddress
+        split <;> rfl
+      rw [hs] at h ⊢
+      split at h
+      · rename_i hd
+        cases h
+        simp [hd, recordAccountRead]
+      · rename_i hd
+        split at h <;> rename_i hv <;> cases h <;> simp [hd, recordAccountRead] at hv ⊢ <;>
+          simp [hv]
+
+/-- The check of the code of the account that signed ends with no more gas than its frame. -/
+theorem gasHeld_checkSignerCode_le [LawfulGasMeter Meter] {signer : Address}
+    {evm after : Evm fork Meter} (h : checkSignerCode signer evm = .ok after) :
     GasMeter.gasHeld after.gas ≤ GasMeter.gasHeld evm.gas := by
+  rcases checkSignerCode_eq_ok h with ⟨e, -, rfl⟩ | ⟨gas, _, _, hc, rfl⟩
+  · simp only [exceptionalHalt, LawfulGasMeter.gasHeld_exhaust]
+    exact Nat.zero_le _
+  · exact Nat.le_trans (Nat.le_add_right _ _) (LawfulGasMeter.gasHeld_charge hc)
+
+/-- A precompile that runs halts, or pays its price and gives its output.
+
+From Hegotá, ECRECOVER then checks the code of the account that signed. -/
+theorem runPrecompile_eq_ok {address : Nat} {evm after : Evm fork Meter}
+    (h : runPrecompile fork address evm = .ok (some after)) :
+    (∃ e, after = exceptionalHalt evm e) ∨ ∃ gas output,
+      GasMeter.charge evm.gas ((Precompiles.price fork address evm.message.data).getD 0) =
+        .ok gas ∧
+      (after = { evm with gas := gas, output := output, running := false } ∨
+        ∃ signer, fork ≥ .hegota ∧ address = 0x01 ∧
+          Precompiles.Ecrecover.outputSigner output = some signer ∧
+          checkSignerCode signer { evm with gas := gas, output := output, running := false } =
+            .ok after) := by
   unfold runPrecompile at h
   split at h
   · cases h
   · cases h
-    simp only [exceptionalHalt, LawfulGasMeter.gasHeld_exhaust]
-    exact Nat.zero_le _
-  · split at h
+    exact .inl ⟨_, rfl⟩
+  · rename_i output _
+    split at h
     · cases h
-      simp only [exceptionalHalt, LawfulGasMeter.gasHeld_exhaust]
-      exact Nat.zero_le _
-    · rename_i hc
-      cases h
-      exact Nat.le_trans (Nat.le_add_right _ _) (LawfulGasMeter.gasHeld_charge hc)
+      exact .inl ⟨_, rfl⟩
+    · rename_i gas hc
+      refine .inr ⟨gas, output, hc, ?_⟩
+      split at h
+      · rename_i hcond
+        split at h
+        · rename_i signer hsig
+          simp only [Functor.map, Except.map] at h
+          split at h
+          · cases h
+          · rename_i v hk
+            cases h
+            exact .inr ⟨signer, hcond.1, hcond.2, hsig, hk⟩
+        · cases h
+          exact .inl rfl
+      · cases h
+        exact .inl rfl
+
+/-- A precompile ends with no more gas than its frame. -/
+theorem gasHeld_runPrecompile_le [LawfulGasMeter Meter] {address : Nat}
+    {evm after : Evm fork Meter} (h : runPrecompile fork address evm = .ok (some after)) :
+    GasMeter.gasHeld after.gas ≤ GasMeter.gasHeld evm.gas := by
+  rcases runPrecompile_eq_ok h with ⟨e, rfl⟩ | ⟨gas, output, hc, rfl | ⟨signer, -, -, -, hk⟩⟩
+  · simp only [exceptionalHalt, LawfulGasMeter.gasHeld_exhaust]
+    exact Nat.zero_le _
+  · exact Nat.le_trans (Nat.le_add_right _ _) (LawfulGasMeter.gasHeld_charge hc)
+  · exact Nat.le_trans (gasHeld_checkSignerCode_le hk)
+      (Nat.le_trans (Nat.le_add_right _ _) (LawfulGasMeter.gasHeld_charge hc))
 
 /-- The address of the precompile that a message calls at fork `fork`, or none.
 
@@ -187,7 +333,9 @@ A creation that fails puts back the state `snapshot` from before it.
 
 A creation whose init code succeeds pays for the output and deploys it as code.
 
-When it cannot, it fails with no gas left, and from Byzantium with no output. -/
+When it cannot, it fails with no gas left, and from Byzantium with no output.
+
+-/
 def depositCode (fork : Fork) (snapshot : TransactionState) (evm : Evm fork Meter) :
     Except EvmError (Evm fork Meter) :=
   -- An init code that failed puts back the state from before the creation.
@@ -334,6 +482,17 @@ def processMessageWith [LawfulGasMeter Meter] {M : Type → Type} [Monad M]
             message.currentTarget message.value message.isCallCode }
       else substate
     let evm : Evm fork Meter := startFrame message state substate meter
+    -- EIP-8141, from Hegotá: a message to a protocol verifier halts in the verifier.
+    --
+    -- With precompiles disabled, as for a delegate, it runs nothing.
+    match message.codeAddress.filter (isProtocolVerifier fork) with
+    | some address =>
+      if message.disablePrecompiles then pure ⟨{ evm with running := false }, held⟩
+      else
+        pure ⟨exceptionalHalt evm (.protocolVerifierCall address), by
+          simp only [exceptionalHalt, LawfulGasMeter.gasHeld_exhaust]
+          exact Nat.zero_le _⟩
+    | none =>
     -- A code address that is a precompile runs that precompile.
     --
     -- The transaction can map the code address to another precompile, as in a simulation.
@@ -344,8 +503,9 @@ def processMessageWith [LawfulGasMeter Meter] {M : Type → Type} [Monad M]
         pure ⟨{ evm with running := false }, held⟩
       else
         match h : runPrecompile fork address evm with
-        | some after => pure ⟨after, Nat.le_trans (gasHeld_runPrecompile_le h) held⟩
-        | none => pure ⟨{ evm with running := false }, held⟩
+        | .ok (some after) => pure ⟨after, Nat.le_trans (gasHeld_runPrecompile_le h) held⟩
+        | .ok none => pure ⟨{ evm with running := false }, held⟩
+        | .error e => throw e
     -- Otherwise the frame steps through its code until it halts or its program counter leaves it.
     | none =>
       -- A message runs each message of its code in the same way, with less gas than it has.

@@ -14,13 +14,17 @@ The chain crosses the boundary as three inputs.
 - Its configuration is the typed value of its JSON, in the form of the chain configuration exports.
 - Its state takes the form of the state root export.
 - Its recent blocks, oldest first, are a list, each the fork name, the RLP header and RLP ommers.
+
+The run takes the checks of the protocol verifiers as an argument.
+
+The export of the transition sits in `Exports.LeanSphincs`, which passes leanVM's checks.
 -/
 
 public section
 
 namespace EthLib.Execution.Blocks.Exports
 
-open EthLib.Exports (Result PyValue UnreadArgument forkUpTo pyExport toResult)
+open EthLib.Exports (Result PyValue UnreadArgument executionForkOfName pyExport toResult)
 open EthLib.Base
 open EthLib.Serialization.Rlp
 open EthLib.Execution.Transactions.Exports (stateEntryItem)
@@ -31,7 +35,7 @@ Each ommer is at the fork of its own number on the chain `config`. -/
 def recentOf (config : ChainConfig) (block : String × ByteArray × List ByteArray) :
     Result RecentBlock := do
   let (name, header, ommers) := block
-  let fork ← forkUpTo .glamsterdam name.toUTF8
+  let fork ← executionForkOfName name.toUTF8
   return ⟨fork, ← toResult "recent header rejected" (Codec.decode header),
     ← toResult "recent ommers rejected" (ommers.mapM fun ommer => do
       Header.ofItemAtNumber (forkAtBlock config) (← decode ommer))⟩
@@ -49,7 +53,7 @@ def chainOf (config : PyValue) (state : ByteArray)
     ((State.Exports.ofInput state).mapError fun e => UnreadArgument.mk e.message)
   let recent ← toResult none
     ((recent.mapM (recentOf config)).mapError fun (_, m) => UnreadArgument.mk m)
-  return ⟨config, pre, recent⟩
+  return { config, state := pre, recent }
 
 /-- The accounts of a state as entries of the state root export, or the error of a missing code. -/
 def accountsItem (state : Execution.State.State) : Except Execution.State.StateError Item :=
@@ -65,8 +69,8 @@ Each ommer is at the fork of its own number on the chain `config`.
 A block or a transaction that does not decode has the code of its block error. -/
 def blockOf (config : ChainConfig) (fork : String) (block : ByteArray) :
     Result ((fork : Fork) × Block fork Transactions.Transaction) := do
-  -- The transition holds up to Glamsterdam, and fails from Hegotá as not yet specified.
-  let fork ← forkUpTo .glamsterdam fork.toUTF8
+  -- The transition holds up to Hegotá and at the provisional fork, and fails at PQ.
+  let fork ← executionForkOfName fork.toUTF8
   let raw : Block fork Item ← toResult none
     ((Block.decode (forkAtBlock config) block).mapError BlockError.encoding)
   let transactions ← raw.transactions.zipIdx.mapM fun (item, index) =>
@@ -74,16 +78,30 @@ def blockOf (config : ChainConfig) (fork : String) (block : ByteArray) :
       (BlockError.undecodableTransaction index))
   return ⟨fork, { raw with transactions }⟩
 
+/-- The arguments of the state transition export.
+
+They are the configuration of the chain, its state and its recent blocks.
+
+Then come the fork and the block, and whether to check the seal of the proof of work. -/
+abbrev TransitionArgs :=
+  PyValue × ByteArray × List (String × ByteArray × List ByteArray) × String × ByteArray × Bool
+
 /-- Run the state transition of a block on a chain, and give the state after it.
+
+`verifiers` are the checks of the protocol verifiers that proof frames run.
+
+It is the transition of the specification with these checks.
+
+With the default checks, which reject every leanSPHINCS proof, it is the specification's transition.
 
 Without the seal check, the proof of work is left out, as for test chains that run without one.
 
 It returns the state root, and the RLP list of the accounts of the state, as the chain takes it. -/
-def stateTransitionOf
-    (args : PyValue × ByteArray × List (String × ByteArray × List ByteArray) × String × ByteArray ×
-      Bool) : Result (ByteArray × ByteArray) := do
+def stateTransitionOf (verifiers : Evm.ProofVerifiers) (args : TransitionArgs) :
+    Result (ByteArray × ByteArray) := do
   let (config, state, recent, fork, block, checkSeal) := args
-  let chain ← chainOf config state recent
+  -- The chain holds the given checks of the protocol verifiers.
+  let chain := { (← chainOf config state recent) with verifiers }
   let ⟨_, block⟩ ← blockOf chain.config fork block
   -- A block that fails a check comes back as the code and the message of its block error.
   let post ← toResult none (stateTransition chain block checkSeal)
@@ -93,17 +111,6 @@ def stateTransitionOf
   let accounts ← toResult none ((encode accounts).mapError
     fun e => UnreadArgument.mk s!"result: {reprStr e}")
   return (root, accounts)
-
-/-- Run the state transition of a block on a chain, and give the state after it.
-
-The arguments are the configuration of the chain, its state and its recent blocks.
-
-Then come the fork and the block, and whether to check the seal of the proof of work.
-
-It returns the state root, and the RLP list of the accounts of the state, as the chain takes it. -/
-@[export eth_state_transition]
-def stateTransitionExport (args : PyValue) : Result PyValue :=
-  pyExport stateTransitionOf args
 
 /-- The fields of a genesis header that a chain chooses, in the order of the header.
 
@@ -124,7 +131,7 @@ def genesisOf (args : String × GenesisFields × ByteArray) : Result ByteArray :
     coinbase := coinbase, difficulty := difficulty, gasLimit := gasLimit, timestamp := timestamp,
     extraData := extraData, prevRandao := prevRandao, nonce := nonce,
     baseFeePerGas := baseFeePerGas, excessBlobGas := excessBlobGas, slotNumber := slotNumber }
-  let fork ← forkUpTo .glamsterdam fork.toUTF8
+  let fork ← executionForkOfName fork.toUTF8
   -- The state is read by the export itself, so its errors have code 0.
   let alloc ← toResult none
     ((State.Exports.ofInput state).mapError fun e => UnreadArgument.mk e.message)

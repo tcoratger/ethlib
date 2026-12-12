@@ -2,6 +2,8 @@ module
 
 public import EthLib.Execution.Evm.Call.Create
 public import EthLib.Execution.Evm.Instructions.SelfDestruct
+public import EthLib.Execution.Evm.Instructions.FrameData
+public import EthLib.Execution.Evm.Instructions.SetSelfDelegate
 
 /-!
 # `Evm.Interpreter`
@@ -27,12 +29,15 @@ variable {fork : Fork} {Meter : Type} [GasMeter Meter]
 
 The calls and the creations may give a message to run first, so they are not here.
 
-The instructions are those of the forks up to Glamsterdam, and Hegotá is not specified. -/
+The instructions are those up to Glamsterdam, those of frame transactions, and SETSELFDELEGATE.
+
+The other instructions of Hegotá are not specified. -/
 def instruction (fork : Fork) (op : Op) :
     Option (Evm fork Meter → Except EvmError (Evm fork Meter)) :=
   stackOnlyStep fork op <|> controlFlowStep op <|> memoryDataStep op <|> returnOpStep fork op <|>
     environmentStep fork op <|> accountStep fork op <|> storageStep op <|>
-    transientStorageStep fork op <|> logOpStep op <|> selfdestructOpStep fork op
+    transientStorageStep fork op <|> logOpStep op <|> selfdestructOpStep fork op <|>
+    frameStep fork op <|> setselfdelegateOpStep fork op
 
 /-- Run the opcode at the program counter, with the given result and message handlers. -/
 @[inline]
@@ -46,6 +51,10 @@ def stepWith {α : Type} (fork : Fork)
     -- §9.4.2: `delta_w = ∅` for a byte that is no instruction at the fork, so `Z` holds.
     | none => ordinary (throw (.invalidOpcode byte))
     | some op =>
+      -- EIP-8141, Pure Context: a verifier in a proof frame runs only the admitted opcodes.
+      if evm.message.txEnv.pure && !op.pureAdmitted then
+        ordinary (throw (.impureInstruction byte))
+      else
       -- Yellow Paper §9.5: `O` applies the instruction `w`, as Appendix H defines it.
       match instruction fork op with
       | some run => ordinary (.next <$> run evm)
@@ -122,9 +131,13 @@ theorem instruction_measure_lt [LawfulGasMeter Meter] {op : Op}
   · exact storageStep_measure_lt hf h running
   rcases orElse_eq_some hrun with hf | hrun
   · exact transientStorageStep_measure_lt hf h running
-  rcases orElse_eq_some hrun with hf | hf
+  rcases orElse_eq_some hrun with hf | hrun
   · exact logOpStep_measure_lt hf h running
+  rcases orElse_eq_some hrun with hf | hrun
   · exact selfdestructOpStep_measure_lt hf h running
+  rcases orElse_eq_some hrun with hf | hf
+  · exact frameStep_measure_lt hf h running
+  · exact setselfdelegateOpStep_measure_lt hf h running
 
 /-- Each step of a running frame lowers its measure. -/
 theorem step_decreases [LawfulGasMeter Meter] (fork : Fork) {evm : Evm fork Meter}
@@ -137,6 +150,8 @@ theorem step_decreases [LawfulGasMeter Meter] (fork : Fork) {evm : Evm fork Mete
     split at h
     · cases h
     · split at h
+      · cases h
+      split at h
       · rename_i hop
         cases hr : ‹Evm fork Meter → Except EvmError (Evm fork Meter)› evm with
         | error => simp [hr, Functor.map, Except.map] at h

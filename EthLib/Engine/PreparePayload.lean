@@ -10,7 +10,7 @@ public import EthLib.Engine.ForkchoiceUpdated
 
 What an honest proposer asks of the execution layer before it proposes a block.
 
-This module covers Bellatrix to Heze.
+This module covers Bellatrix to PQ.
 
 The proposer sends a forkchoice update with payload attributes.
 
@@ -162,11 +162,9 @@ def prepareExecutionPayload (config : Config) (state : BeaconState preset fork)
     -- The fee recipient is the one that the proposer suggests.
     return some (⟨headBlockHash, safeBlockHash, finalizedBlockHash⟩, {
       timestamp, prevRandao, suggestedFeeRecipient, withdrawals, parentBeaconBlockRoot
-      -- The fields from Gloas and Heze have no value before Gloas.
+      -- The fields from Gloas have no value before Gloas.
       slotNumber := fun gloas => absurd gloas (Nat.not_le_of_lt bellatrix.2)
-      targetGasLimit := fun gloas => absurd gloas (Nat.not_le_of_lt bellatrix.2)
-      inclusionListTransactions := fun heze =>
-        absurd heze (Nat.not_le_of_lt (Nat.lt_trans bellatrix.2 (by decide))) })
+      targetGasLimit := fun gloas => absurd gloas (Nat.not_le_of_lt bellatrix.2) })
 
 /-! ## The forkchoice update of a proposer, from Gloas -/
 
@@ -179,7 +177,7 @@ The result is the state that the attributes read, the withdrawals and the head o
 It fails when the choice fails, or when the store holds no payload to build on.
 
 It also fails when that payload or its withdrawals fail. -/
-def payloadParentGloas (config : Config) (checks : SignatureChecks) (store : Store preset fork)
+def payloadParentGloas (config : Config) (checks : SignatureChecks) (store : Store preset)
     (head : ForkChoiceNode) (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork) :
     Except ProposerError (BeaconState preset fork × Array Consensus.Withdrawal × Hash32) := do
   -- The latest bid of the state, read before any payload applies.
@@ -193,13 +191,18 @@ def payloadParentGloas (config : Config) (checks : SignatureChecks) (store : Sto
   -- The view of the committee on the parent can change until that slot.
   --
   -- So the proposer should prepare again once the votes of the committee on the parent are in.
-  if ← (store.shouldBuildOnFull gloas head state.slot).mapError .forkChoice then
+  if ← (store.shouldBuildOnFull head state.slot).mapError .forkChoice then
     -- The payload that the store holds for the block of the head; none is an error.
-    let some envelope := (store.payloads gloas)[head.root]?
-      | throw (.forkChoice (.payloadNotVerified head.root))
+    let envelope ← (store.payload head.root).mapError .forkChoice
     -- That payload applies to a copy of the state, before the withdrawals are computed.
+    --
+    -- A payload from before the fork has its requests converted to the fork of the state.
+    --
+    -- The lists of both forks are copied and the new lists are empty.
+    --
+    -- So say the sections on parent execution requests of the Heze and PQ validator guides.
     let state ← (applyParentExecutionPayload config checks state gloas
-      envelope.executionRequests).mapError .transition
+      (envelope.executionRequestsAt fork gloas)).mapError .transition
     -- The withdrawals that this new state expects.
     let expected ←
       (getExpectedWithdrawals state (Nat.le_trans (by decide) gloas)).mapError .transition
@@ -211,25 +214,13 @@ def payloadParentGloas (config : Config) (checks : SignatureChecks) (store : Sto
     -- The head of the update is the parent block hash of the latest bid.
     return (state, (state.payloadExpectedWithdrawals gloas).data, parentBid.parentBlockHash)
 
-/-- From Heze: the transactions of the inclusion lists that a payload on a head must answer to.
-
-It fails at slot 0, or when the dependent root of the slot before fails. -/
-def payloadInclusionListTransactions (store : Store preset fork) (state : BeaconState preset fork)
-    (headRoot : Root) : Except ProposerError (Since .hegota fork (List InclusionListTransaction)) :=
-  if heze : .hegota ≤ fork then do
-    -- The lists of the slot before that of the state, on the chain of the head, timely or not.
-    let transactions ←
-      (getPayloadInclusionListTransactions store heze state headRoot).mapError .duty
-    return fun _ => transactions
-  else .ok fun later => absurd later heze
-
 /-- From Gloas: the forkchoice update of a proposer, with its payload attributes.
 
 The custody columns of the update are not part of these types.
 
-It fails when the parent fails, a 64-bit operation overflows, or the mix, root or lists fail. -/
+It fails when the parent fails, a 64-bit operation overflows, or the mix or root fails. -/
 def prepareExecutionPayloadGloas (config : Config) (checks : SignatureChecks)
-    (store : Store preset fork) (head : ForkChoiceNode) (state : BeaconState preset fork)
+    (store : Store preset) (head : ForkChoiceNode) (state : BeaconState preset fork)
     (gloas : .glamsterdam ≤ fork) (safeBlockHash finalizedBlockHash : Hash32)
     (suggestedFeeRecipient : ExecutionAddress) (targetGasLimit : UInt64) :
     Except ProposerError (ForkchoiceState × PayloadAttributes fork) := do
@@ -245,8 +236,6 @@ def prepareExecutionPayloadGloas (config : Config) (checks : SignatureChecks)
   let prevRandao ← (getRandaoMix state (getCurrentEpoch state)).mapError .accessor
   -- The root of the latest block header of the state, the parent of the block.
   let parentBeaconBlockRoot ← (hashTreeRoot state.latestBlockHeader).mapError .ssz
-  -- From Heze, the transactions of the inclusion lists of the slot before.
-  let inclusionListTransactions ← payloadInclusionListTransactions store state head.root
   -- The head, then the safe and the finalized block that the caller gives.
   --
   -- The safe and the finalized block come from the fork choice, through the caller.
@@ -266,9 +255,6 @@ def prepareExecutionPayloadGloas (config : Config) (checks : SignatureChecks)
     -- The slot is the slot of the state.
     slotNumber := fun _ => state.slot
     -- The target of the gas limit is the one that the proposer gives.
-    targetGasLimit := fun _ => targetGasLimit
-    -- Each transaction goes to the Engine API as its bytes.
-    inclusionListTransactions := fun heze =>
-      (inclusionListTransactions heze).map fun tx => ⟨tx.data⟩ })
+    targetGasLimit := fun _ => targetGasLimit })
 
 end EthLib.Engine

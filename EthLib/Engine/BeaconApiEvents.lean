@@ -78,11 +78,7 @@ def attributeFields (a : PayloadAttributes fork) : List (String × AttributeValu
     -- `PayloadAttributesV4`, from Glamsterdam, appends `slotNumber` and `targetGasLimit`.
     (if h : .glamsterdam ≤ fork then
       [("slotNumber", .scalar (.quantity (a.slotNumber h).toNat)),
-        ("targetGasLimit", .scalar (.quantity (a.targetGasLimit h).toNat))] else []) ++
-    -- `PayloadAttributesV5`, from Hegota, appends `inclusionListTransactions`.
-    (if h : .hegota ≤ fork then
-      [("inclusionListTransactions",
-        .byteStrings ((a.inclusionListTransactions h).map (·.data.toList)))] else [])
+        ("targetGasLimit", .scalar (.quantity (a.targetGasLimit h).toNat))] else [])
 
 /-! ## The two spellings -/
 
@@ -227,7 +223,7 @@ Its attributes are those of the forkchoice update of the proposer, on that state
 The event reads the state on which the proposer builds, after the parent payload if it builds on it.
 -/
 def proposerPayloadAttributesEventGloas (config : Config) (checks : SignatureChecks)
-    (store : Store preset fork) (head : ForkChoiceNode) (state : BeaconState preset fork)
+    (store : Store preset) (head : ForkChoiceNode) (state : BeaconState preset fork)
     (forks : .glamsterdam ≤ fork ∧ fork < .hegota) (safeBlockHash finalizedBlockHash : Hash32)
     (suggestedFeeRecipient : ExecutionAddress) (targetGasLimit : UInt64) :
     Except ProposerError (PayloadAttributesEvent fork) := do
@@ -274,7 +270,7 @@ def payloadAttributesEventOfHead (config : Config) (checks : SignatureChecks)
 
 It is the event of the proposer on the state of the head, advanced to the slot. -/
 def payloadAttributesEventOfHeadGloas (config : Config) (checks : SignatureChecks)
-    (store : Store preset fork) (node : ForkChoiceNode) (head : ForkedBeaconState preset)
+    (store : Store preset) (node : ForkChoiceNode) (head : ForkedBeaconState preset)
     (slot : Slot) (forks : .glamsterdam ≤ fork ∧ fork < .hegota)
     (safeBlockHash finalizedBlockHash : Hash32) (suggestedFeeRecipient : ExecutionAddress)
     (targetGasLimit : UInt64) : Except ProposerError (PayloadAttributesEvent fork) := do
