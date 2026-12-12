@@ -332,7 +332,8 @@ private theorem processDepositRequest_registryLoad_le {electra : .pectra ≤ for
     {request : DepositRequest}
     (computed : processDepositRequest state electra request = .ok after) :
     registryLoad after ≤ registryLoad state + 1 := by
-  obtain ⟨pushed | ⟨-, kept⟩, validators, -, -⟩ := processDepositRequest_ok computed
+  have validators := validators_processDepositRequest computed
+  rcases processDepositRequest_pendingDeposits computed with pushed | ⟨-, kept⟩
   · simp only [registryLoad, electra, ↓reduceDIte, pushed, validators, Array.size_push]
     omega
   -- From PQ a deposit that its preregistration rejects keeps the queue.

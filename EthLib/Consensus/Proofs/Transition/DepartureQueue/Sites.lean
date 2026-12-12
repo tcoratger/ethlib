@@ -1035,7 +1035,7 @@ private theorem executionRequests_sites {fork : Fork} (electra : .pectra ≤ for
         computeActivationExitEpoch preset (getCurrentEpoch site) = .ok called.call.first := by
   have depositData : deposited.validators = s.validators :=
     foldlM_ok_invariant (fun t => t.validators = s.validators)
-      (fun _ _ _ kept ok => (processDepositRequest_ok ok).2.1.trans kept) rfl depositedOk
+      (fun _ _ _ kept ok => (validators_processDepositRequest ok).trans kept) rfl depositedOk
   have depositedIndexable : deposited.RegistryIndexable := by
     unfold BeaconState.RegistryIndexable
     rw [depositData]
@@ -1557,7 +1557,7 @@ private theorem parentPayload_sites {fork : Fork} (electra : .pectra ≤ fork)
     have deposits := foldlM_ok_rel
       (fun a b : BeaconState preset fork => b.validators.data.size = a.validators.data.size)
       (fun _ => rfl) (fun one two => two.trans one)
-      (fun _ _ _ h => congrArg (·.data.size) (processDepositRequest_ok h).2.1) depositedOk
+      (fun _ _ _ h => congrArg (·.data.size) (validators_processDepositRequest h)) depositedOk
     have withdrawals := foldlM_ok_rel
       (fun a b : BeaconState preset fork => b.validators.data.size = a.validators.data.size)
       (fun _ => rfl) (fun one two => two.trans one)

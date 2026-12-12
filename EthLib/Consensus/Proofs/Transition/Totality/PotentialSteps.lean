@@ -653,7 +653,9 @@ theorem potentialRise_depositRequest {epoch : Nat} {s t : BeaconState preset for
     {electra : .pectra ≤ fork} {request : DepositRequest}
     (ok : processDepositRequest s electra request = .ok t) :
     PotentialRise epoch request.amount.toNat s t := by
-  obtain ⟨added, -, balances, start, records, pending, shape⟩ := processDepositRequest_ok ok
+  have added := processDepositRequest_pendingDeposits ok
+  have balances := balances_processDepositRequest ok
+  obtain ⟨run, shape⟩ := processDepositRequest_ok ok
   have validators : t.validators = s.validators := by rw [shape]
   have slashings : t.slashings = s.slashings := by rw [shape]
   refine PotentialRiseOn.of_le slashings fun held =>

@@ -17,6 +17,8 @@ A build succeeds when the rows match the commitments and each row reaches every 
 
 A request may ask for every column of the most blocks of a request.
 
+That holds while the product of those two numbers stays below `2^64`.
+
 The versioned hash of a commitment is the version of KZG, then 31 bytes of its SHA-256 hash.
 -/
 

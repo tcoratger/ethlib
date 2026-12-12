@@ -3595,7 +3595,7 @@ private theorem CapStep.depositRequest {f : Fork} {s t : BeaconState preset f}
       (∀ (valued : Bool) candidate i,
         preKeyCharge candidate t i valued ≤ preKeyCharge candidate s i valued) ∧
       (ScheduledFree s → ScheduledFree t) := by
-  obtain ⟨-, -, -, _, _, _, rfl⟩ := processDepositRequest_ok ok
+  obtain ⟨_, rfl⟩ := processDepositRequest_ok ok
   exact ⟨CapStepR.data rfl, fun held => held.transfer (UInt64.le_refl _) rfl
     (fun _ _ b _ _ _ read low => ⟨b, read, low⟩), fun _ => id, fun _ _ _ => Nat.le_refl _,
     fun held => held.transfer (UInt64.le_refl _) rfl

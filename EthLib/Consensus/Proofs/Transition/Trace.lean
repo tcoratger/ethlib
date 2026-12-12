@@ -322,9 +322,9 @@ theorem Run.fork_le_last_of_contains {g a x y : ForkedBeaconState preset}
   obtain ⟨-, post, -⟩ := run.contains_split step member
   exact Nat.le_trans step.chainStep.fork_le (fork_le_of_chainSteps post.chainSteps)
 
-/-- Two steps of a run are one step, or one of them comes strictly before the other.
+/-- Two steps of a run are one step, or one of them comes before the other.
 
-The one before is followed by a run that leads to the first state of the other. -/
+A run then leads from the last state of the earlier step to the first state of the later one. -/
 theorem Run.contains_same_or_before {x y u₁ v₁ u₂ v₂ : ForkedBeaconState preset}
     {run : Run config checks x y} {one : Step config checks u₁ v₁}
     {two : Step config checks u₂ v₂} (first : run.Contains one) (second : run.Contains two) :

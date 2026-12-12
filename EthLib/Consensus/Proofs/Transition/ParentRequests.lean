@@ -394,27 +394,18 @@ private theorem PayloadCarried.depositRequest {scoreBound budget : Nat}
     {request : DepositRequest} (carried : PayloadCarried scoreBound first budget state)
     (computed : processDepositRequest state electra request = .ok after) :
     PayloadCarried scoreBound first (budget + request.amount.toNat) after := by
-  obtain ⟨added, -, -, start, records, pending, rfl⟩ := processDepositRequest_ok computed
+  obtain ⟨run, rfl⟩ := processDepositRequest_ok computed
   -- The request appends its deposit, or a mismatched preregistration drops it.
-  have queued : pendingDepositSum { state with
-      depositRequestsStartIndex := start
-      validatorPreregistrations := records
-      pendingDeposits := pending } ≤ pendingDepositSum state + request.amount.toNat := by
-    rcases added with pushed | ⟨-, same⟩
-    · rw [pendingDepositSum_of_push electra pushed]
-    · have unchanged : pendingDepositSum { state with
-          depositRequestsStartIndex := start
-          validatorPreregistrations := records
-          pendingDeposits := pending } = pendingDepositSum state := by
+  have queued : pendingDepositSum run.result ≤ pendingDepositSum state + request.amount.toNat := by
+    rcases run.pendingOk with pushed | ⟨-, same⟩
+    · exact Nat.le_of_eq (pendingDepositSum_of_push (t := run.result) electra pushed)
+    · have unchanged : pendingDepositSum run.result = pendingDepositSum state := by
         unfold pendingDepositSum
-        simp only at same
+        dsimp only
         rw [same]
       omega
   have funded := carried.holds.funded
-  have stake : stakeSum { state with
-      depositRequestsStartIndex := start
-      validatorPreregistrations := records
-      pendingDeposits := pending } = stakeSum state := rfl
+  have stake : stakeSum run.result = stakeSum state := rfl
   exact ⟨withinBudget_of carried.holds (Nat.le_add_right _ _) rfl rfl carried.holds.capped
     (by omega) rfl rfl rfl
     (fun electra => Nat.le_trans (carried.holds.carried electra).2 (Nat.le_add_right _ _)),

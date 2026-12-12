@@ -3,7 +3,7 @@ module
 public import EthLib.Base.Bytes
 public import EthLib.Base.Fork
 public import EthLib.Cryptography.Bls.Types
-public import EthLib.Cryptography.Hash.Keccak
+public import EthLib.Cryptography.Hash.Keccak.Shake
 public import EthLib.Cryptography.Vrf
 public import EthLib.Cryptography.Xmss.Types
 

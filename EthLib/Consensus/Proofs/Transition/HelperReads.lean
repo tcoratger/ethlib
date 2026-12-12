@@ -6,7 +6,7 @@ import EthLib.Base.Proofs.Uint64
 import EthLib.Consensus.Proofs.Transition.Totality.PendingDeposits
 
 /-!
-# Proofs: the helpers of the upgrades and of the effective balance
+# Proofs: the helpers of the upgrades, of the deposit queue and of the effective balance
 
 An upgrade carries a list with a fixed limit as the same elements.
 

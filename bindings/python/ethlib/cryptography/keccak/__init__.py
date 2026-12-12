@@ -1,4 +1,4 @@
-"""The Keccak-256, Keccak-512 and SHAKE256 hash functions and the Keccak-f[1600] permutation."""
+"""Keccak-256, Keccak-512, the SHAKE256 extendable-output function and Keccak-f[1600]."""
 
 from ethlib.cryptography._native import (
     keccak256 as native_keccak256,
@@ -28,13 +28,7 @@ def keccak512(data: bytes) -> bytes:
 
 
 def shake256(data: bytes, length: int) -> bytes:
-    """
-    The first `length` bytes of SHAKE256 of the message, FIPS 202 §6.2.
-
-    A negative length, or one of `2^64` or more, raises `OverflowError`.
-    Any other length above `2^24` bytes raises `KeccakError`.
-    A non-`bytes` message or a non-`int` length raises `TypeError`.
-    """
+    """The first `length` bytes of the SHAKE256 output of the message, FIPS 202 §6.2."""
     return native_shake256(data, length)
 
 

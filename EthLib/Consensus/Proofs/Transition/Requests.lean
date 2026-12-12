@@ -774,8 +774,8 @@ theorem sameSizes_processExecutionRequests {body : BeaconBlockBody preset fork}
     foldlM_ok_invariant (SameSizes start) (fun _ _ _ same ok => same.trans (sizes _ _ _ ok))
       (SameSizes.refl _) folded
   have requested := keep (fun _ _ _ ok =>
-    ⟨congrArg (·.data.size) (processDepositRequest_ok ok).2.1,
-      congrArg (·.data.size) (processDepositRequest_ok ok).2.2.1⟩) depositedOk
+    ⟨congrArg (·.data.size) (validators_processDepositRequest ok),
+      congrArg (·.data.size) (balances_processDepositRequest ok)⟩) depositedOk
   exact requested.trans <|
     (keep (fun _ _ _ ok => sameSizes_processWithdrawalRequest ok) withdrawnOk).trans
       (keep (fun _ _ _ ok => sameSizes_processConsolidationRequest ok) consolidated)
@@ -1024,9 +1024,11 @@ theorem consolidationRequest_cases {fork : Fork} {s t : BeaconState preset fork}
 
 /-- A partial withdrawal leaves the state, or appends one entry for the validator to the queue.
 
-It needs compounding credentials, and an effective balance of `MIN_ACTIVATION_BALANCE` or more.
+When it appends, the validator has compounding credentials.
 
-The balance must also exceed `MIN_ACTIVATION_BALANCE` plus the given amount `owed`.
+Its effective balance is then `MIN_ACTIVATION_BALANCE` or more.
+
+Its balance then also exceeds `MIN_ACTIVATION_BALANCE` plus the given amount `owed`.
 
 The entry withdraws the lesser of that excess and the amount requested. -/
 theorem requestPartialWithdrawal_cases {electra : .pectra ≤ fork}

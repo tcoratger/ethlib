@@ -262,12 +262,14 @@ public import EthLib.Consensus.Proofs.Gossip.Block
 public import EthLib.Consensus.Proofs.Gossip.BlockHandler
 public import EthLib.Consensus.Proofs.Gossip.LightClient
 public import EthLib.Consensus.Proofs.Gossip.Bounds
+public import EthLib.Consensus.Proofs.Gossip.ClockReads
 public import EthLib.Consensus.Proofs.Gossip.CrossSeed
 public import EthLib.Consensus.Proofs.Gossip.Decode
 public import EthLib.Consensus.Proofs.Gossip.Message
 public import EthLib.Consensus.Proofs.Gossip.Operations
 public import EthLib.Consensus.Proofs.Gossip.Payload
 public import EthLib.Consensus.Proofs.Gossip.Pq
+public import EthLib.Consensus.Proofs.Gossip.PayloadGasLimits
 public import EthLib.Consensus.Proofs.Gossip.ProposerPreferences
 public import EthLib.Consensus.Proofs.Gossip.Seen
 public import EthLib.Consensus.Proofs.Gossip.Sidecar
@@ -357,6 +359,7 @@ public import EthLib.Consensus.Proofs.Transition.BalanceCappedWithdrawals
 public import EthLib.Consensus.Proofs.Transition.BalanceDrift
 public import EthLib.Consensus.Proofs.Transition.BalanceNotRaised
 public import EthLib.Consensus.Proofs.Transition.BalanceNotRaisedBlock
+public import EthLib.Consensus.Proofs.Transition.BlobLimits
 public import EthLib.Consensus.Proofs.Transition.Block
 public import EthLib.Consensus.Proofs.Transition.BlockCredits
 public import EthLib.Consensus.Proofs.Transition.BlockLedger
@@ -408,6 +411,7 @@ public import EthLib.Consensus.Proofs.Transition.FfgVotes
 public import EthLib.Consensus.Proofs.Transition.ForkBoundary
 public import EthLib.Consensus.Proofs.Transition.ForkVersions
 public import EthLib.Consensus.Proofs.Transition.Genesis
+public import EthLib.Consensus.Proofs.Transition.HelperReads
 public import EthLib.Consensus.Proofs.Transition.InactivityLeak
 public import EthLib.Consensus.Proofs.Transition.InactivityLeakBetween
 public import EthLib.Consensus.Proofs.Transition.InactivityLeakBound

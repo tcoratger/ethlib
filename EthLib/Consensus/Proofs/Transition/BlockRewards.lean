@@ -243,7 +243,7 @@ private theorem le_foldl_syncReward_of_signed (reward proposerReward : Gwei)
     · have := raised ⟨m, member, same⟩
       omega
 
-/-- From Altair to Heze, the sync aggregate step run again on its result does not return it.
+/-- From Altair to Heze, running the sync aggregate step again changes its result or fails.
 
 It needs a positive reward, and every member of the committee to have signed. -/
 theorem processSyncAggregate_replay_ne {checks : SignatureChecks}

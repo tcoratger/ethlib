@@ -257,7 +257,8 @@ private theorem Kept.processDepositRequest {electra : .pectra ≤ fork} {request
     {state after : BeaconState preset fork}
     (computed : Consensus.processDepositRequest state electra request = .ok after)
     (source : inputs request.depositData) : Kept config checks inputs state after := by
-  obtain ⟨pushed | ⟨-, kept⟩, validators, -, -⟩ := processDepositRequest_ok computed
+  have validators := validators_processDepositRequest computed
+  rcases processDepositRequest_pendingDeposits computed with pushed | ⟨-, kept⟩
   · exact .push (by unfold validatorKeys; rw [validators]) electra pushed (.inl source)
   -- From PQ a deposit that its preregistration rejects keeps the queue.
   · exact .of_same (by unfold validatorKeys; rw [validators]) kept

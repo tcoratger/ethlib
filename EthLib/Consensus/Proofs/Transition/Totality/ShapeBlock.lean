@@ -206,7 +206,7 @@ private theorem Kept.voluntaryExitRequest {pq : .pq ≤ fork} {request : Volunta
 
 private theorem Kept.depositRequest {electra : .pectra ≤ fork} {request : DepositRequest}
     (ok : processDepositRequest s electra request = .ok t) : Kept s t := by
-  obtain ⟨-, -, -, _, _, _, rfl⟩ := processDepositRequest_ok ok
+  obtain ⟨_, rfl⟩ := processDepositRequest_ok ok
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem Kept.excess {electra : .pectra ≤ fork} {index : ValidatorIndex}

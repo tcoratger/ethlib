@@ -14,6 +14,50 @@ Not yet released.
   From PQ the two stages after the window update change the state, so `processEpoch_ptcWindow_cut` keeps only the slot and the window.
 
 - In Lean on the PQ branch, from Electra, the registry updates give each validator one of five outcomes (`Consensus/Proofs/Transition/RegistryOutcomes.lean`).
+- In Lean, `processSyncCommitteeUpdates_draw` (new, `Consensus/Proofs/Transition/EpochParticipation.lean`) shows that a successful sync committee update in the last epoch of a period stores as the next committee the draw from the state before the update ([#6106](https://github.com/ethereum/EthLib/pull/6106)).
+  `getNextSyncCommitteeIndices_eq_of_eq` and `getNextSyncCommittee_eq_of_eq` (new, `Totality/SyncCommittee.lean`) show that two states with the same slot, validators and mixes, at forks on the same side of Electra, draw the same next sync committee.
+  `processSyncCommitteeUpdates_boundary` (new) gives the state after the update in the last epoch of a period.
+  `processSyncCommitteeUpdates_twice` (new) shows that a second update in that epoch makes the new draw current and draws it again.
+  So a second update changes the current committee whenever that draw differs from the old next committee; epoch processing applies the update once per epoch.
+  `processSyncCommitteeUpdates_epoch` and `processSyncCommitteeUpdates_eq_of_inside` are now public, in `EpochParticipation.lean`, and their private copies in `SyncCommitteeProvenance.lean` are gone.
+
+- In Lean, sixteen consensus rules gain a statement of their whole result (port of a PQ branch commit, whose rules are all on master).
+  `Consensus/Proofs/ForkChoice/VoteOrder.lean` (new): `Store.groupVotes_eq` and `Store.tallyVotes_eq` give the grouped votes and the tally of the fork choice in full: the counted votes before the first vote whose node cannot be found, the nodes in the order of their first vote, their sums and the first failure.
+  `isValidTerminalPowBlock_iff` (same file) states the test of the terminal block of proof of work.
+  `sumGwei_eq_ok_iff` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/Basic.lean`) characterizes a sum of balances, and the proof of `toNat_eq_of_sumGwei` there now reads it.
+  `Store.getCurrentTargetScore_eq_ok_iff` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/TargetScore.lean`) characterizes the estimate of the votes for the current target, and the target count in `TargetCount.lean` now reads it.
+  `Consensus/Proofs/DataAvailability/ColumnReads.lean` (new): `toNat_computeMaxRequestDataColumnSidecars`, `computeMatrixRow_eq_ok_iff`, `computeMatrixRow_eq_error_iff`, `getDataColumnSidecars_eq_ok_iff`, `getDataColumnSidecarsFromColumnSidecar_eq_ok_iff` and `getElem_commitmentVersionedHash` state the request limit for column sidecars, the row of a blob, the build of the column sidecars and their rebuild from one sidecar, and the bytes of the versioned hash of a commitment.
+  `Consensus/Proofs/ReqResp/ResponseReads.lean` (new): `ResponseBlock.ofSigned_eq_ok_iff`, `ResponseBlock.ancestryLinked_iff`, `ResponseSidecar.ofBlob_eq_ok_iff`, `ResponseSidecar.ofColumn_eq_ok_iff` and `ResponseEnvelope.ofSigned_eq` state what a response check reads, and `statusForkOfVersion_eq_some_iff` the fork of each status version.
+
+- In Lean, the withdrawal step gets the exact conditions of its outcomes, and the sum of the balances after the expected withdrawals (port of [#6027](https://github.com/ethereum/EthLib/pull/6027) from the PQ branch).
+  `Consensus/Proofs/Transition/Withdrawals.lean`: `processWithdrawals_eq_ok_iff_of_lt` and `processWithdrawals_eq_error_iff_of_lt` state, before Gloas, when the step passes and which check fails first, with the first difference of a wrong payload.
+  `processWithdrawals_eq_ok_iff_of_le` and `processWithdrawals_eq_error_iff_of_le` state, from Gloas, that a parent without its payload keeps the state, and that otherwise the step passes or fails as the expected withdrawals do.
+  `Consensus/Proofs/Transition/Operations.lean`: `balanceSum_applyExpectedWithdrawals` shows that the expected withdrawals lower the sum of the balances by their amounts.
+  From Gloas a withdrawal of a builder counts zero there, since it lowers the balance of its builder.
+  `Consensus/Proofs/Transition/HelperReads.lean`: `getElem?_firstDifference_ne` shows that, under a lawful equality, two different arrays differ at their first difference, where an entry may be missing.
+  No existing statement changes.
+
+- In Lean, sixteen consensus rules gain theorems, fourteen of them a statement of their whole result (port of the generic part of a PQ branch commit).
+  `Consensus/Proofs/Transition/HelperReads.lean` (new): `isPendingValidator_eq_ok_iff` shows that the search of a deposit queue for a key never fails, and finds a validator exactly when a deposit has the key and a valid signature.
+  `firstDifference_eq_iff` characterizes the first index at which two arrays disagree, and `leavesBand_eq_ok_iff` the test of the band around an effective balance.
+  `Consensus/Proofs/Gossip/PayloadGasLimits.lean` (new): `Store.getMaxPayloadGasLimit_walk_of_none`, `_of_full`, `_of_full_of_none`, `_of_lower` and `_of_not_lower` give each step of the walk to the payload that bounds a gas limit, and `Store.getMaxPayloadGasLimit_eq_walk` starts that walk at the block.
+  `Seen.executionPayloadGasLimitFor_eq_some_iff` shows that the gas limit kept for a payload hash is that of the latest entry recorded for the hash.
+  `OptimisticStore.isPendingOptimistic_of_gloas` and `isPendingOptimistic_of_lt` read whether a block is pending optimistic, from Gloas and before it.
+  `Consensus/Proofs/Gossip/ClockReads.lean` (new): `Store.isWithinSlotRange_eq_ok_iff` and `Store.isWithinEpoch_eq_ok_iff` characterize whether the clock lies in a range of slots or in an epoch, with the clock disparity at both ends.
+  `Consensus/Proofs/Gossip/Topics.lean`: `name_of_mem_subnetBases` and `ofName?_of_mem_subnetBases` (new) show that a topic with a subnet is named by its base name and the subnet, and that this name reads back as the topic.
+  `Consensus/Proofs/Transition/BlobLimits.lean` (new): `maxBlobsPerBlock_of_lt_pectra`, `maxBlobsPerBlock_of_pectra` and `maxBlobsPerBlock_of_fusaka` give the blob limit of a block before Electra, at Electra and from Fulu.
+  `Consensus/Proofs/ProposerSlots.lean` (new): `computeProposerIndices_eq_ok_iff`, `votingPeriodStartTime_eq_ok_iff` and `isCandidateBlock_eq_ok_iff` characterize the proposers of an epoch, the start of the Eth1 voting period and the test of a candidate Eth1 block.
+  `Consensus/Proofs/Time.lean`: `getSyncMessageDueMs_of_gloas`, `getContributionDueMs_of_gloas` and `toNat_millisecondsToSeconds` are new.
+
+- In Lean, withdrawal requests raise the pending partial withdrawals of a validator only within its balance above `MIN_ACTIVATION_BALANCE` (port of [#6024](https://github.com/ethereum/EthLib/pull/6024) from the PQ branch).
+  `Consensus/Proofs/Transition/Requests.lean`: `foldlM_processWithdrawalRequest_pendingPartialWithdrawalTotal` states that a run of withdrawal requests keeps the balance of a validator and never lowers its pending total.
+  When the run raises that total, the total plus `MIN_ACTIVATION_BALANCE` fits in the balance.
+  `pendingPartialWithdrawalTotal` (new) is that total in natural numbers.
+  `requestPartialWithdrawal_cases` (new) states that a partial withdrawal leaves the state or appends one entry.
+  The entry withdraws the lesser of the excess balance and the amount requested.
+  `canRequestWithdrawal_eq_ok_true_iff`, `withdrawalRequest_cases_owed` and `pendingPartialWithdrawals_initiateValidatorExit` are new; `isActiveValidator_of_canRequestWithdrawal` and `withdrawalRequest_cases` now follow from the first two.
+
+- In Lean, from Electra, the registry updates give each validator one of five outcomes (`Consensus/Proofs/Transition/RegistryOutcomes.lean`, port of [#6076](https://github.com/ethereum/EthLib/pull/6076) from the PQ branch).
   `processRegistryUpdates_cases_of_electra` (new): the tests read the record, the epoch and the finalized checkpoint before the updates.
   `ElectraRegistry.Outcome` (new) lists them in the order of the checks: the validator joins the activation queue, is ejected with an exit already started, is ejected and starts to exit, is activated, or stays the same.
   A new exit is no earlier than the activation epoch of the pass, and its withdrawable epoch adds the withdrawal delay.
@@ -72,6 +116,54 @@ Not yet released.
   `Execution/Proofs/Evm/Machine/Memory.lean`: `bufferRead_of_size_le` and `bufferRead_eq_append_zeros` (new) state that a read past the end of a buffer gives zeros.
 
 - In Lean on the PQ branch, the two counts of the gas of a block, by EIP-7778 and EIP-8037, get exact forms.
+- In Lean, a run applies at most one block per slot (port of PQ branch commits whose lemmas are generic).
+  `Run.contains_same_or_before` (new, `Consensus/Proofs/Transition/Trace.lean`) shows that two steps of a run are one step, or one comes strictly before the other, with a run from the end of the earlier step to the start of the later one.
+  `Run.block_same_or_slot_lt` (new, `Consensus/Proofs/Transition/ChainRoots.lean`) shows that two block steps of a run start at one state with one signed block, or come in that order with the lower slot first.
+  `Run.block_eq_of_slot_eq` (new, same file) shows that two block steps of a run at one slot start at one state and carry one signed block.
+  The proof of the private `Run.steps_ordered` (`Consensus/Proofs/LivenessVotes.lean`) now reads `Run.contains_same_or_before`.
+
+- In Lean, from Altair, the sync aggregate step run again on its own result repeats its reward fold (port of [#6050](https://github.com/ethereum/EthLib/pull/6050) from the PQ branch).
+  `Consensus/Proofs/Transition/SyncAggregate.lean`: `processSyncAggregate_replay` (new) states that the second run is the reward fold of the first, with its reward, share, members and proposer, on the result.
+  `SyncAggregateRun.members_ne_nil` (new): the members of a successful step, each paired with its bit, are not empty, since the reward divides by the committee size, which is not zero.
+  `Consensus/Proofs/Transition/BlockRewards.lean`: `processSyncAggregate_replay_ne` (new) shows that, with a positive reward and every member signed, the second run does not return its input unchanged; it may also fail.
+  No existing statement changes.
+
+- In Lean, the slots of the blocks along a run strictly increase (`block_slot_lt_of_chainSteps`, `Consensus/Proofs/Transition/RootLinks.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  Two signed blocks that apply, with steps of a chain from the state after the first to the state before the second, have slots in strict order; `Run.block_slot_lt` (`ChainRoots.lean`) is its form for a run.
+  `applySignedBlock_latestBlockHeader_slot` shows that a block that applies has a slot above that of the latest block header, which then has that slot; `ChainStep.latestBlockHeader_slot_le` and `latestBlockHeader_slot_le_of_chainSteps` show that no step lowers that slot.
+  `getSeed_eq_of_mixesKeptBut` (`Committees.lean`) is now public.
+
+- In Lean, the bits that a node has seen cover new bits exactly when one of them has the length of the new bits and sets each bit that the new bits set (`isNonStrictSuperset_eq_true_iff`, new, `Consensus/Proofs/Gossip/Seen.lean`, [#5913](https://github.com/ethereum/EthLib/pull/5913)).
+  `isNonStrictSuperset_mono` (new, same file): seeing more bits keeps every cover.
+
+- In Lean, the balance mutators get composition laws, in `Consensus/Proofs/Mutators.lean` ([#6022](https://github.com/ethereum/EthLib/pull/6022)).
+  `decreaseBalance_of_increaseBalance`: a successful raise of a balance, then a lowering by the same amount, restores the state.
+  `increaseBalance_of_decreaseBalance`: after a lowering, a raise by the same amount always succeeds, and the balance becomes the larger of the original balance and the amount.
+  `increaseBalance_eq_ok_self_iff_of_decreaseBalance`: that raise restores the state exactly when the amount is at most the original balance.
+  `increaseBalance_comm` and `decreaseBalance_comm`: two successful raises, or two lowerings, give the same state in the other order, at any two indices.
+
+- In Lean, a failed queueing of a consolidation is characterized, from Electra ([#6023](https://github.com/ethereum/EthLib/pull/6023)).
+  `queueConsolidation_eq_error_iff` (`Consensus/Proofs/Transition/Requests.lean`) gives the first of its four checked steps to fail, with the results of the steps before it.
+
+- In Lean, the transient storage instructions of EIP-1153 get their step behavior, in `Execution/Proofs/Evm/Instructions/TransientStorage.lean` ([#6028](https://github.com/ethereum/EthLib/pull/6028)).
+  `tstoreStep_cons`: TSTORE with a key and a value pays, then fails in a static frame, else writes.
+  `tloadStep_of_charge_eq_error` and `tstoreStep_of_charge_eq_error`: for any meter, a charge that fails makes the step fail with its error, TSTORE even in a static frame.
+  `tloadStep_of_gas_lt` and `tstoreStep_of_gas_lt`: with one counter of gas, both fail out of gas below 100 gas.
+  `tstoreStep_of_isStatic`: once paid, TSTORE in a static frame fails as a write in a static context.
+  `tloadStep_stack` and `tstoreStep_state`: the stack after TLOAD, and the state after TSTORE.
+  `tloadStep_stack_of_tstoreStep`: a TLOAD of the same key by the same account, on the state TSTORE left, reads the stored word.
+  `tstoreStep_reads` and `tstoreStep_getTransientStorage_of_ne`: TSTORE keeps the account and storage read sets, and every other transient word.
+
+- In Lean, LOG0 to LOG4 get their step behavior from their stack operands, for any gas meter, in `Execution/Proofs/Evm/Instructions/LogData.lean` ([#6047](https://github.com/ethereum/EthLib/pull/6047)).
+  `logStep_cons`: with the offset, the size and the topic words on the stack, LOGn pays for the log and the growth of memory.
+  Then it fails in a static frame, and otherwise pops them and appends one log.
+  `logStep_of_charge_eq_error`: a charge that fails makes LOGn fail with its error, even in a static frame.
+  `logStep_of_gas_lt` and `logStep_of_gasLeft_lt`: with one counter of gas, and with the meter of Glamsterdam, LOGn fails out of gas below its price.
+  That price is 375, 8 for each byte of data, 375 for each topic, and the growth of memory.
+  `logStep_of_isStatic`: once paid, LOGn in a static frame fails as a write in a static context.
+  `logStep_of_length_lt`: LOGn on a stack of fewer than `n + 2` words fails with a stack underflow.
+
+- In Lean, the two counts of the gas of a block, by EIP-7778 and EIP-8037, get exact forms ([#6048](https://github.com/ethereum/EthLib/pull/6048)).
   `Execution/Proofs/Transactions/Settlement.lean`: `transactionBlockGas_refundCounter_eq` (new) states that, from Glamsterdam, the refund counter changes none of the block counts of a transaction.
   `transactionBlockGas_execution_add_state` (new): from Glamsterdam, the execution gas and the state gas of a transaction add up to the larger of the gas used before the refund and the call data floor plus the state gas.
   `BlockGas.gasUsed_sum_eq_max` (new): for any parts, the gas used in the header is the larger of their summed execution gas and summed state gas.
@@ -553,6 +645,46 @@ Not yet released.
   No rule of validity is needed, since the witness hash binds the proofs that the signature hash elides.
   `frameSignatureHash_binding` (new) shows that two frame transactions with one signature hash have one elided item, or that Keccak-256 collides at that call.
   `claim_eq_of_elidedFrameItem` (new) reads from one elided item the claim of a proof frame and the length of its proof.
+- In Lean, aligned 32-byte loads determine a buffer exactly when they cover it (`Execution/Proofs/Evm/Instructions/MemoryData.lean`, [#6051](https://github.com/ethereum/EthLib/pull/6051)).
+  `loadWord_aligned_determine_iff` (new): the loads at offsets `32 * i`, for `i < m`, fix every buffer of `n` bytes exactly when `wordCount n ≤ m`.
+  `loadWord_aligned_eq_append_zeros` (new): when they cover the buffer, their big-endian bytes are the buffer followed by zeros.
+  `calldataloadStep_cons_nat` (new): with one counter of gas, CALLDATALOAD fails out of gas below 3.
+  Otherwise it replaces its offset with the word of call data there.
+  `Execution/Proofs/Evm/Machine/Memory.lean`: `bufferRead_of_size_le` and `bufferRead_eq_append_zeros` (new) state that a read past the end of a buffer gives zeros.
+
+- In Lean, from Fulu, the custody search for distinct groups returns the first groups of a full scan of its fuel ([#6075](https://github.com/ethereum/EthLib/pull/6075)).
+  `Consensus/Proofs/DataAvailability/Custody.lean`: `custodyScan` (new) keeps each group of the IDs `id + i`, for `i < fuel`, at its first occurrence, with wraparound at `2^256`.
+  `collectGroups_eq_custodyScan` (new) states the whole result of the search.
+  It succeeds exactly when the scan finds at least `count` groups, and its error gives the number found.
+  `getCustodyGroups_eq_custodyScan` (new) gives the sorted groups for a count below the number of groups, and `exists_getCustodyGroups_eq_ok_iff` (new) states when the choice of the groups succeeds.
+  `exists_getCustodyColumns_eq_ok_iff` and `getCustodyColumns_eq_error_iff` (new): the custody columns succeed or fail exactly as the choice of the groups does.
+  `Consensus/Proofs/DataAvailability/Sampling.lean`: `exists_getSamplingColumns_eq_ok_iff` and `getSamplingColumns_eq_error_iff` (new) state the same for sampling, at the sampling size.
+
+- In Lean, KECCAK256 of the range that CALLDATACOPY or CODECOPY wrote, on the memory the copy left, hashes the zero-padded window of the source (`Execution/Proofs/Evm/Instructions/MemoryData.lean`, [#6074](https://github.com/ethereum/EthLib/pull/6074)).
+  `keccak256Step_of_copyToMemory` (new) states the step in full: it pays only its price, pushes the hash of that window, keeps memory and moves to the next byte.
+  It needs a size of memory that is a multiple of 32 before the copy.
+  `memoryReadBytes_copyToMemory` (new): after the copy, its range reads as the window of the source, with zeros past its end, under the same condition.
+  `extendMemory_copyToMemory` (new): after the copy, a read of the same range grows nothing.
+  `Execution/Proofs/Evm/Instructions/StackOnly.lean`: `keccak256Step_of_extendMemory_eq_zero` (new) states that KECCAK256 on a range that needs no growth pays only its price and keeps memory.
+  `extendMemory_of_le` moves to `Execution/Proofs/Evm/Gas/Memory.lean`; see the changes that break callers.
+
+- In Lean, the penalties that a validator cannot pay in epoch rewards and penalties have a closed form (`Consensus/Proofs/Transition/EpochRewards.lean`, [#6085](https://github.com/ethereum/EthLib/pull/6085)).
+  `applyRewardPenaltyNat` (new): one step on a natural balance, which adds the reward and subtracts the penalty, stopping at zero.
+  `unpaidPenalty` (new) sums, over a list of rewards and penalties, the part of each penalty above the balance plus its reward.
+  `unpaidPenalty_eq_max_prefix` (new): that total is the largest amount by which the penalties of a prefix exceed the start balance plus its rewards.
+  `unpaidPenalty_balance` (new): the final balance plus the penalties is the start balance plus the rewards plus that total.
+  `unpaidPenalty_eq_zero_of_sum_le` (new): that total is zero when the start balance covers every penalty.
+  `toNat_foldlM_addChecked_saturatingSub` (new): a successful checked run over delta sets ends at the natural run.
+  `foldlM_applyAllDeltas_balance_unpaid` (new): when a list of delta sets applies, each balance in the registry obeys that equation.
+  `processRewardsAndPenalties_balance_unpaid_of_altair` and `processRewardsAndPenalties_balance_unpaid_of_lt_altair` (new) state that equation for a successful step after the first epoch.
+  From Altair it applies the deltas of each flag, then the inactivity deltas, and each stops at zero; before Altair one summed pair applies once.
+
+- In Lean, a deposit succeeds or fails exactly as its steps do, and a successful list of deposits consumes one deposit index for each deposit (`Consensus/Proofs/Transition/Operations.lean`, [#6084](https://github.com/ethereum/EthLib/pull/6084)).
+  `processDeposit_eq_ok_iff` and `processDeposit_eq_error_iff` (new): a deposit succeeds when its data has a root, its Merkle branch checks, its index grows by one and it applies; otherwise it fails with the error of the first step that fails.
+  `foldlM_processDeposit_eth1Data` (new): a successful list of deposits keeps the eth1 data.
+  `foldlM_processDeposit_eth1DepositIndex` (new): it advances the deposit index by the length of the list.
+  `foldlM_processDeposit_branches` (new): each deposit of the list has a Merkle branch to the initial deposit root, at the initial index plus its position.
+  `ensure_eq_error_iff` and `bind_eq_error_iff` (new, `Base/Proofs/Except.lean`) give the failures of an assertion and of two steps in sequence.
 
 - In Lean, `DirectSafety.CheckSite.syncAggregateCall_message` (new, `Consensus/Proofs/DirectSafety/Signatures.lean`) shows that the message of the sync aggregate call of a block of a run is the signing root of the parent root that the block names, as bytes ([#6099](https://github.com/ethereum/EthLib/pull/6099), part of [#3636](https://github.com/ethereum/EthLib/issues/3636)).
   The domain of that signing root has the type `DOMAIN_SYNC_COMMITTEE`, the genesis validators root of the run and the fork version that the state before the block reads at the epoch of the slot before the block.
@@ -4222,6 +4354,73 @@ Not yet released.
   Those 3 are `noMissRead_prepareFirstFrame`, `prepareFirstFrame_framesAgree` and `meter_prepareFirstFrame` (`Execution/Proofs/Transactions/Process.lean`), which states how the meter of the frame relates to the fresh meter, and so needs one more step.
   No statement that stays changes.
 
+- In Lean, `DepositRequestRun` (`Consensus/Proofs/Transition/Operations.lean`) names what a deposit request writes from Electra, each value with the fact of its write ([#6103](https://github.com/ethereum/EthLib/issues/6103)).
+  It holds the start index of the deposit requests after the request, `start`, which the state holds from Electra to Gloas.
+  Its fact before Fulu, `startBefore`, states that an unset start index becomes the index of the request and that a set one stays.
+  Its fact from Fulu, `startOk`, states that the start index stays.
+  It holds the pending deposits after the request, `pending`, and `pendingOk`, which states that the deposit of the request joins their end at the current slot.
+  `DepositRequestRun.result` is the state before the request, with the start index and the pending deposits of the run.
+  `processDepositRequest_ok` now gives a run whose result is the state that the step returns (see below), and `processDepositRequest_eq_result` takes a given run and states that the step returns `run.result`.
+  `validators_processDepositRequest` and `balances_processDepositRequest` state that a deposit request keeps the registry and the balances.
+  The old statement of `processDepositRequest_ok` was read at 48 call sites in 28 files outside `Consensus/Proofs/Transition/Operations.lean`.
+  At 17 call sites the proofs took it apart only for the state after the step, and they now take the run with `obtain ⟨_, rfl⟩`.
+  At 26 call sites they projected the registry with `.2.1`, 17 times, or the balances with `.2.2.1`, 9 times, and they now cite `validators_processDepositRequest` or `balances_processDepositRequest`.
+  At the other 5 call sites they took apart several facts by position.
+  They now cite those two theorems for the registry and the balances, or take the run and read `run.pendingOk` for the pending deposits.
+  Across all call sites, 5 proofs cite both of those theorems.
+  `potentialRise_depositRequest` (`Consensus/Proofs/Transition/Totality/PotentialSteps.lean`) and `rise_depositRequest` (`Consensus/Proofs/Transition/Totality/SupplyBlock.lean`) take the run, and read the registry and the balances of its result by `rfl`.
+  No proof cites `processDepositRequest_eq_result`.
+  `depositRequestsStartIndex_processDepositRequest_of_fusaka` (`Consensus/Proofs/Transition/Operations.lean`) now reads `run.startOk` instead of unfolding the step, with its statement unchanged.
+  `appendWithinLimit_of_fits`, private in `Consensus/Proofs/Transition/Totality/Upgrades.lean`, moves to `Consensus/Proofs/Mutators.lean` and becomes public, with its statement unchanged, and `processDepositRequest_eq_result` reads it.
+  In an experiment on commit `b2ba0afa`, from Heze a check comes before the append, as its own function that fails on a request of no amount and writes nothing.
+  The old statement gained the fact of the check after the balances, and the run gained it as its first field.
+  The check then breaks no proof outside `Consensus/Proofs/Transition/Operations.lean`, against 19 on master.
+  In `Consensus/Proofs/Transition/Operations.lean` it breaks 3 proofs, against 2 on master.
+  In another experiment on that commit, from Heze the step sets the deposit balance to consume to 0 after the append, a field that the state already holds.
+  The old statement gained the fact of the write after the balances and the new value in its equation, and the run gained the value and its fact as two fields.
+  The write then breaks 2 proofs outside `Consensus/Proofs/Transition/Operations.lean`, against 19 on master.
+  In `Consensus/Proofs/Transition/Operations.lean` it breaks 3 proofs, against 2 on master.
+  The 2 outside are `writesRegistry_processDepositRequest` (`Consensus/Proofs/Transition/RegistryWrites.lean`) and the private `Kept.depositRequest` (`Consensus/Proofs/Transition/Totality/ShapeBlock.lean`), which state that the step keeps that field, and they break on master too.
+  With the run, the 3 proofs that each experiment breaks in `Consensus/Proofs/Transition/Operations.lean` are `processDepositRequest_ok`, `processDepositRequest_eq_result` and `processDepositRequest_of_fusaka`, which unfolds the step.
+  On master the 2 are `processDepositRequest_ok` and `processDepositRequest_of_fusaka`.
+
+- In Lean, `CreateStepRun` (`Execution/Proofs/Evm/Call/Create.lean`) names the steps of a successful CREATE or CREATE2 before its launch ([#6103](https://github.com/ethereum/EthLib/issues/6103)).
+  It holds the value that the creation sends, the start and the size of the init code, the salt of CREATE2 and the rest of the stack.
+  The fact `stackOk` states that the stack before the step holds the value, the start and the size, then the salt for CREATE2 only, on top of the rest.
+  It holds the frame after the pops and the charge of the price and the growth of memory, `paid`.
+  `sameContext` states that this frame keeps the context of the frame before the step.
+  `memoryOk` states that its memory is the memory before the step, grown for the init code.
+  It holds `dynamicOk`, which states that the frame before the step is not static.
+  It holds `initCodeOk`, which states that from Shanghai the init code fits the limit of EIP-3860.
+  The launch is not a field, since the handler of the step gives its result.
+  `createStepUsing_run` gives a run of a successful step with any handler, and the fact that the launch from `run.paid` gives the result of the step.
+  It has no converse, since the run does not fix the gas of `run.paid`, so a run does not show that the charge succeeds.
+  9 proofs in 7 files outside `Execution/Proofs/Evm/Call/Create.lean` took `createStep_eq_ok` apart by position, at 9 call sites.
+  At 4 of those call sites they read only the launch, and at 3 the context and the launch.
+  At 1 they read the frame after the charge, its context and the launch, and at 1 only the fact that the frame is not static.
+  They now take the run and the launch with `createStepUsing_run` at the same 9 call sites, and read the run by name.
+  The 3 proofs of `Execution/Proofs/Evm/Call/Create.lean` that read `createStep_eq_ok` or `createStepUsing_eq_ok` keep their statements and now read the run.
+  `createStep_eq_ok` and `createStepUsing_eq_ok` then have no reader left, so they are removed (see below).
+  In an experiment on commit `b2ba0afa`, a Hegotá check comes after the growth of memory and before the launch, as its own function that can fail and writes nothing.
+  On both sides, `createStepUsing_steps` (`Execution/Evm/Call/Create.lean`) gained its fact after the fact of the charge.
+  The two removed statements gained it after the fact of the memory, and the run gained it as a field at the same place.
+  The check then breaks 18 proofs outside `Execution/Proofs/Evm/Call/Create.lean`, against 27 on master.
+  In that file it breaks 1, `createStepUsing_run`, against 4 on master.
+  The 18 break on both sides.
+  10 of them state or read `createStepUsing_steps`: that statement, `createStep_decreases` (`Execution/Evm/Call/Create.lean`), and 8 more proofs that take it apart by position.
+  Those 8 are `createStep_child_gas` (`Execution/Proofs/Evm/Call/ChildGas.lean`), `resultKept_createStep` (`Execution/Proofs/Evm/Call/Halts.lean`), `keeps_createStep` (`Execution/Proofs/Evm/Call/LogsPaid.lean` and `Execution/Proofs/Evm/Call/MemoryPaid.lean`), `createStep_keeps` (`Execution/Proofs/Evm/Call/MeterSteps.lean`), `shortCaller_createStep` (`Execution/Proofs/Evm/Call/NoninterferenceRun.lean`), `createStep_paysSlots` (`Execution/Proofs/Evm/Call/SlotSurplusCalls.lean`) and `createStep_follows` (`Execution/Proofs/Evm/OpTables/Messages.lean`).
+  The other 8 unfold the step.
+  They are `map_createStepUsing` (`Execution/Proofs/Evm/Call/Charges.lean`), `noMiss_createStep` (`Execution/Proofs/Evm/Call/MissingCode.lean`), `createStep_eq` (`Execution/Proofs/Evm/Call/Noninterference.lean`), `fine_createStep` (`Execution/Proofs/Evm/Call/StateAborts.lean`), `cls_createStep` (`Execution/Proofs/Evm/Call/StateErrors.lean`), `createStep_child` (`Execution/Proofs/Evm/Logic/Create.lean`), `createStep_fails` (`Execution/Proofs/Evm/OpTables/FailsMessages.lean`) and `createStep_swapsCode` (`Execution/Proofs/Evm/Padding/Messages.lean`).
+  In another experiment on that commit, a Hegotá charge of a constant amount of gas comes after the growth of memory and before the launch.
+  On both sides, `createStepUsing_steps` gained the frame after that charge and the fact of the charge.
+  The removed statements and the run state no gas, so neither gained a fact.
+  The charge then breaks 17 proofs outside `Execution/Proofs/Evm/Call/Create.lean`, against 17 on master.
+  In that file it breaks `createStepUsing_run`, against `createStepUsing_eq_ok` on master.
+  The 17 are the same on both sides.
+  They are the 10 of the first experiment that state or read `createStepUsing_steps`, and `createStep_covers` (`Execution/Proofs/Evm/OpTables/Covers.lean`), which takes it apart too.
+  The other 6 are the proofs of the first experiment that unfold the step, all but `noMiss_createStep` and `cls_createStep`.
+  No other existing statement changes.
+
 ### Changes that break callers
 
 - In Lean on the PQ branch, the committee lemmas ask for valid committee counts only from PQ, since no earlier rule reads them.
@@ -4235,11 +4434,11 @@ Not yet released.
 - In Lean and Python on the PQ branch, leanXMSS and the VRF tree move to 144 bits, as consensus-specs `pq` at [`ba67f6b`](https://github.com/ethereum/consensus-specs/tree/ba67f6b06e2bfd082f0b70688c47b55c01b75a63) and leanVM at [`ae8153d`](https://github.com/leanEthereum/leanVM/tree/ae8153db6b1d4e1baa47e4921bbf64352d99e7f0) define them (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
   A leanXMSS key (`XMSS_PUBKEY_SIZE`) and a VRF root (`VRFRoot`, new) take 36 bytes, a signature (`XMSS_SIGNATURE_SIZE`) 1894 bytes, and a signed message 36 bytes: the 32-byte signing root followed by 4 zero bytes (`padToMessage`, new).
   `XMSSProver.sign`, `XMSSChecks.verify`, `XMSSAggregateStatement.message` and every theorem that states a leanXMSS signature take that 36-byte message.
-  The VRF tree has depth 32 (`VRF_TREE_DEPTH`), and its secrets, leaves and nodes hash with SHAKE256 read to 36 bytes (`shake256`, `shake256To36`, new in `Cryptography/Hash/Keccak.lean`); a secret is 36 bytes of a batch of 1024 (`VRF_SECRET_BATCH_SIZE`, new).
+  The VRF tree has depth 32 (`VRF_TREE_DEPTH`), and its secrets, leaves and nodes hash with SHAKE256 read to 36 bytes (`shake256To36`, new in `Cryptography/Hash/Keccak/Shake.lean`, over master's `shake256`); a secret is 36 bytes of a batch of 1024 (`VRF_SECRET_BATCH_SIZE`, new).
   The legacy key and VRF root of a BLS key are SHAKE256 at 36 bytes, and a deposit names a leanXMSS key after 12 zero bytes (`XMSS_DEPOSIT_PREFIX`), its VRF root being the first 36 bytes of the signature field.
   The Heze PQ data of a validator is 72 bytes and that of a builder 36 (`pqKey`, `pqVrfRoot`), and on the execution side the validator `pq_data` of EIP-8483 at `03b1c726` is 72 bytes (`VALIDATOR_PQ_DATA_SIZE`).
   `computeVrfSecret_eq`, `computeLegacyXmssPubkey_eq`, `computeLegacyVrfRoot_eq`, `computeDepositVrfRoot_append`, `computeDepositVrfRoot_requestPubkey`, `pqKey_append`, `pqVrfRoot_append`, `pqKey_append_pqVrfRoot` and `Builder.xmssPubkeyAt_of_pq` state the new sizes and hashes.
-  Python: `keccak.shake256` (new) binds the SHAKE256 export, and the sizes of the PQ containers change with the above.
+  Python: the sizes of the PQ containers change with the above.
 
 - In Lean and Python on the PQ branch, the leanSPHINCS verifier of EIP-8141 rejects every proof.
   leanVM at `ae8153d` defines only a 144-bit leanSPHINCS, with 36-byte keys and messages and 5646-byte signatures, while EIP-8141 takes the 128-bit one with 32-byte keys and messages.
@@ -4609,6 +4808,48 @@ Not yet released.
   From PQ it owes no pending payment, but it may still owe queued withdrawals and the reserve of the late path, which the upgrade to PQ leaves to a builder that did not register.
   `pendingPaymentsOwed` is what the pending payments of a builder owe.
   `ForkedPaymentFacts.processUpgrades` takes a positive payment quorum; it and `ForkedPaymentFacts.advanceSlotAcross` no longer take that the upgrades do not cross into PQ, and `ForkedPaymentFacts.chainStep`, `Run.paymentFacts` and `reachable_builderWithdrawalsInside` no longer take that the state is before PQ.
+- In Lean, `Logic.popTopics_append` moves from `Execution/Proofs/Evm/Logic/Log.lean` to `Execution/Proofs/Evm/Instructions/LogData.lean`, as `popTopics_append` in the namespace `EthLib.Execution.Evm`, so that the LOG step lemmas use it ([#6047](https://github.com/ethereum/EthLib/pull/6047)).
+  Its statement does not change.
+
+- In Lean, `EthLib.Execution.Evm.Logic.extendMemory_of_le` moves from `Execution/Proofs/Evm/Logic/Region.lean` to `Execution/Proofs/Evm/Gas/Memory.lean`, as `EthLib.Execution.Evm.extendMemory_of_le`, so that the instruction proofs use it ([#6074](https://github.com/ethereum/EthLib/pull/6074)).
+  Its statement does not change.
+  A caller that writes `Logic.extendMemory_of_le`, or that opens only `EthLib.Execution.Evm.Logic`, now names `EthLib.Execution.Evm.extendMemory_of_le`.
+
+- In Lean, `processDepositRequest_ok` (`Consensus/Proofs/Transition/Operations.lean`) now gives a `DepositRequestRun` whose result is the state that the step returns ([#6103](https://github.com/ethereum/EthLib/issues/6103)).
+  It stated the new pending deposit, the registry and the balances as 3 facts in a fixed order, then the state after the step as an equation with 2 values.
+  Every proof that read its old statement, at 48 call sites outside `Consensus/Proofs/Transition/Operations.lean`, now reads the run or one of two new theorems.
+  Migration: take the run with `obtain ⟨run, rfl⟩ := processDepositRequest_ok computed`, then read `run.pendingOk` for the pending deposits.
+  In place of `.2.1` cite `validators_processDepositRequest computed`, and in place of `.2.2.1` cite `balances_processDepositRequest computed`.
+  The start index of the old equation is `run.start`, with `run.startBefore` before Fulu and `run.startOk` from Fulu.
+  On the PQ branch the run also holds the preregistrations of validators after the request, `records`, and `pendingOk` gains a second case: from PQ, a deposit that its preregistration rejects keeps the pending deposits.
+  `DepositRequestRun.pendingOk_of_lt_pq` gives the plain push before PQ, `processDepositRequest_pendingDeposits` states both cases on the state after the step, and `processDepositRequest_eq_result` takes `early : fork < .pq`, since from PQ the records of a run are not tied to the request.
+
+- In Lean, `createStepUsing_eq_ok` and `createStep_eq_ok` (`Execution/Proofs/Evm/Call/Create.lean`) are removed ([#6103](https://github.com/ethereum/EthLib/issues/6103)).
+  They restated by position the operands of a successful CREATE or CREATE2 and the frame after the charge, with its context and its memory.
+  They also restated the two checks and the launch.
+  Every proof that read them now reads `CreateStepRun`, so no proof reads them after this change.
+  Migration: take the run and the launch with `obtain ⟨run, launched⟩ := createStepUsing_run h`, for a step of `createStep` as for one of `createStepUsing`.
+  Then read `run.stackOk`, `run.sameContext`, `run.memoryOk`, `run.dynamicOk` and `run.initCodeOk` by name, and the frame after the charge is `run.paid`.
+  For `createStep`, `launched` states the launch through `launchCreateUsing` with the handler that keeps the step, so a proof that unfolded `launchCreate` in it unfolds only `launchCreateUsing`.
+
+- In Lean, two public theorems of the KZG proofs are removed, and `Bls.G1.compress_congr` and `Bls.G2.compress_congr` move to the files of their compression (part of [#3635](https://github.com/ethereum/EthLib/issues/3635)).
+  `Kzg.compress_eq_of_toPoint_eq` proved the statement of `Bls.G1.compress_congr` a second time: two valid points of `G1` with the same group element compress to the same 48 bytes.
+  `Kzg.compressG1_eq_of_toPoint_eq` restated the first with `compressG1` for `G1.compress`.
+  `Bls.G1.compress_congr` moves from `Cryptography/Proofs/Bls/SignaturesCorrect.lean` to `Cryptography/Proofs/Bls/Compress.lean`, and `Bls.G2.compress_congr` moves from the same file to `Cryptography/Proofs/Bls/G2Compress.lean`.
+  Both keep their names, statements and docstrings.
+  The G2 theorem moves only to stay beside the G1 theorem, and nothing of G2 is removed.
+  A module that imports only `Cryptography/Proofs/Bls/SignaturesCorrect.lean`, or only `Cryptography/Proofs/Bls/SignaturesUnique.lean`, still reaches both theorems.
+  The two moved theorems now prove their fact from `Bls.G1.toAffine_congr` and `Bls.G2.toAffine_congr`.
+  These move from `Cryptography/Proofs/Bls/PairingCongr.lean` to `Cryptography/Proofs/Bls/G1Group.lean` and `Cryptography/Proofs/Bls/G2Group.lean` with their names, statements and docstrings.
+  A module that imports `Cryptography/Proofs/Bls/PairingCongr.lean` still reaches both.
+  A caller of a removed name calls `Bls.G1.compress_congr` with its positional arguments in the same order.
+  These are the two points, implicit, then their two validity proofs, then the equation of their `G1.toPoint`.
+  A caller that passes the arguments by name changes the names: `p₁`, `p₂`, `hv₁`, `hv₂` and `heq` become `P`, `P'`, `hP`, `hP'` and `h`.
+  `Cryptography/Proofs/Kzg/Fk20Proofs.lean` imports `Cryptography/Proofs/Bls/Compress.lean`, so each removed statement follows from `Bls.G1.compress_congr hv₁ hv₂ heq` in a module that imports `Fk20Proofs.lean`.
+  - `Kzg.compress_eq_of_toPoint_eq` (`Cryptography/Proofs/Kzg/Fk20Proofs.lean`) becomes `Bls.G1.compress_congr`.
+  - `Kzg.compressG1_eq_of_toPoint_eq` (same file) becomes `Bls.G1.compress_congr`.
+    The conclusion of the replacement is about `G1.compress`, and `compressG1 p` is `G1.compress p` by definition.
+    A term that gives the replacement to a goal stated with `compressG1` is accepted, but a `rw` with it needs `unfold compressG1` first.
 
 - In Lean, `finishSelfdestruct_eq_ok` (`Execution/Proofs/Evm/Instructions/SelfDestruct.lean`) is removed ([#6092](https://github.com/ethereum/EthLib/issues/6092)).
   It restated by position the fact that the frame is not static, the fact of the transfer and the frame that the step returns.

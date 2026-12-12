@@ -126,7 +126,7 @@
   "Keccak-512 of a byte string, `KECCAK[1024](N, 512)` of FIPS 202 §5.2:"
 
 #define DOC_shake256 \
-  "The first `length` bytes of SHAKE256 of a message of any length, FIPS 202 §6.2."
+  "SHAKE256 of a byte string, with `length` bytes of output, as in FIPS 202 §6.2."
 
 #define DOC_ethash_cache_size \
   "The bytes in the cache of the epoch of a block: `c_size` of the Yellow Paper, J.2."

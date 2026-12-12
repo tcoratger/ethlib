@@ -317,7 +317,7 @@ theorem signedConflict_of_slashingEvidence {g x z a b : ForkedBeaconState preset
     (shared : Run config checks g x) (genesis : Genesis config checks g)
     (distinctX : PubkeysDistinct x.state)
     -- The key is that of a validator at `x`.
-    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     {key : BLSPubkey} {i : Nat} {v : Validator}
     (found : x.state.validators.data[i]? = some v) (keyEq : v.pubkey = key)
     -- A tail from `x` applied a slashing that names the key.
@@ -454,7 +454,7 @@ theorem signedConflict_of_slashed {g x a : ForkedBeaconState preset}
     -- The accepted checks of the run from genesis are sound for `signed` and `xmssSigned`.
     --
     -- An accepted check that names the key then carries only objects that the key signed.
-    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     (votes : checks.AggregateSoundOn (· ∈ aggregateCalls (shared.append tail)) signed)
     (headers : checks.VerifySoundOn (· ∈ verifyCalls (shared.append tail)) signed)
     (voteProofs : checks.xmss.AggregateSoundOn (· ∈ xmssAggregateCalls (shared.append tail))

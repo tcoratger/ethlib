@@ -30,7 +30,7 @@ variable {preset : Preset} {fork : Fork}
 /-- What a check reads from a signed block is computed exactly when the root of its message is.
 
 It is then the slot, the parent root and that root. -/
-theorem ResponseBlock.ofSigned_eq_ok_iff {fork : Fork} {block : SignedBeaconBlock preset fork}
+theorem ResponseBlock.ofSigned_eq_ok_iff {block : SignedBeaconBlock preset fork}
     {response : ResponseBlock} :
     ResponseBlock.ofSigned block = .ok response ↔
       ∃ root, SszType.hashTreeRoot block.message = .ok root ∧

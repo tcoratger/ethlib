@@ -4,6 +4,7 @@ public import EthLib.Consensus.DepositPubkey
 public import EthLib.Consensus.HonestAggregation
 public import EthLib.Consensus.HonestVrf
 import EthLib.Consensus.Proofs.HonestVrf
+import EthLib.Cryptography.Proofs.Hash.Keccak.Shake
 
 /-!
 # Proofs: the contracts of the PQ honest helpers
@@ -94,7 +95,7 @@ theorem computeVrfSecret_eq (vrfSeed : Bytes32) (index : UInt64) :
       (Cryptography.Hash.Keccak.shake256
         ⟨#[86, 82, 70, 95, 83, 69, 67, 82, 69, 84] ++ vrfSeed.toArray ++
           Array.ofFn fun k : Fin 8 => UInt8.ofNat ((index / 1024).toNat >>> (8 * k.val))⟩
-        (36 * (index % 1024).toNat + 36)).toArray.extract
+        (36 * (index % 1024).toNat + 36)).data.extract
         (36 * (index % 1024).toNat) (36 * (index % 1024).toNat + 36) := by
   -- The hashed bytes, written out.
   have input : (VRF_SECRET_DOMAIN ++ ⟨vrfSeed.toArray⟩ ++
@@ -107,21 +108,26 @@ theorem computeVrfSecret_eq (vrfSeed : Bytes32) (index : UInt64) :
   unfold computeVrfSecret
   simp only [show VRF_SECRET_BATCH_SIZE = 1024 from rfl]
   rw [input]
-  simp only [Vector.toArray_cast, Vector.toArray_extract]
-  rfl
+  -- The secret reads its 36 bytes one at a time, inside the output.
+  have size := Cryptography.Hash.Keccak.shake256_size
+    ⟨#[86, 82, 70, 95, 83, 69, 67, 82, 69, 84] ++ vrfSeed.toArray ++
+      Array.ofFn fun k : Fin 8 => UInt8.ofNat ((index / 1024).toNat >>> (8 * k.val))⟩
+    (36 * (index % 1024).toNat + 36)
+  generalize Cryptography.Hash.Keccak.shake256 _ _ = out at size ⊢
+  exact Cryptography.Hash.Keccak.ofFn_getElem!_eq_extract out _ 36 size
 
 /-- The leanXMSS key derived from a BLS key is the first 36 bytes of SHAKE256.
 
 The hashed bytes are the 48 bytes of the key, then the byte 0. -/
 theorem computeLegacyXmssPubkey_eq (key : Vector UInt8 48) :
-    computeLegacyXmssPubkey key = ⟨Cryptography.Hash.Keccak.shake256 ⟨key.toArray.push 0⟩ 36⟩ :=
+    computeLegacyXmssPubkey key = ⟨Cryptography.Hash.Keccak.shake256To36 ⟨key.toArray.push 0⟩⟩ :=
   rfl
 
 /-- The VRF root derived from a BLS key is the first 36 bytes of SHAKE256.
 
 The hashed bytes are the 48 bytes of the key, then the byte 1. -/
 theorem computeLegacyVrfRoot_eq (key : Vector UInt8 48) :
-    computeLegacyVrfRoot key = Cryptography.Hash.Keccak.shake256 ⟨key.toArray.push 1⟩ 36 :=
+    computeLegacyVrfRoot key = Cryptography.Hash.Keccak.shake256To36 ⟨key.toArray.push 1⟩ :=
   rfl
 
 /-- The first single attestation of a committee with some data that a member made, in one search.

@@ -362,7 +362,9 @@ theorem SyncCommittee.participantKeys_eq_empty_of_syncParticipantPubkeys
 
 /-- The members of a run, each paired with its bit, are not empty.
 
-The reward of a member divides by the committee size, so that size is not zero. -/
+The reward divides by the committee size, so that size is not zero.
+
+The list has one entry per seat. -/
 theorem SyncAggregateRun.members_ne_nil {altair : .altair ≤ fork ∧ fork < .pq}
     {aggregate : SyncAggregate preset}
     (run : SyncAggregateRun config checks state altair aggregate) :

@@ -114,6 +114,7 @@ EthLib.Consensus.Store.getMaxPayloadGasLimit.walk EthLib.Consensus.Store.getMaxP
 EthLib.Consensus.Store.getMaxPayloadGasLimit.walk EthLib.Consensus.Store.getMaxPayloadGasLimit_walk_of_lower
 EthLib.Consensus.Store.getMaxPayloadGasLimit.walk EthLib.Consensus.Store.getMaxPayloadGasLimit_walk_of_none
 EthLib.Consensus.Store.getMaxPayloadGasLimit.walk EthLib.Consensus.Store.getMaxPayloadGasLimit_walk_of_not_lower
+EthLib.Consensus.DataAvailability.collectGroups EthLib.Consensus.DataAvailability.collectGroups_eq_custodyScan
 EthLib.Consensus.Store.groupVotes EthLib.Consensus.Store.groupVotes_eq
 EthLib.Consensus.Store.tallyVotes EthLib.Consensus.Store.tallyVotes_eq
 EthLib.Consensus.isValidTerminalPowBlock EthLib.Consensus.isValidTerminalPowBlock_iff
@@ -203,4 +204,4 @@ EthLib.Consensus.raiseEpochLimits EthLib.Consensus.foldl_raiseEpochLimits
 EthLib.Consensus.InterchangeEntry.raiseLimits EthLib.Consensus.InterchangeEntry.raiseLimits_eq
 EthLib.Consensus.BuilderEntry.serves EthLib.Consensus.BuilderEntry.serves_eq_true_iff
 EthLib.Consensus.ForkedBeaconState.toForked EthLib.Consensus.ForkedBeaconState.toForked_eq
-EthLib.Consensus.DataAvailability.collectGroups EthLib.Consensus.DataAvailability.collectGroups_eq_custodyScan
+EthLib.Consensus.millisecondsToSeconds EthLib.Consensus.toNat_millisecondsToSeconds

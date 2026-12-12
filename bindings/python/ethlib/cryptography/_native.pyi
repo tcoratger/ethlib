@@ -224,7 +224,7 @@ def keccak512(data: bytes, /) -> bytes:
     ...
 
 def shake256(data: bytes, length: int, /) -> bytes:
-    """The first `length` bytes of SHAKE256 of a message of any length, FIPS 202 §6.2."""
+    """SHAKE256 of a byte string, with `length` bytes of output, as in FIPS 202 §6.2."""
     ...
 
 def ethash_cache_size(block_number: int, /) -> int:
