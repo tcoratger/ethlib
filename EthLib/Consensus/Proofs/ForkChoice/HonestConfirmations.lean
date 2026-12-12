@@ -28,7 +28,7 @@ variable {preset : Preset} {fork : Fork}
 /-- The state of an honest validator that runs the fast confirmation rule. -/
 structure ConfirmingState (preset : Preset) (fork : Fork) where
   /-- The store of the fork choice. -/
-  store : Store preset fork
+  store : Store preset
   /-- The store of the fast confirmation rule. -/
   fcr : FastConfirmationStore
   /-- The last slot at which the validator ran the rule, if any. -/
@@ -55,7 +55,7 @@ variable (config : Config) (checks : SignatureChecks) (sources : BlockSources pr
 inductive ConfirmingMoves (time : ℕ) (view : Set (Message preset fork))
     (s : ConfirmingState preset fork) : ConfirmingState preset fork → Prop
   /-- A move of the store of the fork choice. -/
-  | handles {after : Store preset fork} :
+  | handles {after : Store preset} :
     Handles config checks sources time view s.store after →
       -- A move of the store of the fork choice keeps the store of the rule.
       ConfirmingMoves time view s ⟨after, s.fcr, s.lastSlot⟩
@@ -108,7 +108,8 @@ theorem ConfirmingMoves.fcr_eq_or {time : ℕ} {view : Set (Message preset fork)
       IsSlotStart config genesisTimeMs slot time ∧ (∀ last, s.lastSlot = some last → last < slot) ∧
       s.store.genesisTimeMs = genesisTimeMs ∧ UpToDate config checks sources time view s.store ∧
       s.store.getCurrentSlot config = .ok slot ∧ after.store = s.store ∧
-      (∃ optimistic, s.store.onFastConfirmation config optimistic s.fcr = .ok after.fcr) ∧
+      (∃ optimistic,
+        s.store.onFastConfirmation (fork := fork) config optimistic s.fcr = .ok after.fcr) ∧
       after.lastSlot = some slot := by
   cases moved with
   | handles _ => exact .inl ⟨rfl, rfl⟩
@@ -131,7 +132,8 @@ theorem Execution.confirmingInduction {J : Set ValidatorIndex}
       IsSlotStart config genesisTimeMs slot time → (∀ last, s.lastSlot = some last → last < slot) →
       s.store.genesisTimeMs = genesisTimeMs → UpToDate config checks sources time view s.store →
       s.store.getCurrentSlot config = .ok slot →
-      s.store.onFastConfirmation config optimistic s.fcr = .ok fcr → I v ⟨s.store, fcr, some slot⟩)
+      s.store.onFastConfirmation (fork := fork) config optimistic s.fcr = .ok fcr →
+        I v ⟨s.store, fcr, some slot⟩)
     (n : ℕ) : ∀ v ∈ J, I v ((e.world n).state v) :=
   e.state_induction start (fun v honest time view s _ holds moved => by
     cases moved with
@@ -152,7 +154,7 @@ section Project
 variable {ν μ : Type*}
 
 /-- The world of the fork choice inside a world of the rule: each state keeps only its store. -/
-def World.stores (w : World ν μ (ConfirmingState preset fork)) : World ν μ (Store preset fork) :=
+def World.stores (w : World ν μ (ConfirmingState preset fork)) : World ν μ (Store preset) :=
   ⟨w.time, w.sent, w.view, fun v => (w.state v).store⟩
 
 open Classical in
@@ -160,7 +162,7 @@ open Classical in
 
 A move that keeps the store, such as a run of the rule, stands for a wait at the current time. -/
 noncomputable def storeEvent (w : World ν μ (ConfirmingState preset fork)) :
-    Event ν μ (ConfirmingState preset fork) → Event ν μ (Store preset fork)
+    Event ν μ (ConfirmingState preset fork) → Event ν μ (Store preset)
   | .wait time => .wait time
   | .send sender message => .send sender message
   | .deliver received => .deliver received
@@ -290,8 +292,8 @@ structure ConfirmAt
   -- The clock of that store is in the slot.
   current : ((e.world n).state v).store.getCurrentSlot config = .ok slot
   -- The run succeeds from the store of the rule before it, with some optimistic store.
-  confirmed : ∃ optimistic, ((e.world n).state v).store.onFastConfirmation config optimistic
-    ((e.world n).state v).fcr = .ok fcr
+  confirmed : ∃ optimistic, ((e.world n).state v).store.onFastConfirmation (fork := fork) config
+    optimistic ((e.world n).state v).fcr = .ok fcr
 
 /-- The duty to run the rule, for a set of slots, from a time `stable` on.
 
@@ -317,7 +319,7 @@ def Confirms (slots : Set Slot) (stable : ℕ)
 It is the anchor root at the epoch of the anchor state. -/
 private theorem getForkchoiceStore_unrealizedJustification
     {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
-    {store : Store preset fork}
+    {store : Store preset}
     (made : getForkchoiceStore config anchorState anchorBlock = .ok store)
     {anchorRoot : Root} (hashed : SszType.hashTreeRoot anchorBlock = .ok anchorRoot) :
     store.unrealizedJustification anchorRoot = .ok ⟨getCurrentEpoch anchorState, anchorRoot⟩ := by
@@ -329,7 +331,7 @@ private theorem getForkchoiceStore_unrealizedJustification
 /-- Before Gloas, the rule runs on a store that holds only an anchor block at slot zero.
 
 The store of the rule starts from the finalized checkpoint of the store, the anchor. -/
-theorem onFastConfirmation_anchor {store : Store preset fork}
+theorem onFastConfirmation_anchor {store : Store preset}
     (optimistic : OptimisticStore preset fork)
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok store)
     (stateZero : anchorState.slot = 0) (blockZero : anchorBlock.slot = 0)
@@ -353,26 +355,27 @@ theorem onFastConfirmation_anchor {store : Store preset fork}
   rw [epochZero] at justification
   have current : store.getCurrentSlot config = .ok 0 :=
     stateZero ▸ getCurrentSlot_getForkchoiceStore slots anchored
-  have head : store.getHead config = .ok ⟨anchorRoot, .pending⟩ :=
+  have head : store.getHead config fork = .ok ⟨anchorRoot, .pending⟩ :=
     getHead_anchor before blocks states (by rw [justified, epochZero])
       (by rw [finalized, epochZero]) current stateZero blockZero (parent _ blockRooted)
   have epoch : store.getCurrentStoreEpoch config = .ok 0 := by
     simp [Store.getCurrentStoreEpoch, current, computeEpochAtSlot, bind, Except.bind, pure,
       Except.pure]
-  have found : store.blocks[anchorRoot]? = some anchorBlock := by simp [blocks]
-  have blockOk : store.block anchorRoot = .ok anchorBlock := by
+  have found : store.blocks[anchorRoot]? = some ⟨fork, anchorBlock⟩ := by simp [blocks]
+  have blockOk : store.block anchorRoot = .ok ⟨fork, anchorBlock⟩ := by
     simp [Store.block, found, pure, Except.pure]
   have blockEpoch : store.getBlockEpoch anchorRoot = .ok 0 := by
     simp [Store.getBlockEpoch, blockOk, blockZero, computeEpochAtSlot, bind, Except.bind, pure,
       Except.pure]
-  have ancestor : store.getAncestor ⟨anchorRoot, .pending⟩ 0 = .ok ⟨anchorRoot, .pending⟩ :=
+  have ancestor : store.getAncestor fork ⟨anchorRoot, .pending⟩ 0 = .ok ⟨anchorRoot, .pending⟩ :=
     Store.getAncestor_of_le found (by simp [blockZero])
-  have isAncestor : store.isAncestor ⟨anchorRoot, .pending⟩ ⟨anchorRoot, .pending⟩ = .ok true := by
+  have isAncestor :
+      store.isAncestor fork ⟨anchorRoot, .pending⟩ ⟨anchorRoot, .pending⟩ = .ok true := by
     simp [Store.isAncestor, blockOk, blockZero, ancestor, bind, Except.bind, pure, Except.pure]
   have roots : store.getAncestorRoots anchorRoot anchorRoot = .ok [] := by
     rw [Store.getAncestorRoots]
     split <;> simp_all [Store.block, bind, Except.bind, pure, Except.pure]
-  have checkpoint : store.getCheckpointForBlock anchorRoot 0 = .ok ⟨0, anchorRoot⟩ := by
+  have checkpoint : store.getCheckpointForBlock fork anchorRoot 0 = .ok ⟨0, anchorRoot⟩ := by
     simp [Store.getCheckpointForBlock, Store.getCheckpointBlock, computeStartSlotAtEpoch,
       Uint64.mulChecked, ancestor, bind, Except.bind, pure, Except.pure, Except.mapError]
   have startZero : isStartSlotAtEpoch preset 0 = .ok true := by
@@ -422,13 +425,13 @@ section Lift
 variable {ν μ : Type*}
 
 /-- A world of the fork choice, with the store of the rule and the slot of each last run. -/
-private def liftWorld (extra : ν → FastConfirmationStore × Option Slot)
-    (w : World ν μ (Store preset fork)) : World ν μ (ConfirmingState preset fork) :=
+private def liftWorld (fork : Fork) (extra : ν → FastConfirmationStore × Option Slot)
+    (w : World ν μ (Store preset)) : World ν μ (ConfirmingState preset fork) :=
   ⟨w.time, w.sent, w.view, fun u => ⟨w.state u, (extra u).1, (extra u).2⟩⟩
 
 /-- An event of the fork choice, where a move keeps the store of the rule and the last run. -/
-private def liftEvent (extra : ν → FastConfirmationStore × Option Slot) :
-    Event ν μ (Store preset fork) → Event ν μ (ConfirmingState preset fork)
+private def liftEvent (fork : Fork) (extra : ν → FastConfirmationStore × Option Slot) :
+    Event ν μ (Store preset) → Event ν μ (ConfirmingState preset fork)
   | .wait time => .wait time
   | .send sender message => .send sender message
   | .deliver received => .deliver received
@@ -436,17 +439,18 @@ private def liftEvent (extra : ν → FastConfirmationStore × Option Slot) :
 
 /-- A first event, then the events of the fork choice with the extra fields. -/
 private def liftEvents (extra : ν → FastConfirmationStore × Option Slot)
-    (first : Event ν μ (ConfirmingState preset fork)) (events : ℕ → Event ν μ (Store preset fork)) :
+    (first : Event ν μ (ConfirmingState preset fork)) (events : ℕ → Event ν μ (Store preset)) :
     ℕ → Event ν μ (ConfirmingState preset fork)
   | 0 => first
-  | n + 1 => liftEvent extra (events n)
+  | n + 1 => liftEvent fork extra (events n)
 
 variable [DecidableEq ν]
 
 /-- An event with the extra fields changes the world with them as the event changes the world. -/
 private theorem liftWorld_apply (extra : ν → FastConfirmationStore × Option Slot)
-    (w : World ν μ (Store preset fork)) (event : Event ν μ (Store preset fork)) :
-    (liftWorld extra w).apply (liftEvent extra event) = liftWorld extra (w.apply event) := by
+    (w : World ν μ (Store preset)) (event : Event ν μ (Store preset)) :
+    (liftWorld fork extra w).apply (liftEvent fork extra event) =
+      liftWorld fork extra (w.apply event) := by
   cases event with
   | move validator state =>
     simp only [liftWorld, liftEvent, World.apply, World.mk.injEq, true_and]
@@ -461,10 +465,10 @@ private theorem liftWorld_apply (extra : ν → FastConfirmationStore × Option 
 private theorem worldAt_liftEvents (extra : ν → FastConfirmationStore × Option Slot)
     (init : World ν μ (ConfirmingState preset fork))
     (first : Event ν μ (ConfirmingState preset fork))
-    (init₀ : World ν μ (Store preset fork)) (events : ℕ → Event ν μ (Store preset fork))
-    (base : init.apply first = liftWorld extra init₀) (n : ℕ) :
+    (init₀ : World ν μ (Store preset)) (events : ℕ → Event ν μ (Store preset))
+    (base : init.apply first = liftWorld fork extra init₀) (n : ℕ) :
     worldAt init (liftEvents extra first events) (n + 1) =
-      liftWorld extra (worldAt init₀ events n) := by
+      liftWorld fork extra (worldAt init₀ events n) := by
   induction n with
   | zero => exact base
   | succ n ih =>
@@ -475,12 +479,12 @@ end Lift
 
 /-- An allowed event of the fork choice stays allowed with the extra fields. -/
 private theorem allowed_liftEvent {extra : ValidatorIndex → FastConfirmationStore × Option Slot}
-    {w : World ValidatorIndex (Message preset fork) (Store preset fork)}
-    {event : Event ValidatorIndex (Message preset fork) (Store preset fork)}
+    {w : World ValidatorIndex (Message preset fork) (Store preset)}
+    {event : Event ValidatorIndex (Message preset fork) (Store preset)}
     (allowed : Allowed (honestForkChoice config checks sources anchorState anchorBlock assignment
       genesisTimeMs) J w event) :
     Allowed (honestConfirming config checks sources genesisTimeMs anchorState anchorBlock
-      assignment) J (liftWorld extra w) (liftEvent extra event) := by
+      assignment) J (liftWorld fork extra w) (liftEvent fork extra event) := by
   cases event with
   | move u state => exact ⟨allowed.1, .handles allowed.2⟩
   | _ => exact allowed
@@ -500,13 +504,13 @@ private theorem VoteAt.transfer
 /-- Honest validators that vote and run the rule have an execution, with one honest validator.
 
 The hypotheses are those of the execution where the validator only votes. -/
-theorem exists_votes_and_confirmations_execution {store : Store preset fork}
+theorem exists_votes_and_confirmations_execution {store : Store preset}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok store)
     (stateZero : anchorState.slot = 0) (blockZero : anchorBlock.slot = 0)
     (before : fork < .pectra)
     (parent : ∀ root, SszType.hashTreeRoot anchorBlock = .ok root → anchorBlock.parentRoot ≠ root)
     {committee : Array ValidatorIndex}
-    (committeeOk : getBeaconCommittee anchorState 0 0 = .ok committee) {v : ValidatorIndex}
+    (committeeOk : getBeaconCommittee config anchorState 0 0 = .ok committee) {v : ValidatorIndex}
     (first : committee[0]? = some v) (small : committee.size ≤ maxAttesters preset fork)
     (slots : 0 < config.SLOT_DURATION_MS) {due : UInt64}
     (dueOk : getAttestationDueMs config fork = .ok due) (inSlot : due < config.SLOT_DURATION_MS)
@@ -526,12 +530,13 @@ theorem exists_votes_and_confirmations_execution {store : Store preset fork}
       -- The execution is synchronous for every positive delay.
       Votes 0 e.toForkChoice ∧ Confirms {0} 0 e ∧ e.Synchronous Δ ∧
       -- The store of the fork choice of the validator stays reachable from the anchor.
-      ∀ n, Store.Reachable config anchorState anchorBlock ((e.world n).state v).store := by
+      ∀ n, Store.ReachableAt config anchorState anchorBlock ((e.world n).state v).store := by
   obtain ⟨e₀, startTime₀, start₀, -, votes₀, ⟨-, unbounded₀, deliver₀⟩, reachable₀⟩ :=
     exists_votes_execution (sources := sources) anchored stateZero blockZero before parent
       committeeOk first small slots dueOk inSlot fits positive
-  obtain ⟨fcr, confirmed⟩ := onFastConfirmation_anchor ⟨[], default, store.blocks⟩ anchored
-    stateZero blockZero (Nat.lt_trans before (by decide)) parent slots
+  obtain ⟨fcr, confirmed⟩ := onFastConfirmation_anchor
+    ⟨[], default, store.blocks.filterMap fun _ (block : ForkedBeaconBlock preset) =>
+      block.get? fork⟩ anchored stateZero blockZero (Nat.lt_trans before (by decide)) parent slots
   -- The anchor sits at slot zero, so the clock of the store starts at genesis.
   have clock : store.timeMs = store.genesisTimeMs := by
     have timeOk := (getForkchoiceStore_timeMs anchored).2
@@ -561,7 +566,7 @@ theorem exists_votes_and_confirmations_execution {store : Store preset fork}
     .move v ⟨store, fcr, some 0⟩
   let init : World ValidatorIndex (Message preset fork) (ConfirmingState preset fork) :=
     World.initial store.timeMs.toNat fun _ => ⟨store, getFastConfirmationStore store, none⟩
-  have base : init.apply run = liftWorld extra (e₀.world 0) := by
+  have base : init.apply run = liftWorld fork extra (e₀.world 0) := by
     rw [Execution.world_zero, startTime₀, start₀]
     simp only [init, run, extra, World.initial, World.apply, liftWorld, World.mk.injEq,
       true_and]
@@ -571,7 +576,7 @@ theorem exists_votes_and_confirmations_execution {store : Store preset fork}
       simp
     · simp [here]
   have lifted : ∀ n, worldAt init (liftEvents extra run e₀.events) (n + 1) =
-      liftWorld extra (e₀.world n) :=
+      liftWorld fork extra (e₀.world n) :=
     worldAt_liftEvents extra init run _ e₀.events base
   let e : Execution (honestConfirming config .acceptAll sources store.genesisTimeMs anchorState
       anchorBlock (Assignment.single v 0 0)) {v} :=
@@ -585,7 +590,7 @@ theorem exists_votes_and_confirmations_execution {store : Store preset fork}
         | n + 1 =>
           rw [lifted n]
           exact allowed_liftEvent (e₀.allowed_world n) }
-  have world : ∀ n, e.world (n + 1) = liftWorld extra (e₀.world n) := lifted
+  have world : ∀ n, e.world (n + 1) = liftWorld fork extra (e₀.world n) := lifted
   refine ⟨e, rfl, rfl, fun _ => ⟨rfl, rfl⟩, ?_, ?_, ⟨positive, fun T => ?_, ?_⟩, fun n => ?_⟩
   · -- Each vote of the execution where the validator only votes comes one event later.
     intro u honest slot committeeIndex time assigned deadline started stable
@@ -594,7 +599,7 @@ theorem exists_votes_and_confirmations_execution {store : Store preset fork}
     refine ⟨n + 1, attestation, indexed, vote.transfer ?_ ?_⟩
     · rw [Execution.toForkChoice_world, world]
       rfl
-    · show storeEvent _ (liftEvent extra (e₀.events n)) = _
+    · show storeEvent _ (liftEvent fork extra (e₀.events n)) = _
       rw [vote.sends]
       rfl
   · -- The only slot is slot zero, and the first event runs the rule at its start.

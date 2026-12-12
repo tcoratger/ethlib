@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Consensus.Proofs.DirectSafety.Apriori.Issuance
+import EthLib.Consensus.Proofs.Transition.EpochReads
 
 /-!
 # The inputs of a branch drift
@@ -219,7 +220,7 @@ private theorem withdrawnConsolidationCredit_eq_zero_of_ordered {s t : BeaconSta
         beq_iff_eq] at due
       obtain ⟨withdrawable, c, mem, index⟩ := due
       -- Every pending source withdraws after the current epoch, slashed or not.
-      obtain ⟨-, -, late⟩ := sources c mem v (by rw [index]; exact read)
+      obtain ⟨-, late⟩ := sources c mem v (by rw [index]; exact read)
       omega
     · rfl
   · rfl
@@ -290,7 +291,8 @@ private theorem epochBalanceReplay_deposits {checks : SignatureChecks}
     cases k <;> simp only [epochReplayAction] at step
     case justification =>
       exact carried (k := .justification) held id
-        (fun ok => balancesMatch_of_sameSizes (sameSizes_processJustificationAndFinalization ok))
+        (fun ok => balancesMatch_of_sameSizes
+          (sameSizes_processJustificationAndFinalization (config := config) ok))
         (fun ok o => by
           simpa only [ExitsOrdered, (processJustificationAndFinalization_keeps ok).2.2.2.2.2.1]
             using o)
@@ -401,10 +403,15 @@ private theorem epochBalanceReplay_deposits {checks : SignatureChecks}
     all_goals simp [EpochStage.prefixStages] at member
   exact ⟨done.2.1, fun matched ordered => (done.2.2 matched ordered).2.2⟩
 
-/-- The deposit events of one step credit no withdrawable pending source. -/
+/-- The deposit events of one step that does not cross into PQ credit no withdrawable source.
+
+From PQ the two withdrawal delays must be in order, and the backlogs must fit up to the step. -/
 private theorem stepBalanceEvents_deposits {checks : SignatureChecks}
     {g x y : ForkedBeaconState preset} (shared : Run config checks g x)
     (genesis : Genesis (config := config) (checks := checks) g) (step : Step config checks x y)
+    (within : PqUncrossed x.fork y.fork)
+    (delays : .pq ≤ x.fork → config.WithdrawalDelaysOrdered)
+    (backlog : .pq ≤ x.fork → shared.ConsolidationBacklogsBounded)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     {events : List (BalanceEvent preset)} (ok : step.balanceEvents = .ok events) :
     (EventsBounded events →
@@ -473,10 +480,10 @@ private theorem stepBalanceEvents_deposits {checks : SignatureChecks}
         have advancedKept : RegistryLifecycle run.epoched advanced := by
           rw [advancedEq]
           exact .of_data rfl
-        have upgraded := processUpgrades_induction
+        have upgraded := processUpgrades_induction_within (forked := ⟨x.fork, advanced⟩)
           (property := fun post => RegistryLifecycle advanced post.state)
-          (fun before ok => before.trans (registryLifecycle_upgradeNext ok)) (.refl advanced)
-          upgrades
+          (fun before ok early => before.trans (registryLifecycle_upgradeNext ok early))
+          (.refl advanced) upgrades within
         exact (EpochStage.Edge.registryLifecycle (config := config) (checks := checks)
           (k := .effectiveBalances) updateOk).trans
           (epochedKept.trans (advancedKept.trans upgraded))
@@ -484,7 +491,7 @@ private theorem stepBalanceEvents_deposits {checks : SignatureChecks}
           run.cached := by
         obtain ⟨_, cachedEq⟩ := processSlot_ok run.cachedOk
         rw [cachedEq]
-        exact shared.pendingConsolidationsOrdered genesis delay
+        exact shared.pendingConsolidationsOrdered genesis delay delays backlog
       refine ⟨fun _ e mem deposit => ?_,
         fun across' same => ⟨fun e mem deposit => ?_, fun _ => ?_, ?_⟩⟩
       · rcases List.mem_append.mp mem with mem | mem
@@ -522,8 +529,8 @@ private theorem stepBalanceEvents_deposits {checks : SignatureChecks}
               simpa using fun deposit => any ⟨e, mem, deposit⟩)
           omega
     · have replayed : (Step.slot across).balanceEvents = .ok ([] ++ crossings) := by
-        simp only [Step.balanceEvents, run.cachedOk, nextOk, last, ↓reduceIte, advanceOk,
-          crossingOk, bind, Except.bind, pure, Except.pure]
+        simp only [Step.balanceEvents, run.cachedOk, nextOk, last,
+          ↓reduceIte, advanceOk, crossingOk, bind, Except.bind, pure, Except.pure]
       rw [replayed] at ok
       cases ok
       exact ⟨fun _ e mem deposit => absurd deposit (crossed e (by simpa using mem)),
@@ -543,18 +550,25 @@ A slot runs the epoch replay from an ordered state, and its upgrades record no d
 private theorem stepBalanceEvents_withdrawnConsolidationCredit {checks : SignatureChecks}
     {g x y : ForkedBeaconState preset} (shared : Run config checks g x)
     (genesis : Genesis (config := config) (checks := checks) g) (step : Step config checks x y)
+    (within : PqUncrossed x.fork y.fork)
+    (delays : .pq ≤ x.fork → config.WithdrawalDelaysOrdered)
+    (backlog : .pq ≤ x.fork → shared.ConsolidationBacklogsBounded)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     {events : List (BalanceEvent preset)} (ok : step.balanceEvents = .ok events)
     (bounded : EventsBounded events) :
     ∀ e ∈ events, e.source = .deposits → withdrawnConsolidationCredit e = 0 :=
-  (stepBalanceEvents_deposits shared genesis step delay ok).1 bounded
+  (stepBalanceEvents_deposits shared genesis step within delays backlog delay ok).1 bounded
 
 /-- A slot step records at most one deposit event, a pending-deposit pass at an epoch's end.
 
-The pass starts at an ordered state, whose registry keeps its assigned epochs to the slot's end. -/
+The pass starts at an ordered state, whose registry keeps its assigned epochs to the slot's end.
+
+The slot does not cross into PQ; from PQ the delays are in order and the backlogs fit. -/
 theorem Step.slot_deposit_site {checks : SignatureChecks} {g x y : ForkedBeaconState preset}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
-    (across : advanceSlotAcross config checks x = .ok y)
+    (across : advanceSlotAcross config checks x = .ok y) (within : PqUncrossed x.fork y.fork)
+    (delays : .pq ≤ x.fork → config.WithdrawalDelaysOrdered)
+    (backlog : .pq ≤ x.fork → shared.ConsolidationBacklogsBounded)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     {events : List (BalanceEvent preset)} (ok : (Step.slot across).balanceEvents = .ok events) :
     (∀ e ∈ events, e.source = .deposits →
@@ -565,7 +579,8 @@ theorem Step.slot_deposit_site {checks : SignatureChecks} {g x y : ForkedBeaconS
     ((∃ e ∈ events, e.source = .deposits) →
       (getCurrentEpoch y.state).toNat = (getCurrentEpoch x.state).toNat + 1) ∧
     (events.filter fun e => e.source = .deposits).length ≤ 1 :=
-  (stepBalanceEvents_deposits shared genesis (Step.slot across) delay ok).2 across rfl
+  (stepBalanceEvents_deposits shared genesis (Step.slot across) within delays backlog delay
+    ok).2 across rfl
 
 /-- Lemma WC: on a run from genesis, no deposit event credits a withdrawable pending source.
 
@@ -573,11 +588,16 @@ Every pending consolidation source of a reachable state withdraws after the curr
 
 The epoch pass of the pending deposits starts at such a state, and block deposits credit nothing.
 
-It covers the deposit events, the only ones whose funding credit reads this credit. -/
+It covers the deposit events, the only ones whose funding credit reads this credit.
+
+The run does not cross into PQ; from PQ the delays are in order and the backlogs fit. -/
 theorem _root_.EthLib.Consensus.Run.withdrawnConsolidationCredit_eq_zero
     {checks : SignatureChecks} {g x y : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g)
+    (within : PqUncrossed x.fork y.fork)
+    (delays : .pq ≤ y.fork → config.WithdrawalDelaysOrdered)
+    (backlog : .pq ≤ y.fork → shared.ConsolidationBacklogsBounded)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     {high : Nat} {events : List (BalanceEvent preset)}
     (ok : tail.balanceEvents high = .ok events) :
@@ -591,7 +611,12 @@ theorem _root_.EthLib.Consensus.Run.withdrawnConsolidationCredit_eq_zero
     Run.balanceEvents_bounded_any_fork shared tail genesis high
   rw [ok] at recordedOk
   cases recordedOk
+  -- From PQ the run starts at PQ, so each of its prefixes extends a run whose backlogs fit.
+  have late : .pq ≤ x.fork → config.WithdrawalDelaysOrdered ∧ shared.ConsolidationBacklogsBounded :=
+    fun pq => have reach := Nat.le_trans pq (fork_le_of_chainSteps tail.chainSteps)
+      ⟨delays reach, backlog reach⟩
   have key : ∀ {z : ForkedBeaconState preset} (part : Run config checks x z),
+      PqUncrossed x.fork z.fork →
       ∀ {found : List (BalanceEvent preset)},
         part.balanceEvents high = .ok found → EventsBounded found →
           ∀ e ∈ found,
@@ -602,12 +627,12 @@ theorem _root_.EthLib.Consensus.Run.withdrawnConsolidationCredit_eq_zero
     intro z part
     induction part with
     | nil =>
-      intro found ok _
+      intro _ found ok _
       simp only [Run.balanceEvents, pure, Except.pure, Except.ok.injEq] at ok
       subst ok
       exact fun _ mem => by cases mem
     | snoc pre step ih =>
-      intro found ok bounded
+      intro beforeZ found ok bounded
       simp only [Run.balanceEvents, bind_ok_iff] at ok
       obtain ⟨prior, priorOk, rest⟩ := ok
       split at rest
@@ -615,16 +640,24 @@ theorem _root_.EthLib.Consensus.Run.withdrawnConsolidationCredit_eq_zero
         obtain ⟨added, addedOk, rfl⟩ := rest
         intro e mem
         rcases List.mem_append.mp mem with mem | mem
-        · exact ih priorOk (fun e member => bounded e (List.mem_append_left _ member))
-            e mem
-        · have sites := step.balanceEvents_credit_sources_any_fork
+        · exact ih (beforeZ.prefix step.chainStep.fork_le) priorOk
+            (fun e member => bounded e (List.mem_append_left _ member)) e mem
+        · have stepWithin := pre.pqUncrossed_suffix beforeZ
+          have sites := step.balanceEvents_credit_sources_any_fork stepWithin
             (run_justified_separated (shared.append pre) genesis).1 addedOk e mem
           exact ⟨stepBalanceEvents_withdrawnConsolidationCredit (shared.append pre) genesis step
-            delay addedOk (fun e member => bounded e (List.mem_append_right _ member)) e mem,
+            stepWithin
+            -- A step that starts at PQ belongs to a run that starts at PQ.
+            (fun pq => (late (beforeZ.resolve_left fun early =>
+              Nat.not_le_of_lt early (Nat.le_trans pq step.chainStep.fork_le))).1)
+            (fun pq => have start := beforeZ.resolve_left fun early =>
+              Nat.not_le_of_lt early (Nat.le_trans pq step.chainStep.fork_le)
+              (late start).2.append start pre) delay addedOk
+            (fun e member => bounded e (List.mem_append_right _ member)) e mem,
             sites.2, Nat.le_trans (fork_le_of_chainSteps pre.chainSteps) sites.1⟩
       · cases rest
-        exact ih priorOk bounded
-  exact key tail ok bounded
+        exact ih (beforeZ.prefix step.chainStep.fork_le) priorOk bounded
+  exact key tail within ok bounded
 
 /-! ## The a priori branch drift
 
@@ -685,7 +718,7 @@ private theorem ScoresBelowAt.inactivity {f : Fork} {s t : BeaconState preset f}
 private theorem ScoresBelowAt.pass {f : Fork} {s cached just pass : BeaconState preset f}
     {n : Nat} {bound : Nat → Nat} (altair : .altair ≤ f) (below : ScoresBelowAt n bound ⟨f, s⟩)
     (cachedOk : processSlot s = .ok cached)
-    (justified : processJustificationAndFinalization cached = .ok just)
+    (justified : processJustificationAndFinalization config cached = .ok just)
     (scored : processInactivityUpdates config just altair = .ok pass) :
     ScoresBelowAt n (fun i => bound i + config.INACTIVITY_SCORE_BIAS.toNat) ⟨f, pass⟩ := by
   obtain ⟨_, rfl⟩ := processSlot_ok cachedOk
@@ -731,6 +764,12 @@ private theorem upgradeNext_scores {pre : ForkedBeaconState preset}
     simp only [upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at computed
     obtain ⟨_, upgraded, rfl⟩ := computed
     rw [upgradeToHeze_ok_iff.mp upgraded]
+    rfl
+  case hegota =>
+    -- The upgrade to PQ carries the scores.
+    simp only [upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at computed
+    obtain ⟨_, upgraded, rfl⟩ := computed
+    obtain ⟨_, _, _, _, _, -, -, -, -, -, rfl⟩ := upgradeToPq_ok_iff.mp upgraded
     rfl
   all_goals
     dsimp only at altair
@@ -857,7 +896,7 @@ theorem ScoresBelow.inactivity {f : Fork} {s t : BeaconState preset f} {n bound 
 private theorem ScoresBelow.pass {f : Fork} {s cached just pass : BeaconState preset f}
     {n bound : Nat} (altair : .altair ≤ f) (below : ScoresBelow n bound ⟨f, s⟩)
     (cachedOk : processSlot s = .ok cached)
-    (justified : processJustificationAndFinalization cached = .ok just)
+    (justified : processJustificationAndFinalization config cached = .ok just)
     (scored : processInactivityUpdates config just altair = .ok pass) :
     ScoresBelow n (bound + config.INACTIVITY_SCORE_BIAS.toNat) ⟨f, pass⟩ :=
   ScoresBelowAt.pass (bound := fun _ => bound) altair below cachedOk justified scored
@@ -1145,13 +1184,16 @@ The funding is the funded stake plus the deposit carry, and `start` bounds it at
 
 Each epoch from `v` to `y` adds the deposit cap, and the replay adds its funding credits.
 
-The flag of the cap must be set when `y` is from Gloas.
+The flag of the cap must be set when `y` is from Gloas, and the branch does not cross into PQ.
+
+From PQ the two withdrawal delays must be in order.
 
 From an Electra `x`, `v` is `x` and `start` is the funded stake plus the deposit carry at `x`. -/
 theorem funding_le_ceiling {g v y : ForkedBeaconState preset}
     (shared : Run config checks g v) (tail : Run config checks v y)
     (genesis : Genesis (config := config) (checks := checks) g)
     (gloas : Bool) (flag : gloas = false → y.fork < .glamsterdam)
+    (within : PqUncrossed v.fork y.fork) (delays : .pq ≤ y.fork → config.WithdrawalDelaysOrdered)
     (delay : 2 ≤ config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (high : Nat) (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (events : List (BalanceEvent preset)) (replayed : tail.balanceEvents high = .ok events)
@@ -1160,8 +1202,12 @@ theorem funding_le_ceiling {g v y : ForkedBeaconState preset}
       start + ((getCurrentEpoch y.state).toNat - (getCurrentEpoch v.state).toNat) *
         depositCapFor config gloas + (events.map fundingCredit).sum := by
   have bound := funding_run_bound (fun s => fundedStake s + fundingCarry s) (fun _ => 0)
-    fundingCredit tail gloas flag high endEpoch events replayed (fun pre step flag added ok => by
-      simpa using funding_step_of_run (shared.append pre) genesis step gloas flag delay added ok)
+    fundingCredit tail gloas flag high endEpoch events replayed
+    (fun pre step flag reach added ok => by
+      simpa using funding_step_of_run (shared.append pre) genesis step gloas flag
+        ((pre.pqUncrossed_suffix within).prefix reach)
+        (fun pq => delays (Nat.le_trans pq (Nat.le_trans step.chainStep.fork_le reach)))
+        delay added ok)
   rw [show ∀ l : List (BalanceEvent preset), (l.map fun _ => 0).sum = 0 by simp,
     Nat.add_zero] at bound
   omega
@@ -1245,7 +1291,8 @@ theorem pass_kept_of_effective {r s : ForkedBeaconState preset}
   obtain ⟨_, rfl⟩ := processSlot_ok cachedOk
   have validators : pass.validators = s.state.validators := two.1.trans one.1
   have slot : pass.slot = s.state.slot := two.2.2.2.2.trans one.2.2.2.2
-  refine ⟨(activeKept_of_chainSteps inner.chainSteps).trans fun _ _ _ => by
+  refine ⟨(activeKept_of_chainSteps inner.chainSteps (inner.within_of_same_epoch same)).trans
+      fun _ _ _ => by
       simp only [isActiveAt, validators], fun i inside => ?_, ?_⟩
   · rw [← effective i inside]
     simp only [effectiveAt, validators]
@@ -1278,6 +1325,8 @@ theorem previousStake_le_ceiling {g z w : ForkedBeaconState preset}
     (boundary : advanceSlotAcross config checks z = .ok w)
     (crossing : getCurrentEpoch z.state < getCurrentEpoch w.state)
     (electra : .pectra ≤ z.fork) (gloas : Bool) (flag : gloas = false → w.fork < .glamsterdam)
+    (within : PqUncrossed z.fork w.fork) (keys : ¬ LegacyKeyCollision shared.legacyKeys)
+    (delays : .pq ≤ z.fork → config.WithdrawalDelaysOrdered)
     (delay : 2 ≤ config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     {events : List (BalanceEvent preset)}
     (replayed : (Step.slot boundary).balanceEvents = .ok events) :
@@ -1297,8 +1346,8 @@ theorem previousStake_le_ceiling {g z w : ForkedBeaconState preset}
   have epochOk := run.epochedOk
   have wSlot : w.state.slot = run.next := by rw [processUpgrades_slot upgrades, advancedEq]
   have registry : w.state.validators.data = run.epoched.validators.data := by
-    rw [processUpgrades_validators_of_electra (s := ⟨z.fork, advanced⟩) electra upgrades,
-      advancedEq]
+    rw [processUpgrades_validators_of_electra (s := ⟨z.fork, advanced⟩) electra within
+      upgrades, advancedEq]
   obtain ⟨_, cachedZEq⟩ := processSlot_ok run.cachedOk
   -- The slot from `z` ends epoch `t - 1`, so it runs the epoch transition.
   have last : run.next % preset.SLOTS_PER_EPOCH = 0 := by
@@ -1326,7 +1375,8 @@ theorem previousStake_le_ceiling {g z w : ForkedBeaconState preset}
     (show ActiveKept (getCurrentEpoch run.epoched) run.epoched w.state from fun _ _ _ => by
       simp only [isActiveAt, registry]).getActiveValidatorIndices_eq (UInt64.le_refl _)
   have unique : PubkeysDistinct run.epoched := by
-    have distinct := (shared.snoc (.slot boundary)).pubkeysDistinct genesis
+    have distinct := (shared.snoc (.slot boundary)).pubkeysDistinct_of_keys genesis
+      (shared.not_legacyKeyCollision_append (Run.nil.snoc (.slot boundary)) keys within)
     unfold PubkeysDistinct validatorKeys at distinct ⊢
     rwa [registry] at distinct
   have weights : ∀ i, effectiveAt w i = effectiveAt ⟨z.fork, run.epoched⟩ i := fun i => by
@@ -1347,13 +1397,13 @@ theorem previousStake_le_ceiling {g z w : ForkedBeaconState preset}
     (by rw [cachedZEq]; exact holds.registryIndexable) delay
     ((frame_processSlot run.cachedOk).balancesMatch holds.balancesMatch)
     ((frame_processSlot run.cachedOk).exitsOrdered holds.exitsOrdered)
-    (by rw [cachedZEq]; exact shared.activationExitOrder genesis)
-    (by rw [cachedZEq]; exact fun witness =>
-      shared.pendingConsolidation_invariant genesis witness (by omega))
+    (by
+      rw [cachedZEq]
+      exact fun witness => shared.pendingConsolidation_invariant genesis witness (by omega) delays)
     epochOk epochEvents epochReplay
   obtain ⟨crossings, crossingOk, _⟩ := upgradeBalanceReplay_bounded upgrades
-  have split := Step.balanceEvents_epoch_slot boundary run.cachedOk nextOk last epochReplay
-    advanceOk crossingOk
+  have split := Step.balanceEvents_epoch_slot boundary run.cachedOk nextOk last
+    epochReplay advanceOk crossingOk
   obtain rfl := Except.ok.inj (replayed.symm.trans split)
   have startFunded : fundedStake ⟨z.fork, run.cached⟩ = fundedStake z := by rw [cachedZEq]; rfl
   have startCarry : fundingCarry ⟨z.fork, run.cached⟩ = fundingCarry z := by rw [cachedZEq]; rfl

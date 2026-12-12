@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Consensus.Gossip.ProposerPreferences
+public import EthLib.Consensus.Proofs.ForkChoice.Store
 public import EthLib.Consensus.Proofs.HonestValidator
 public import EthLib.Networking.Proofs.Gossip.Validation
 
@@ -19,8 +20,8 @@ namespace EthLib.Consensus
 open Base Uint64 Networking.Gossip Networking.Gossip.ValidationResult
 
 variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureChecks}
-  {seen : Seen} {store : Store preset fork} {gloas : .glamsterdam ≤ fork}
-  {signed : SignedProposerPreferences} {currentTimeMs : UInt64}
+  {seen : Seen} {store : Store preset} {gloas : .glamsterdam ≤ fork}
+  {signed : SignedProposerPreferences fork} {currentTimeMs : UInt64}
 
 /-- Preferences whose proposal slot and dependent root have valid preferences already are ignored.
 -/
@@ -33,7 +34,7 @@ theorem validateProposerPreferences_of_seen {earlier : ProposerPreferences}
 
 /-- Valid preferences record their key, so preferences with the same key are then ignored. -/
 theorem validateProposerPreferences_recordProposerPreferences
-    {other : SignedProposerPreferences}
+    {other : SignedProposerPreferences fork}
     (sameSlot : other.message.proposalSlot = signed.message.proposalSlot)
     (sameRoot : other.message.dependentRoot = signed.message.dependentRoot) :
     validateProposerPreferences config checks (seen.recordProposerPreferences signed) store gloas
@@ -45,7 +46,7 @@ theorem validateProposerPreferences_recordProposerPreferences
 section Accept
 
 variable {past future possible valid : Bool} {start dependentSlot : Slot}
-  {block : BeaconBlock preset fork} {dependentState state : BeaconState preset fork}
+  {block : ForkedBeaconBlock preset} {dependentState state : BeaconState preset fork}
   {proposer : ValidatorIndex}
 
 /-- Once its inputs are computed, preferences are valid exactly when every check passes.
@@ -54,17 +55,19 @@ The inputs are the clock at the proposal slot and at the start of the lookahead.
 
 They also include the dependent block with its state, and that state at the start of the lookahead.
 
-The last ones are the proposer of the slot in that state, and the check of the signature. -/
+The last ones are the proposer of the slot in that state, and the check of the signature.
+
+The dependent state is of the fork of the preferences. -/
 theorem validateProposerPreferences_eq_accept
     (clockPast : store.isPastSlot config signed.message.proposalSlot currentTimeMs = .ok past)
     (started : computeShufflingLookaheadStartSlot preset
       (computeEpochAtSlot preset signed.message.proposalSlot) = .ok start)
     (clockFuture : store.isFutureSlot config start currentTimeMs = .ok future)
     (known : store.blocks[signed.message.dependentRoot]? = some block)
-    (held : store.blockStates[signed.message.dependentRoot]? = some dependentState)
+    (held : store.blockStates[signed.message.dependentRoot]? = some ⟨fork, dependentState⟩)
     (dependent : computeShufflingDependentSlot preset
       (computeEpochAtSlot preset signed.message.proposalSlot) = .ok dependentSlot)
-    (checked : store.isValidDependentRoot config signed.message.dependentRoot dependentSlot =
+    (checked : store.isValidDependentRoot config fork signed.message.dependentRoot dependentSlot =
       .ok possible)
     (advanced : lookaheadState config checks dependentState start = .ok state)
     (named : lookaheadProposer state (Nat.le_trans (by decide) gloas) start
@@ -77,8 +80,57 @@ theorem validateProposerPreferences_eq_accept
         past = false ∧ future = false ∧ block.slot ≤ dependentSlot ∧ possible = true ∧
         proposer = signed.message.validatorIndex ∧ valid = true := by
   unfold validateProposerPreferences
-  simp only [clockPast, started, clockFuture, known, held, dependent, checked, advanced, named,
+  -- A state of the fork of the preferences crosses no upgrade, so it holds the key itself.
+  have uncrossed : ¬ (fork < .pq ∧ .pq ≤ fork) := fun both =>
+    Nat.lt_irrefl _ (Nat.lt_of_lt_of_le both.1 both.2)
+  simp only [clockPast, started, clockFuture, known, held, ForkedBeaconState.get?_self,
+    dependent, checked, advanced, named, uncrossed, ↓reduceIte,
     signature, bind, Except.bind, pure, Except.pure, Except.mapError]
+  simp only [ignoreUnless, rejectUnless, andThenM]
+  repeat' split
+  all_goals simp_all [Option.isNone_iff_eq_none, pure, Except.pure]
+
+/-- The same holds for a dependent state of an earlier fork than the preferences.
+
+That state crosses the upgrades up to the first slot of the proposal epoch.
+
+Its lookahead then starts at that slot.
+
+The key of the validator is read in the state reached.
+
+When the crossing passes the upgrade to PQ, it is read in the head state instead. -/
+theorem validateProposerPreferences_eq_accept_of_lt {forked : ForkedBeaconState preset}
+    {first : Slot} {keyState : BeaconState preset fork}
+    (clockPast : store.isPastSlot config signed.message.proposalSlot currentTimeMs = .ok past)
+    (started : computeShufflingLookaheadStartSlot preset
+      (computeEpochAtSlot preset signed.message.proposalSlot) = .ok start)
+    (clockFuture : store.isFutureSlot config start currentTimeMs = .ok future)
+    (known : store.blocks[signed.message.dependentRoot]? = some block)
+    (held : store.blockStates[signed.message.dependentRoot]? = some forked)
+    (other : forked.get? fork = none)
+    (dependent : computeShufflingDependentSlot preset
+      (computeEpochAtSlot preset signed.message.proposalSlot) = .ok dependentSlot)
+    (checked : store.isValidDependentRoot config fork signed.message.dependentRoot dependentSlot =
+      .ok possible)
+    (firstOk : computeStartSlotAtEpoch preset
+      (computeEpochAtSlot preset signed.message.proposalSlot) = .ok first)
+    (crossed : forkedStateAt config fork checks signed.message.dependentRoot forked first =
+      .ok state)
+    (named : lookaheadProposer state (Nat.le_trans (by decide) gloas) first
+      signed.message.proposalSlot = .ok proposer)
+    (keyRead : (if forked.fork < .pq ∧ .pq ≤ fork then store.headState config fork checks
+      else pure state) = .ok keyState)
+    (signature : isValidProposerPreferencesSignature config checks keyState signed = .ok valid) :
+    validateProposerPreferences config checks seen store gloas signed currentTimeMs = .ok accept ↔
+      seen.proposerPreferencesFor
+          (signed.message.proposalSlot, signed.message.dependentRoot) = none ∧
+        config.GLOAS_FORK_EPOCH ≤ computeEpochAtSlot preset signed.message.proposalSlot ∧
+        past = false ∧ future = false ∧ block.slot ≤ dependentSlot ∧ possible = true ∧
+        proposer = signed.message.validatorIndex ∧ valid = true := by
+  unfold validateProposerPreferences
+  -- The key and the signature are read once the crossing is known, by the last step.
+  simp only [clockPast, started, clockFuture, known, held, other, firstOk, crossed,
+    dependent, checked, named, bind, Except.bind, pure, Except.pure, Except.mapError]
   simp only [ignoreUnless, rejectUnless, andThenM]
   repeat' split
   all_goals simp_all [Option.isNone_iff_eq_none, pure, Except.pure]

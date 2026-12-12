@@ -38,11 +38,11 @@ variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureCh
 
 The store is a fixed point of that move, and the move stores the target state. -/
 private theorem UpToDate.checkpointState_of_accepted {time : ℕ}
-    {view : Set (Message preset fork)} {store after : Store preset fork}
+    {view : Set (Message preset fork)} {store after : Store preset}
     {attestation : Attestation preset fork} {indexed : IndexedAttestation preset fork}
     (upToDate : UpToDate config checks sources time view store)
     (seen : .attestation attestation ∈ view)
-    (accepted : store.onAttestation config checks attestation false = .ok after)
+    (accepted : store.onAttestation config checks attestation .wire = .ok after)
     (reads : ReadsAttestation config checks store attestation indexed) :
     ∃ state, store.checkpointState attestation.data.target = .ok state := by
   have fixed : after = store := upToDate.2 after (.attestation seen accepted)
@@ -72,7 +72,7 @@ private theorem flatMapM_exists_ok {α β ε : Type} {f : α → Except ε (List
 section ViableNodes
 
 variable {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
-  {store : Store preset fork}
+  {store : Store preset}
 
 /-- Before Gloas, the voting source of a held block reads, at most the store's current epoch. -/
 private theorem getVotingSource_le
@@ -80,13 +80,14 @@ private theorem getVotingSource_le
     (sound : Invariant anchorState) (slots : 0 < config.SLOT_DURATION_MS)
     (anchorSlot : anchorBlock.slot ≤ anchorState.slot) {epoch : Epoch}
     (epochOk : store.getCurrentStoreEpoch config = .ok epoch) {root : Root}
-    {block : BeaconBlock preset fork} (found : store.blocks[root]? = some block) :
+    {block : ForkedBeaconBlock preset} (found : store.blocks[root]? = some block) :
     ∃ source, store.getVotingSource config root = .ok source ∧ source.epoch ≤ epoch := by
   have reachable := forward.reachable
-  have holds : store.StatesHold := (reachable.ordered sound).2
+  have holds : store.StatesHold fork := (reachable.ordered sound).2
   -- A held state's justification, pulled up or not, is no later than its epoch.
   have pulledLe : ∀ {r : Root} {state pulled : BeaconState preset fork},
-      store.blockStates[r]? = some state → processJustificationAndFinalization state = .ok pulled →
+      store.blockStates[r]? = some ⟨fork, state⟩ →
+        processJustificationAndFinalization config state = .ok pulled →
       pulled.currentJustifiedCheckpoint.epoch ≤ epoch := fun stateFound pulledOk =>
     UInt64.le_trans (processJustificationAndFinalization_invariant (holds stateFound).ordered
       (holds stateFound).settled pulledOk).2.2.1
@@ -107,8 +108,9 @@ private theorem getVotingSource_le
     · rw [same]
       exact forward.blockState_epoch_le_current slots anchorSlot epochOk _ _ anchorHeld
     · exact pulledLe stateFound pulledOk
-  · obtain ⟨state, stateFound, -⟩ := reachable.blockStatesFromParents found
-    simp only [stateFound]
+  · obtain ⟨_, atFork⟩ := reachable.block_of_fork found
+    obtain ⟨state, stateFound, -⟩ := reachable.blockStatesFromParents (atFork ▸ found)
+    simp only [Store.forkedBlockState_ok_iff.mpr stateFound, pure, Except.pure]
     refine ⟨_, rfl, ?_⟩
     exact UInt64.le_trans (UInt64.le_trans (holds stateFound).settled (getPreviousEpoch_le state))
       (forward.blockState_epoch_le_current slots anchorSlot epochOk _ _ stateFound)
@@ -124,10 +126,10 @@ private theorem isViableLeaf_exists
     (anchorSlot : anchorBlock.slot ≤ anchorState.slot) {epoch : Epoch}
     (epochOk : store.getCurrentStoreEpoch config = .ok epoch)
     (room : epoch.toNat + 2 < 2 ^ 64) {node : ForkChoiceNode}
-    {block : BeaconBlock preset fork} (found : store.blocks[node.root]? = some block)
+    {block : ForkedBeaconBlock preset} (found : store.blocks[node.root]? = some block)
     (finalOk : ∃ checkpoint,
-      store.getCheckpointBlock node.root store.finalizedCheckpoint.epoch = .ok checkpoint) :
-    ∃ viable, store.isViableLeaf config node = .ok viable := by
+      store.getCheckpointBlock fork node.root store.finalizedCheckpoint.epoch = .ok checkpoint) :
+    ∃ viable, store.isViableLeaf config fork node = .ok viable := by
   obtain ⟨source, sourceOk, sourceLe⟩ :=
     getVotingSource_le forward sound slots anchorSlot epochOk found
   obtain ⟨checkpoint, checkpointOk⟩ := finalOk
@@ -156,7 +158,7 @@ private theorem getFilteredNodeTree_exists
       preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64)
     (history : 2 ≤ preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     (justifiedHeld : ∃ block, store.blocks[store.justifiedCheckpoint.root]? = some block) :
-    ∃ nodes, store.getFilteredNodeTree config = .ok nodes := by
+    ∃ nodes, store.getFilteredNodeTree config fork = .ok nodes := by
   have reachable := forward.reachable
   have lower := reachable.parentsBelow anchorSlot unknown
   obtain ⟨current, currentOk, -, -⟩ := forward.slots_le_current slots anchorSlot
@@ -203,15 +205,15 @@ private theorem getFilteredNodeTree_exists
       (computeStartSlotAtEpoch_ok_iff.mp boundaryOk).2]
     exact Nat.mul_le_mul_right _ (UInt64.le_iff_toNat_le.mp anchorLe)
   obtain ⟨anchorRoot, -, anchorFound⟩ := reachable.anchor_known
-  have orphansLe : ∀ (root : Root) (orphan : BeaconBlock preset fork),
+  have orphansLe : ∀ (root : Root) (orphan : ForkedBeaconBlock preset),
       store.blocks[root]? = some orphan → store.blocks[orphan.parentRoot]? = none →
       orphan.slot ≤ boundary := fun _ _ found orphan =>
     UInt64.le_trans (reachable.orphans_le anchorSlot found orphan anchorFound)
       aboveAnchor
   -- Each held node computes its viable nodes, by descent on the rank.
-  suffices held : ∀ (node : ForkChoiceNode) (block : BeaconBlock preset fork),
+  suffices held : ∀ (node : ForkChoiceNode) (block : ForkedBeaconBlock preset),
       store.blocks[node.root]? = some block →
-      ∃ nodes, store.filterNodeTree config node = .ok nodes by
+      ∃ nodes, store.filterNodeTree config fork node = .ok nodes by
     obtain ⟨block, found⟩ := justifiedHeld
     exact held _ block found
   intro node
@@ -222,7 +224,7 @@ private theorem getFilteredNodeTree_exists
   rw [Store.filterNodeTree, childrenOk]
   simp only [bind, Except.bind]
   split
-  · obtain ⟨ancestor, walk⟩ := Store.getAncestor_ok_of_orphans_le lower orphansLe
+  · obtain ⟨ancestor, walk⟩ := Store.getAncestor_ok_of_orphans_le (fork := fork) lower orphansLe
       (node := ⟨node.root, .pending⟩) found
     obtain ⟨viable, viableOk⟩ := isViableLeaf_exists forward sound slots
       anchorSlot epochOk room found ⟨ancestor.root, by
@@ -233,7 +235,7 @@ private theorem getFilteredNodeTree_exists
   · -- Each child is held, above its parent, so it ranks lower and recurses.
     have each : ∀ child ∈ children, ∃ below,
         (if _lower : store.nodeRank child < store.nodeRank node then
-          store.filterNodeTree config child
+          store.filterNodeTree config fork child
         else throw (.parentSlotNotLower child.root)) = .ok below := by
       intro child member
       obtain ⟨childBlock, childFound, lowerRank⟩ := heldChildren child member
@@ -250,7 +252,7 @@ variable {e : Execution (honestForkChoice config checks sources anchorState anch
 
 /-- A store keeps the state of each checkpoint at every later event. -/
 private theorem Execution.checkpointStates_of_le (w : ValidatorIndex) {n k : ℕ} (later : n ≤ k)
-    {checkpoint : Checkpoint} {state : BeaconState preset fork}
+    {checkpoint : Checkpoint} {state : ForkedBeaconState preset}
     (found : ((e.world n).state w).checkpointStates[checkpoint]? = some state) :
     ((e.world k).state w).checkpointStates[checkpoint]? = some state := by
   induction k, later using Nat.le_induction with
@@ -261,12 +263,12 @@ private theorem Execution.checkpointStates_of_le (w : ValidatorIndex) {n k : ℕ
     · exact moved.checkpointStates_of_found ih
 
 /-- A justified checkpoint no later than the anchor's is the anchor's, whose state stays held. -/
-private theorem Execution.justifiedState_of_anchor {anchor : Store preset fork}
+private theorem Execution.justifiedState_of_anchor {anchor : Store preset}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (start : ∀ w ∈ J, e.start w = anchor) {w : ValidatorIndex} (honest : w ∈ J) (k : ℕ)
     (early : ((e.world k).state w).justifiedCheckpoint.epoch ≤ anchor.justifiedCheckpoint.epoch) :
     ∃ state, ((e.world k).state w).checkpointState ((e.world k).state w).justifiedCheckpoint =
-      .ok state := by
+      .ok ⟨fork, state⟩ := by
   have initial : (e.world 0).state w = anchor := by
     rw [e.world_zero]
     exact start w honest
@@ -279,7 +281,7 @@ private theorem Execution.justifiedState_of_anchor {anchor : Store preset fork}
     · exact absurd early (UInt64.not_le.mpr later)
   obtain ⟨anchorRun⟩ := getForkchoiceStore_ok anchored
   obtain ⟨anchorRoot, hashed, states⟩ := getForkchoiceStore_checkpointStates anchored
-  have held : anchor.checkpointStates[anchor.justifiedCheckpoint]? = some anchorState := by
+  have held : anchor.checkpointStates[anchor.justifiedCheckpoint]? = some ⟨fork, anchorState⟩ := by
     rw [states, anchorRun.justifiedCheckpointOk, anchorRun.anchorRoot_eq hashed]
     simp
   refine ⟨anchorState, ?_⟩
@@ -292,25 +294,31 @@ private theorem Execution.justifiedState_of_anchor {anchor : Store preset fork}
 
 Otherwise bounded honest stores collide, or a store's finalized checkpoints give evidence.
 
-The evidence is that of direct safety, relative to the anchor. -/
+The evidence is that of direct safety, relative to the anchor.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
 private theorem Execution.justifiedState_or_evidence {Δ : ℕ}
     {last : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ last)
-    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset fork}
+    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset}
     (anchorCtx : AnchorCtx (e := e) anchor)
     (signed : JustifiedHonestlySigned (e := e) anchor.justifiedCheckpoint.epoch 0 last)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
     {horizon : Epoch} (bounded : HonestStoreEpochsBounded (e := e) horizon last)
     (parameters : DirectSafety.Parameters preset) {g : ForkedBeaconState preset}
     (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (enough : HeldRunStakeFloor (e := e) pre horizon last)
     (terminal : HeldTerminalStakeFloor (e := e) horizon last) :
     (∀ w ∈ J, ∀ k, (e.world k).time ≤ last →
       UpToDate config checks sources (e.world k).time ((e.world k).view w)
         ((e.world k).state w) →
-      ∃ state, ((e.world k).state w).checkpointState ((e.world k).state w).justifiedCheckpoint =
-        .ok state) ∨
+      ∃ state, ((e.world k).state w).checkpointState
+          ((e.world k).state w).justifiedCheckpoint =
+        .ok ⟨fork, state⟩) ∨
     HonestCollision (e := e) last ∨
     HistoricalDirectSafetyEvidence (e := e) pre last := by
   have ⟨sync, slots, admitted, fits, prompt⟩ := dutyCtx
@@ -323,7 +331,8 @@ private theorem Execution.justifiedState_or_evidence {Δ : ℕ}
     exact .inl fun w honest k inTime => absurd inTime (Nat.not_le.mpr (some w honest k))
   obtain ⟨u, uHonest, n₀, n₀Time⟩ := some
   have sound : Invariant anchorState := (DirectSafety.run_justified_separated pre genesis).1
-  rcases e.finalizedFamily_or_historical_evidence anchored start sound anchorSlot anchorBoundary
+  rcases e.finalizedFamily_or_historical_evidence
+      (keys := keys) anchored start sound anchorSlot anchorBoundary
       slots bounded roots absent parameters genesis pre heldEarly enough terminal uHonest
       n₀Time with chain | evidence
   swap
@@ -424,7 +433,8 @@ private theorem Execution.justifiedState_or_evidence {Δ : ℕ}
     rw [targetEq]
     exact UInt64.le_trans (e.checkpointsAdvance_of_le w arrivalLe).2.epoch_le
       ((forward w hw k).reachable.finalized_le_justified sound)
-  have headCheckpoint : ((e.world n).state v).getCheckpointBlock attestation.data.beaconBlockRoot
+  have headCheckpoint : ((e.world n).state v).getCheckpointBlock fork
+      attestation.data.beaconBlockRoot
       ((e.world arrival).state w).finalizedCheckpoint.epoch =
         .ok ((e.world arrival).state w).finalizedCheckpoint.root := by
     rw [Store.getCheckpointBlock_trans targetRead finalLeTarget]
@@ -432,8 +442,7 @@ private theorem Execution.justifiedState_or_evidence {Δ : ℕ}
   -- So the head reaches the receiver by arrival, with its checkpoint blocks.
   obtain ⟨_, finalized, _, finalizedKnown, _, _⟩ := Store.isAncestor_of_getCheckpointBlock
     (chain w hw arrival arrival (le_refl _) arrivalBound)
-  rcases e.blocks_of_partiallySynchronous_of_anchorSlot sync (fun _ => UInt64.le_of_eq anchorSlot)
-      admitted anchored hv hw (start v hv) (start w hw)
+  rcases e.blocks_of_partiallySynchronous sync admitted anchored hv hw (start v hv) (start w hw)
       (by simpa using late) arrivalBound arrivalCurrent ⟨finalized, finalizedKnown⟩
       (dataRoot ▸ headKnown) headCheckpoint with ⟨votedKnown, transport⟩ | collision
   swap
@@ -441,9 +450,9 @@ private theorem Execution.justifiedState_or_evidence {Δ : ℕ}
   have receiverRead := transport _ _ finalLeTarget targetRead
   -- From Gloas the vote's index names the payload of its head, which then reaches the receiver.
   have payload : ∀ gloas : .glamsterdam ≤ fork,
-      ((e.world arrival).state w).validatePayloadVote gloas attestation headBlock = .ok () := by
+      ((e.world arrival).state w).validatePayloadVote attestation headBlock = .ok () := by
     intro gloas
-    rcases vote.validatePayloadVote_or_collision sync gloas (UInt64.le_of_eq anchorSlot) anchored
+    rcases vote.validatePayloadVote_or_collision sync gloas anchored
         hv hw (start v hv) (start w hw) (by rw [← nTime]; exact late) arrivalBound
         (fun _ _ mem accepted => arrivalCurrent.2 _ (.envelope mem accepted) ▸
           Store.onExecutionPayloadEnvelope_verified accepted) votedKnown with checked | collision
@@ -464,17 +473,21 @@ private theorem Execution.justifiedState_or_evidence {Δ : ℕ}
   -- The receiver is a fixed point at arrival, so it already holds the target state, and keeps it.
   have seen := e.mem_view_of_send sync vote.sends hv hw (k := arrival) (by simpa using late)
   obtain ⟨state, stateOk⟩ := UpToDate.checkpointState_of_accepted arrivalCurrent seen accepted reads
-  refine ⟨state, ?_⟩
-  rw [← targetEq]
-  have kept := e.checkpointStates_of_le w arrivalLe (Store.checkpointState_ok_iff.mp stateOk)
-  exact Store.checkpointState_ok_iff.mpr kept
+  have kept := e.checkpointStates_of_le w arrivalLe
+    (EthLib.Consensus.Store.checkpointState_ok_iff.mp stateOk)
+  rw [targetEq] at kept
+  -- Every held state is before the next fork, so the justified epoch is, and its state is of it.
+  obtain ⟨state, rfl⟩ := (forward w hw k).reachable.checkpointState_of_fork
+    (fun next scheduled => ((forward w hw k).justified_epoch_lt_of_held sound
+      fun root held found => heldEarly w hw k hk next scheduled root held found).1) kept
+  exact ⟨state, EthLib.Consensus.Store.checkpointState_ok_iff.mpr kept⟩
 
 /-- An honest store that holds its justified state computes its viable nodes.
 
 It is forward reachable from the anchor, which the head computation reads too.
 
 The epoch of the latest 64-bit time plus the history of mixes must fit in 64 bits. -/
-private theorem Execution.filteredTree_of_justifiedState {anchor : Store preset fork}
+private theorem Execution.filteredTree_of_justifiedState {anchor : Store preset}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (start : ∀ w ∈ J, e.start w = anchor) (sound : Invariant anchorState)
     (slots : 0 < config.SLOT_DURATION_MS) (anchorSlot : anchorBlock.slot ≤ anchorState.slot)
@@ -485,10 +498,11 @@ private theorem Execution.filteredTree_of_justifiedState {anchor : Store preset 
     {w : ValidatorIndex} (hw : w ∈ J) (k : ℕ)
     (unknown : ((e.world k).state w).blocks[anchorBlock.parentRoot]? = none)
     {state : BeaconState preset fork}
-    (stateOk : ((e.world k).state w).checkpointState ((e.world k).state w).justifiedCheckpoint =
-      .ok state) :
+    (stateOk : ((e.world k).state w).checkpointState
+      ((e.world k).state w).justifiedCheckpoint =
+      .ok ⟨fork, state⟩) :
     Store.ForwardReachable config anchorState anchorBlock ((e.world k).state w) ∧
-      ∃ nodes, ((e.world k).state w).getFilteredNodeTree config = .ok nodes := by
+      ∃ nodes, ((e.world k).state w).getFilteredNodeTree config fork = .ok nodes := by
   have reached := e.forwardReachableWith
     (fun u hu => (start u hu) ▸ Store.ForwardReachableWith.anchor anchored) k w hw
   have forward := reached.forwardReachable
@@ -502,7 +516,7 @@ private theorem Execution.filteredTree_of_justifiedState {anchor : Store preset 
 def HonestHeadsExist (first last : Nat) : Prop :=
   ∀ w ∈ J, ∀ k, first ≤ (e.world k).time → (e.world k).time ≤ last →
     UpToDate config checks sources (e.world k).time ((e.world k).view w) ((e.world k).state w) →
-    ∃ hd, ((e.world k).state w).getHead config = .ok hd
+    ∃ hd, ((e.world k).state w).getHead config fork = .ok hd
 
 /-- Before Gloas, every up-to-date honest store up to `last` has a head.
 
@@ -514,7 +528,7 @@ The claim holds from every start time. -/
 theorem Execution.honestHeadsExist_or_evidence {Δ : ℕ}
     (preGloas : fork < .glamsterdam) {last : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ last)
-    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset fork}
+    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset}
     (anchorCtx : AnchorCtx (e := e) anchor)
     (signed : JustifiedHonestlySigned (e := e) anchor.justifiedCheckpoint.epoch 0 last)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
@@ -541,7 +555,8 @@ theorem Execution.honestHeadsExist_or_evidence {Δ : ℕ}
   -- So the state needs a reason.
   --
   -- The store holds the state of its justified checkpoint, through an honest vote for it.
-  rcases e.justifiedState_or_evidence dutyCtx votes anchorCtx
+  rcases e.justifiedState_or_evidence (keys := pre.not_legacyKeyCollision_of_lt_pq
+    (Nat.lt_trans preGloas (by decide))) dutyCtx votes anchorCtx
       signed roots absent bounded parameters genesis pre heldEarly
       enough terminal with states | alternative
   · left
@@ -568,8 +583,8 @@ theorem Execution.honestHeadsExist_or_evidence {Δ : ℕ}
 /-- A held block reads the store's finalized checkpoint when it comes from the block's state.
 
 It may come from the state itself or from its pull-up, or be at the anchor's epoch. -/
-private theorem finalized_read_of_held {store : Store preset fork}
-    (reachable : Store.Reachable config anchorState anchorBlock store)
+private theorem finalized_read_of_held {store : Store preset}
+    (reachable : Store.ReachableAt config anchorState anchorBlock store)
     (sound : Invariant anchorState) (anchorSlot : anchorBlock.slot = anchorState.slot)
     (boundary : isStartSlotAtEpoch preset anchorBlock.slot = .ok true)
     (unknown : store.blocks[anchorBlock.parentRoot]? = none)
@@ -577,17 +592,17 @@ private theorem finalized_read_of_held {store : Store preset fork}
     (window : 2 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat)
     (nonzero : Serialization.Ssz.SszType.hashTreeRoot anchorState ≠ .ok (Vector.replicate 32 0))
     {root : Root} {state : BeaconState preset fork}
-    (held : store.blockStates[root]? = some state)
+    (held : store.blockStates[root]? = some ⟨fork, state⟩)
     (own : getCurrentEpoch anchorState < store.finalizedCheckpoint.epoch →
       store.finalizedCheckpoint = state.finalizedCheckpoint ∨
-        ∃ pulled, processJustificationAndFinalization state = .ok pulled ∧
+        ∃ pulled, processJustificationAndFinalization config state = .ok pulled ∧
           store.finalizedCheckpoint = pulled.finalizedCheckpoint) :
-    store.getCheckpointBlock root store.finalizedCheckpoint.epoch =
+    store.getCheckpointBlock fork root store.finalizedCheckpoint.epoch =
       .ok store.finalizedCheckpoint.root := by
   by_cases later : getCurrentEpoch anchorState < store.finalizedCheckpoint.epoch
   · have member : store.finalizedCheckpoint ∈ [state.currentJustifiedCheckpoint,
           state.previousJustifiedCheckpoint, state.finalizedCheckpoint] ∨
-        ∃ pulled, processJustificationAndFinalization state = .ok pulled ∧
+        ∃ pulled, processJustificationAndFinalization config state = .ok pulled ∧
           store.finalizedCheckpoint ∈ [pulled.currentJustifiedCheckpoint,
             pulled.previousJustifiedCheckpoint, pulled.finalizedCheckpoint] := by
       rcases own later with same | ⟨pulled, ok, same⟩
@@ -607,7 +622,7 @@ private theorem finalized_read_of_held {store : Store preset fork}
 That checkpoint is at the finalized epoch of the block's state or later.
 
 The store starts at the anchor store and stays reachable from the anchor along its run. -/
-private theorem Execution.heldFinalized_read {anchor : Store preset fork}
+private theorem Execution.heldFinalized_read {anchor : Store preset}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (sound : Invariant anchorState) (anchorSlot : anchorBlock.slot = anchorState.slot)
     (boundary : isStartSlotAtEpoch preset anchorBlock.slot = .ok true)
@@ -615,11 +630,12 @@ private theorem Execution.heldFinalized_read {anchor : Store preset fork}
     (window : 2 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat)
     (nonzero : Serialization.Ssz.SszType.hashTreeRoot anchorState ≠ .ok (Vector.replicate 32 0))
     {w : ValidatorIndex} (start : e.start w = anchor)
-    (reachable : ∀ i, Store.Reachable config anchorState anchorBlock ((e.world i).state w)) (n : ℕ)
+    (reachable : ∀ i, Store.ReachableAt config anchorState anchorBlock
+      ((e.world i).state w)) (n : ℕ)
     (unknown : ∀ k ≤ n, ((e.world k).state w).blocks[anchorBlock.parentRoot]? = none)
     {root : Root} {state : BeaconState preset fork}
-    (held : ((e.world n).state w).blockStates[root]? = some state) :
-    ∃ i ≤ n, ((e.world i).state w).getCheckpointBlock root
+    (held : ((e.world n).state w).blockStates[root]? = some ⟨fork, state⟩) :
+    ∃ i ≤ n, ((e.world i).state w).getCheckpointBlock fork root
         ((e.world i).state w).finalizedCheckpoint.epoch =
           .ok ((e.world i).state w).finalizedCheckpoint.root ∧
       state.finalizedCheckpoint.epoch ≤ ((e.world i).state w).finalizedCheckpoint.epoch := by
@@ -635,12 +651,12 @@ private theorem Execution.heldFinalized_read {anchor : Store preset fork}
     rw [start, anchorRun.finalizedCheckpointOk]
     exact UInt64.lt_irrefl _
   | succ n ih =>
-    by_cases old : ((e.world n).state w).blockStates[root]? = some state
+    by_cases old : ((e.world n).state w).blockStates[root]? = some ⟨fork, state⟩
     · obtain ⟨i, le, rest⟩ := ih (fun k le => unknown k (Nat.le_succ_of_le le)) old
       exact ⟨i, Nat.le_succ_of_le le, rest⟩
     refine ⟨n + 1, Nat.le_refl _, ?_, ((reachable (n + 1)).ordered_finalized sound).2 held⟩
     have reached := reachable (n + 1)
-    have keep {s t : Store preset fork} (states : t.blockStates = s.blockStates)
+    have keep {s t : Store preset} (states : t.blockStates = s.blockStates)
         (before : s = (e.world n).state w) (after : t = (e.world (n + 1)).state w) : False := by
       subst s t
       exact old (states ▸ held)
@@ -656,7 +672,6 @@ private theorem Execution.heldFinalized_read {anchor : Store preset fork}
     | payloadAttestation _ a =>
       exact (keep (Store.onPayloadAttestationMessage_onlyPtcVotes a).frame.2.2 rfl rfl).elim
     | envelope _ a => exact (keep (Store.onExecutionPayloadEnvelope_frame a).2.2 rfl rfl).elim
-    | inclusionList _ a => exact (keep (Store.onInclusionList_frame a).2.2 rfl rfl).elim
     | @block signed _ added =>
       have original := added
       rcases Store.onBlock_pulledUp added with same | ⟨blockRoot, inserted, pulled, base, now,
@@ -686,18 +701,19 @@ private theorem Execution.heldFinalized_read {anchor : Store preset fork}
                 -, -⟩
             · exact absurd (same ▸ held) old
             obtain ⟨parent, parentKnown⟩ := (reachable n).known_of_blockState preFound
-            have grows := fun {r : Root} {b : BeaconBlock preset fork}
+            have grows := fun {r : Root} {b : ForkedBeaconBlock preset}
                 (f : ((e.world n).state w).blocks[r]? = some b) =>
               Store.onBlock_blocks_of_found added f
-            have found : ((e.world (n + 1)).state w).blocks[blockRoot]? = some signed.message := by
+            have found :
+                ((e.world (n + 1)).state w).blocks[blockRoot]? = some ⟨fork, signed.message⟩ := by
               rw [blocks]
               simp
             have parentFound := grows parentKnown
             have parentLower := reached.parentsBelow (UInt64.le_of_eq anchorSlot)
               (unknown (n + 1) le_rfl) _ _ _ found parentFound
-            have unfoldRead : ∀ r, ((e.world (n + 1)).state w).getCheckpointBlock r
+            have unfoldRead : ∀ r, ((e.world (n + 1)).state w).getCheckpointBlock fork r
                 ((e.world n).state w).finalizedCheckpoint.epoch =
-                  (·.root) <$> ((e.world (n + 1)).state w).getAncestor ⟨r, .pending⟩
+                  (·.root) <$> ((e.world (n + 1)).state w).getAncestor fork ⟨r, .pending⟩
                     finalizedSlot := by
               intro r
               simp only [Store.getCheckpointBlock, startOk, Except.mapError, bind, Except.bind]
@@ -712,19 +728,25 @@ private theorem Execution.heldFinalized_read {anchor : Store preset fork}
 /-- Each honest store's justified state registers the active equivocators of its held blocks. -/
 private def HonestActiveEquivocatorsRegistered (last : ℕ) : Prop :=
   ∀ w ∈ J, ∀ k (state : BeaconState preset fork), (e.world k).time ≤ last →
-    ((e.world k).state w).checkpointState ((e.world k).state w).justifiedCheckpoint = .ok state →
+    ((e.world k).state w).checkpointState
+      ((e.world k).state w).justifiedCheckpoint = .ok ⟨fork, state⟩ →
     ActiveEquivocatorsRegistered ((e.world k).state w) state
 
 /-- Honest justified states register the equivocators active in held blocks, or evidence holds.
 
-The evidence is relative to the anchor. -/
-private theorem Execution.activeEquivocatorsRegistered_or_evidence {anchor : Store preset fork}
+The evidence is relative to the anchor.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+private theorem Execution.activeEquivocatorsRegistered_or_evidence {anchor : Store preset}
     (anchorCtx : AnchorCtx (e := e) anchor)
     (slots : 0 < config.SLOT_DURATION_MS)
     {horizon : Epoch} {last : ℕ} (bounded : HonestStoreEpochsBounded (e := e) horizon last)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
     (parameters : DirectSafety.Parameters preset) {g : ForkedBeaconState preset}
     (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (enough : HeldRunStakeFloor (e := e) pre horizon last)
     (terminal : HeldTerminalStakeFloor (e := e) horizon last) :
@@ -739,7 +761,8 @@ private theorem Execution.activeEquivocatorsRegistered_or_evidence {anchor : Sto
   obtain ⟨u, uHonest, n₀, n₀Time⟩ := some
   have sound : Invariant anchorState := (DirectSafety.run_justified_separated pre genesis).1
   -- Each justified checkpoint reads every earlier finalized checkpoint of its store.
-  rcases e.finalizedFamily_or_historical_evidence anchored start sound anchorSlot anchorBoundary
+  rcases e.finalizedFamily_or_historical_evidence
+      (keys := keys) anchored start sound anchorSlot anchorBoundary
       slots bounded roots absent parameters genesis pre heldEarly enough terminal uHonest
       n₀Time with chain | evidence
   swap
@@ -761,7 +784,7 @@ private theorem Execution.activeEquivocatorsRegistered_or_evidence {anchor : Sto
   -- The held block reads a finalized checkpoint of an earlier store, at or past its finality.
   obtain ⟨j, jLe, read, finalLe⟩ := e.heldFinalized_read anchored sound anchorSlot
     anchorBoundary positive window nonzero (start w hw)
-    (fun i => e.reachable (fun v hv => (start v hv) ▸ Store.Reachable.anchor anchored) i w hw) k
+    (fun i => e.reachable (fun v hv => (start v hv) ▸ Store.ReachableAt.anchor anchored) i w hw) k
     (fun j le => absent w hw j ((e.monotone_time le).trans time)) heldFound
   have sourceWalk := Store.getCheckpointBlock_of_blocks
     (fun found => e.blocks_of_le jLe found) read
@@ -795,7 +818,8 @@ It is an assumption on the run, and a cap at least the supply of ether satisfies
 -/
 def CheckpointHeadWeightCeiling (cap last : ℕ) : Prop :=
   ∀ w ∈ J, ∀ k (state : BeaconState preset fork), (e.world k).time ≤ last →
-    ((e.world k).state w).checkpointState ((e.world k).state w).justifiedCheckpoint = .ok state →
+    ((e.world k).state w).checkpointState
+      ((e.world k).state w).justifiedCheckpoint = .ok ⟨fork, state⟩ →
     ((e.world k).state w).HeadWeightAtMost cap state
 
 /-- From Gloas, an up-to-date honest store up to `last` has a head.
@@ -804,17 +828,22 @@ Otherwise two honest stores collide by `last`, or direct-safety evidence holds.
 
 The evidence is relative to the anchor.
 
-The claim holds from every start time. -/
+The claim holds from every start time.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
 theorem Execution.honestHeadsExist_or_evidence_of_gloas {Δ : ℕ} (sync : e.Synchronous Δ)
     (gloas : .glamsterdam ≤ fork) {last : ℕ} (admitted : BlocksAdmitted e 0 Δ last)
     (fits : DelayFits fork config genesisTimeMs Δ) (prompt : Prompt e last)
-    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset fork}
+    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset}
     (anchorCtx : AnchorCtx (e := e) anchor)
     (signed : JustifiedHonestlySigned (e := e) anchor.justifiedCheckpoint.epoch 0 last)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
     {horizon : Epoch} (bounded : HonestStoreEpochsBounded (e := e) horizon last)
     (parameters : DirectSafety.Parameters preset) {g : ForkedBeaconState preset}
     (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (enough : HeldRunStakeFloor (e := e) pre horizon last)
     (terminal : HeldTerminalStakeFloor (e := e) horizon last)
@@ -838,13 +867,13 @@ theorem Execution.honestHeadsExist_or_evidence_of_gloas {Δ : ℕ} (sync : e.Syn
   have slots : 0 < config.SLOT_DURATION_MS := UInt64.lt_trans (by decide) weights.slots
   have sound : Invariant anchorState := (DirectSafety.run_justified_separated pre genesis).1
   -- The store holds the state of its justified checkpoint, through an honest vote for it.
-  rcases e.justifiedState_or_evidence ⟨sync, slots, admitted, fits, prompt⟩ votes anchorCtx
-      signed roots absent bounded parameters genesis pre heldEarly
+  rcases e.justifiedState_or_evidence (keys := keys) ⟨sync, slots, admitted, fits, prompt⟩ votes
+      anchorCtx signed roots absent bounded parameters genesis pre heldEarly
       enough terminal with states | alternative
   swap
   · exact .inr alternative
   -- The justified state registers the equivocators that the head reads count.
-  rcases e.activeEquivocatorsRegistered_or_evidence anchorCtx slots
+  rcases e.activeEquivocatorsRegistered_or_evidence (keys := keys) anchorCtx slots
       bounded roots absent parameters genesis pre heldEarly enough terminal with
     registered | evidence
   swap
@@ -871,17 +900,22 @@ Otherwise two honest stores collide by `last`, or direct-safety evidence holds.
 
 The evidence is relative to the anchor.
 
-The claim holds from every start time. -/
+The claim holds from every start time.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
 theorem Execution.honestHeadsExist_or_evidence_of_gated {Δ : ℕ}
     {last : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ last)
-    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset fork}
+    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset}
     (anchorCtx : AnchorCtx (e := e) anchor)
     (signed : JustifiedHonestlySigned (e := e) anchor.justifiedCheckpoint.epoch 0 last)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
     {horizon : Epoch} (bounded : HonestStoreEpochsBounded (e := e) horizon last)
     (parameters : DirectSafety.Parameters preset) {g : ForkedBeaconState preset}
     (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (enough : HeldRunStakeFloor (e := e) pre horizon last)
     (terminal : HeldTerminalStakeFloor (e := e) horizon last)
@@ -905,8 +939,8 @@ theorem Execution.honestHeadsExist_or_evidence_of_gated {Δ : ℕ}
   have ⟨sync, slots, admitted, fits, prompt⟩ := dutyCtx
   have ⟨anchored, anchorSlot, anchorBoundary, start⟩ := anchorCtx
   by_cases gloas : .glamsterdam ≤ fork
-  · exact e.honestHeadsExist_or_evidence_of_gloas sync gloas admitted fits prompt votes
-      anchorCtx signed roots absent bounded parameters genesis pre heldEarly
+  · exact e.honestHeadsExist_or_evidence_of_gloas (keys := keys) sync gloas admitted fits prompt
+      votes anchorCtx signed roots absent bounded parameters genesis pre heldEarly
       enough terminal scoreFits (fit gloas) (weights gloas) (room gloas) (supply gloas) first
   · exact e.honestHeadsExist_or_evidence (Nat.lt_of_not_le gloas) dutyCtx
       votes anchorCtx signed roots absent bounded parameters genesis
@@ -916,17 +950,22 @@ theorem Execution.honestHeadsExist_or_evidence_of_gated {Δ : ℕ}
 
 Otherwise two honest stores collide by `last`, or direct-safety evidence holds.
 
-The evidence is relative to the anchor. -/
+The evidence is relative to the anchor.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
 theorem Execution.callRolloverRead_or_evidence {Δ : ℕ}
     {last : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ last)
-    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset fork}
+    (votes : ValidatedDutyVotes (e := e) last) {anchor : Store preset}
     (anchorCtx : AnchorCtx (e := e) anchor)
     (signed : JustifiedHonestlySigned (e := e) anchor.justifiedCheckpoint.epoch 0 last)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
     {horizon : Epoch} (bounded : HonestStoreEpochsBounded (e := e) horizon last)
     (parameters : DirectSafety.Parameters preset) {g : ForkedBeaconState preset}
     (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (enough : HeldRunStakeFloor (e := e) pre horizon last)
     (terminal : HeldTerminalStakeFloor (e := e) horizon last)
@@ -954,7 +993,7 @@ theorem Execution.callRolloverRead_or_evidence {Δ : ℕ}
     HistoricalDirectSafetyEvidence (e := e) pre last := by
   have ⟨sync, slots, admitted, fits, prompt⟩ := dutyCtx
   have ⟨anchored, anchorSlot, anchorBoundary, start⟩ := anchorCtx
-  rcases e.honestHeadsExist_or_evidence_of_gated dutyCtx votes
+  rcases e.honestHeadsExist_or_evidence_of_gated (keys := keys) dutyCtx votes
       anchorCtx signed roots absent bounded parameters genesis pre heldEarly
       enough terminal ceiling scoreFits seeds room weights supply fit 0 with heads | alternative
   swap
@@ -972,10 +1011,17 @@ Otherwise two honest stores collide, or evidence holds.
 
 The evidence is historical direct-safety, held-state or cross-store.
 
-The caller's head read at each rollover is derived, not assumed. -/
+The caller's head read at each rollover is derived, not assumed.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256.
+
+It assumes that no upgrade falls within the horizon of the honest stores. -/
 theorem Execution.rootInFilteredTree_of_checked_or_evidence [DecidablePred (· ∈ J)]
-    {anchor : Store preset fork} {Δ time T : ℕ} {anchorEpoch horizon : Epoch} {margin : ℕ}
+    {anchor : Store preset} {Δ time T : ℕ} {anchorEpoch horizon : Epoch} {margin : ℕ}
     {g : ForkedBeaconState preset} (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (dutyCtx : DutyCtx (e := e) Δ time) (votes : ValidatedDutyVotes (e := e) time)
     (windows : AssignmentWindowAgreement (e := e) time)
     (fit : config.CommitteeWindowsFit preset)
@@ -983,6 +1029,8 @@ theorem Execution.rootInFilteredTree_of_checked_or_evidence [DecidablePred (· �
     (anchorCtx : AnchorCtx (e := e) anchor)
     (anchorOk : anchor.justifiedCheckpoint.epoch = anchorEpoch)
     (inHorizon : HonestStoreEpochsBounded (e := e) horizon time)
+    -- The next fork, if any, starts after the horizon of the honest stores.
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork, horizon.toNat < next.2.toNat)
     -- From Gloas, the anchor's registry must leave room for pending deposits.
     --
     -- The room covers the deposits of each epoch from the anchor's to the horizon.
@@ -996,7 +1044,6 @@ theorem Execution.rootInFilteredTree_of_checked_or_evidence [DecidablePred (· �
     (floor : HeldTerminalStakeFloor (e := e) horizon time)
     (anchorGenesis : secondsToMilliseconds anchorState.genesisTime = genesisTimeMs)
     (params : DirectSafety.Parameters preset) (genesis : Genesis config checks g)
-    (upgrade : HeldStatesBeforeUpgrade (e := e) time)
     (enough : HeldRunStakeFloor (e := e) pre horizon time)
     (included : TargetIncluded (e := e) time)
     -- The caller's head read rests on the proposer-score bound.
@@ -1014,12 +1061,13 @@ theorem Execution.rootInFilteredTree_of_checked_or_evidence [DecidablePred (· �
       computeTimeAtSlotMs config genesisTimeMs slot = .ok begin ∧
       (e.world n).time = begin.toNat)
     {fcr : FastConfirmationStore} {head : ForkChoiceNode} {start root : Root}
-    {chain later : List Root} (headOk : ((e.world n).state u).getHead config = .ok head)
+    {chain later : List Root} (headOk : ((e.world n).state u).getHead config fork = .ok head)
     (inputs : CallCheckpointInputs (e := e) margin anchor.finalizedCheckpoint.root u n fcr head
       start root)
     (walk : ((e.world n).state u).getAncestorRoots head.root start = .ok (chain ++ root :: later))
-    (realized : AcceptedRealizedRecent ((e.world n).state u) (chain ++ [root]))
-    (realizedHead : AcceptedRealizedHead ((e.world n).state u) config head.root (chain ++ [root]))
+    (realized : AcceptedRealizedRecent ((e.world n).state u) fork (chain ++ [root]))
+    (realizedHead : AcceptedRealizedHead ((e.world n).state u) fork config head.root
+      (chain ++ [root]))
     (low : (e.world n).time ≤ T) (high : T ≤ time)
     (startCovers : HonestHeadsCover (e := e) start (e.world n).time (time + 1))
     (covers : HonestHeadsCover (e := e) root (e.world n).time T)
@@ -1027,25 +1075,28 @@ theorem Execution.rootInFilteredTree_of_checked_or_evidence [DecidablePred (· �
     (atTime : (e.world k).time = T)
     (ready : UpToDate config checks sources (e.world k).time ((e.world k).view w)
       ((e.world k).state w))
-    (tree : ((e.world k).state w).getFilteredNodeTree config = .ok nodes)
-    (descends : ((e.world k).state w).isAncestor ⟨root, .pending⟩
+    (tree : ((e.world k).state w).getFilteredNodeTree config fork = .ok nodes)
+    (descends : ((e.world k).state w).isAncestor fork ⟨root, .pending⟩
         ⟨((e.world k).state w).justifiedCheckpoint.root, .pending⟩ = .ok true)
     (strict : root ≠ ((e.world k).state w).justifiedCheckpoint.root) :
     (⟨root, .pending⟩ : ForkChoiceNode) ∈ nodes ∨ HonestCollision (e := e) time ∨
       HistoricalDirectSafetyEvidence (e := e) pre time ∨
         HeldStateFinalityEvidence (e := e) pre time ∨
           CrossStoreJustifiedEvidence (e := e) pre time := by
+  -- Honest stores hold only states before the next fork, from the horizon.
+  have upgrade := e.heldStatesBeforeUpgrade_of_bounded anchorCtx.anchored anchorCtx.start
+    anchorCtx.anchorSlot dutyCtx.slots fit.positive forkWindow inHorizon
   have ⟨sync, slots, admitted, fits, prompt⟩ := dutyCtx
   have ⟨anchorStore, anchorSlot, anchorBoundary, anchored⟩ := anchorCtx
   have sound := (DirectSafety.run_justified_separated pre genesis).1
-  rcases e.callRolloverRead_or_evidence dutyCtx votes anchorCtx
+  rcases e.callRolloverRead_or_evidence (keys := keys) dutyCtx votes anchorCtx
       (anchorOk ▸ signed) roots anchorParent inHorizon params genesis pre
       upgrade enough floor ceiling scoreFits fit.seeds caller n head.root room weights supply
       (fun _ => fit) with rollover | collision | historical
-  · rcases e.rootInFilteredTree_of_checked pre ⟨sync, slots, admitted, fits, prompt⟩ votes
-        windows fit ring ⟨anchorStore, anchorSlot, anchorBoundary, anchored⟩ sound anchorOk
-        inHorizon room roots
-        anchorParent pinned signed drift unslashed floor anchorGenesis params genesis upgrade
+  · rcases e.rootInFilteredTree_of_checked (keys := keys) pre ⟨sync, slots, admitted, fits, prompt⟩
+        votes windows fit ring ⟨anchorStore, anchorSlot, anchorBoundary, anchored⟩ sound anchorOk
+        inHorizon forkWindow room roots
+        anchorParent pinned signed drift unslashed floor anchorGenesis params genesis
         enough included caller upToDate atSlot headOk rollover inputs walk realized realizedHead
         low high startCovers covers receiver atTime ready tree descends strict with
       member | collision | held | cross
@@ -1062,8 +1113,14 @@ Each votes for the target before the next epoch.
 
 Otherwise two honest stores collide, or historical direct-safety evidence holds.
 
-The caller's head read, the lookahead bound and, from Gloas, the registry bound are derived. -/
-theorem Execution.honestTargetVotes_signed_of_checked_or_evidence {anchor : Store preset fork}
+The caller's head read, the lookahead bound and, from Gloas, the registry bound are derived.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256.
+
+It assumes that no upgrade falls at or before the epoch of the target. -/
+theorem Execution.honestTargetVotes_signed_of_checked_or_evidence {anchor : Store preset}
     {Δ time : ℕ} {margin : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ time) (votes : ValidatedDutyVotes (e := e) time)
     (windows : AssignmentWindowAgreement (e := e) time) (fit : config.CommitteeWindowsFit preset)
@@ -1076,12 +1133,15 @@ theorem Execution.honestTargetVotes_signed_of_checked_or_evidence {anchor : Stor
       (e.world n).time = begin.toNat)
     {head : ForkChoiceNode} {target : Checkpoint} {origin : Root} {first : Slot}
     {nextEpoch : Epoch} {begin : UInt64}
-    (headOk : ((e.world n).state u).getHead config = .ok head)
-    (justified : ((e.world n).state u).willCurrentTargetBeJustified config head.root = .ok true)
+    (headOk : ((e.world n).state u).getHead config fork = .ok head)
+    (justified : ((e.world n).state u).willCurrentTargetBeJustified config fork
+      head.root = .ok true)
     (count : HonestTargetVotes e margin u n head.root)
-    (targetOk : ((e.world n).state u).getCurrentTarget config head.root = .ok target)
+    (targetOk : ((e.world n).state u).getCurrentTarget config fork head.root = .ok target)
+    -- The next fork, if any, starts after the epoch of the target.
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork, target.epoch.toNat < next.2.toNat)
     (originEpochOk : ((e.world n).state u).getBlockEpoch origin = .ok target.epoch)
-    (descends : ((e.world n).state u).isAncestor ⟨head.root, .pending⟩ ⟨origin, .pending⟩ =
+    (descends : ((e.world n).state u).isAncestor fork ⟨head.root, .pending⟩ ⟨origin, .pending⟩ =
       .ok true)
     (nextOk : addChecked target.epoch 1 = .ok nextEpoch)
     (firstOk : computeStartSlotAtEpoch preset nextEpoch = .ok first)
@@ -1094,6 +1154,7 @@ theorem Execution.honestTargetVotes_signed_of_checked_or_evidence {anchor : Stor
     (bounded : HonestStoreEpochsBounded (e := e) horizon time)
     (parameters : DirectSafety.Parameters preset) {g : ForkedBeaconState preset}
     (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) time)
     (enough : HeldRunStakeFloor (e := e) pre horizon time)
     (terminal : HeldTerminalStakeFloor (e := e) horizon time)
@@ -1104,7 +1165,7 @@ theorem Execution.honestTargetVotes_signed_of_checked_or_evidence {anchor : Stor
     (weights : .glamsterdam ≤ fork → config.HeadWeightsFit preset (2 * 10 ^ 17))
     (supply : .glamsterdam ≤ fork → CheckpointHeadWeightCeiling (e := e) (2 * 10 ^ 17) time) :
     (∃ (state : BeaconState preset fork) (total : Gwei) (voters : Finset ValidatorIndex),
-      ((e.world n).state u).getPulledUpHeadState config head.root = .ok state ∧
+      ((e.world n).state u).getPulledUpHeadState config head.root = .ok ⟨fork, state⟩ ∧
       getTotalActiveBalance state = .ok total ∧
       2 * total.toNat + margin ≤ 3 * stake (fun v => balanceAt state v.toNat) voters ∧
       ∀ v ∈ voters, v ∈ J ∧ v ∈ activeVoters state ∧ SignsTarget e v target (begin.toNat - 1)) ∨
@@ -1114,17 +1175,18 @@ theorem Execution.honestTargetVotes_signed_of_checked_or_evidence {anchor : Stor
   have sound := (DirectSafety.run_justified_separated pre genesis).1
   have retained := parameters.lookahead
   have registries : .glamsterdam ≤ fork → ∀ w ∈ J, ∀ k, (e.world k).time ≤ time →
-      HeldRegistriesWithinLimit ((e.world k).state w) := fun h w hw k hk =>
+      HeldRegistriesWithinLimit ((e.world k).state w) fork := fun h w hw k hk =>
     (e.honestRegistries_of_room slots h anchored start (UInt64.le_of_eq anchorSlot) sound
       bounded (room h) w hw k hk).1
-  rcases e.callRolloverRead_or_evidence dutyCtx votes anchorCtx
+  rcases e.callRolloverRead_or_evidence (keys := keys) dutyCtx votes anchorCtx
       signed nonzero absent bounded parameters genesis pre heldEarly
       enough terminal ceiling scoreFits fit.seeds caller n head.root room weights supply
       (fun _ => fit) with read | collision | historical
   · exact (e.honestTargetVotes_signed_of_checked slots retained registries fits prompt votes
       windows fit nonzero ⟨anchored, anchorSlot, anchorAtBoundary, start⟩ caller upToDate
       atSlotStart
-      headOk justified count targetOk originEpochOk descends nextOk firstOk beginOk beginLe covers
+      headOk justified count targetOk forkWindow originEpochOk descends nextOk firstOk beginOk
+      beginLe covers
       (read target nextEpoch first begin targetOk nextOk firstOk beginOk beginLe)).imp_right .inl
   · exact .inr (.inl collision)
   · exact .inr (.inr historical)

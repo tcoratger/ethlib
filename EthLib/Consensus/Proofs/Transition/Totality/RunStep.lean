@@ -116,15 +116,32 @@ structure RunConditions (preset : Preset) (config : Config) (start : RunStart)
     start.load ≤ preset.PENDING_DEPOSITS_LIMIT.toNat ∧ start.load ≤ 2 ^ 40
   /-- The draws of committees fit in 64 bits for the registry load. -/
   loadRoom : preset.SYNC_COMMITTEE_SIZE.toNat * start.load < 2 ^ 64 ∧
-    preset.PTC_SIZE.toNat * start.load < 2 ^ 64 ∧
-    start.load * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat <
-      2 ^ 64
+    max preset.PTC_SIZE.toNat preset.PTC_SIZE_PQ.toNat * start.load < 2 ^ 64 ∧
+    (start.load + 1) *
+        (max preset.MAX_COMMITTEES_PER_SLOT.toNat preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat + 1) *
+      preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64
   /-- The slots up to the last epoch, with the lookahead and the buffer of roots, fit in 64 bits. -/
   slotRoom : (lastEpoch + preset.MIN_SEED_LOOKAHEAD.toNat + 2) * preset.SLOTS_PER_EPOCH.toNat +
     preset.SLOTS_PER_HISTORICAL_ROOT.toNat < 2 ^ 64
   /-- The last epoch plus the lookahead and the buffers of mixes and slashings fits in 64 bits. -/
   epochRoom : lastEpoch + preset.MIN_SEED_LOOKAHEAD.toNat + 1 +
     preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat + preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat < 2 ^ 64
+  /-- The last epoch plus the delay for unregistered validators is below `2^64`.
+
+  The upgrade to PQ adds that delay to its epoch. -/
+  unregisteredRoom : lastEpoch + config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY.toNat < 2 ^ 64
+  /-- If the run reaches PQ, a payload committee at PQ is no larger than before.
+
+  So the upgrade to PQ can cut each one. -/
+  ptcCut : config.PQ_FORK_EPOCH.toNat ≤ lastEpoch → preset.PTC_SIZE_PQ.toNat ≤ preset.PTC_SIZE.toNat
+  /-- If the run reaches PQ, the delay for unregistered validators is at least the least delay.
+
+  The upgrade to PQ then keeps the order of the pending consolidations. -/
+  delays : config.PQ_FORK_EPOCH.toNat ≤ lastEpoch →
+    config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat ≤
+      config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY.toNat
+  /-- The committee counts of the configuration are valid. -/
+  valid : config.CommitteeCountsValid preset
 
 /-! ## The facts that the conditions and the bounds give on a state of the run -/
 
@@ -302,6 +319,14 @@ private theorem Shaped.le_drawCap_of_electra (shaped : Shaped state) (electra : 
   simp only [drawCap, electra, ↓reduceIte]
   split at this <;> omega
 
+/-- The payload committee has at most the larger of its sizes before and from PQ. -/
+theorem ptcSize_toNat_le_max (preset : Preset) (fork : Fork) :
+    (ptcSize preset fork).toNat ≤ max preset.PTC_SIZE.toNat preset.PTC_SIZE_PQ.toNat := by
+  unfold ptcSize
+  split
+  · exact le_max_right _ _
+  · exact le_max_left _ _
+
 /-- The increment is positive. -/
 theorem increment_pos (positive : preset.DivisorsPositive) :
     0 < preset.EFFECTIVE_BALANCE_INCREMENT.toNat := by
@@ -323,7 +348,7 @@ theorem processEpoch_exists_ok_of_run [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR
     (holds : RunBounded config start budget elapsed state) (invariant : Invariant state)
     -- It keeps the shape and the facts on pending attestations.
     (shaped : Shaped state) (wellFormed : PendingWellFormed state)
-    (resolved : PendingResolved state)
+    (resolved : PendingResolved config state)
     -- The state is fewer epochs past the start than the run counts.
     (counted : elapsed < epochs)
     -- Its epoch is before the last one.
@@ -338,7 +363,7 @@ theorem processEpoch_exists_ok_of_run [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR
     -- The draws end.
     --
     -- The run assumes both.
-    (signers : SignersWithinActive state) (draws : EpochDrawsEnd config checks state)
+    (signers : SignersWithinActive config state) (draws : EpochDrawsEnd config checks state)
     -- Before Altair, the epoch is within the epoch limit.
     (limit : fork < .altair → (getCurrentEpoch state).toNat ≤ preset.epochLimitBeforeAltair) :
     ∃ after, processEpoch config checks state = .ok after := by
@@ -433,9 +458,10 @@ theorem processEpoch_exists_ok_of_run [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR
           (lastEpoch + preset.MIN_SEED_LOOKAHEAD.toNat + 2) * preset.SLOTS_PER_EPOCH.toNat :=
         Nat.mul_le_mul_right _ (by omega)
       have loadRoom := conditions.loadRoom
-      exact processEpoch_total_of_electra electra conditions.positive conditions.configPositive
-        conditions.roots conditions.bands fitted conditions.half
-        conditions.lookahead conditions.members last room (by omega) (by omega)
+      exact processEpoch_total_of_electra conditions.valid electra
+        conditions.positive
+        conditions.configPositive conditions.roots conditions.bands fitted conditions.half
+        conditions.lookahead (fun _ => conditions.members) last room (by omega) (by omega)
         (loadLe.trans load.1) shaped.balancesMatch shaped.participationMatches
         shaped.inactivityScoresMatch shaped.capped summedLe tripled funded (holds.scores _)
         scoreRoom active (fun flagIndex => ⟨indices flagIndex, listed flagIndex, weighed flagIndex⟩)
@@ -448,11 +474,13 @@ theorem processEpoch_exists_ok_of_run [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR
         (shaped.inside electra) slashedFits slashedProduct halfway
         (by have := holds.summaries capella; omega) (fun _ => conditions.slots)
         conditions.caps.compounding (loadLe.trans load.2.2)
-        (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ loadLe) loadRoom.1)
-        (fun _ => ⟨Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ loadLe) loadRoom.2.1,
-          Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ loadLe))
-            loadRoom.2.2⟩)
-        (draws.keys altair) (draws.sync altair) draws.proposers draws.ptc
+        (fun _ => Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ loadLe) loadRoom.1)
+        (fun _ => ⟨Nat.lt_of_le_of_lt
+            (Nat.mul_le_mul (ptcSize_toNat_le_max preset fork) loadLe) loadRoom.2.1,
+          Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul (Nat.succ_le_succ loadLe)
+            (Nat.succ_le_succ toNat_maxCommitteesPerSlot_le))) loadRoom.2.2⟩)
+        (fun _ => draws.keys altair) (fun _ => draws.sync altair) draws.proposers draws.ptc
+        draws.aggregation
     · -- Before Electra, the cap of the draw is the cap of every validator.
       have before : fork < .pectra := Nat.lt_of_not_le electra
       have drawCapped := shaped.le_drawCap_of_lt_electra before
@@ -486,11 +514,11 @@ theorem RunBounded.of_processEpoch_of_run {start : RunStart}
     {budget epochs lastEpoch elapsed : Nat} {state after : BeaconState preset fork}
     (conditions : RunConditions preset config start budget epochs lastEpoch)
     (holds : RunBounded config start budget elapsed state) (invariant : Invariant state)
-    (shaped : Shaped state) (resolved : PendingResolved state)
+    (shaped : Shaped state) (resolved : PendingResolved config state)
     (counted : elapsed < epochs)
     (first : (getCurrentEpoch state).toNat + 1 + preset.MAX_SEED_LOOKAHEAD.toNat ≤
       start.ceilingAt preset budget elapsed)
-    (signers : SignersWithinActive state)
+    (signers : SignersWithinActive config state)
     (computed : processEpoch config checks state = .ok after) :
     RunBounded config start budget (elapsed + 1) after := by
   have summedLe := holds.effective_le conditions (Nat.le_of_lt counted)
@@ -518,7 +546,7 @@ theorem getAttestationParticipationFlagIndices_exists_ok_of_voted
     -- It must also have the previous justified source.
     --
     -- The state must be past its first epoch.
-    (voted : PendingVoted votes state) (started : 0 < (getCurrentEpoch state).toNat)
+    (voted : PendingVoted config votes state) (started : 0 < (getCurrentEpoch state).toNat)
     -- Its slot plus the length of the buffer of block roots must fit in 64 bits.
     (room : state.slot.toNat + preset.SLOTS_PER_HISTORICAL_ROOT.toNat < 2 ^ 64)
     {attestation : PendingAttestation preset}
@@ -567,6 +595,24 @@ theorem getAttestationParticipationFlagIndices_exists_ok_of_voted
   simp only [targetOk, slotOk, older, ↓reduceIte, source, notGloas, ↓reduceDIte]
   exact ⟨_, rfl⟩
 
+/-- A state whose upgrade is due before the first epoch of PQ is not at its upgrade to PQ.
+
+So the payments of a Heze state need not name builders. -/
+theorem ForkedPaymentsInside.of_lt_pq {forked : ForkedBeaconState preset}
+    (due : upgradeDue config forked = true)
+    (before : (getCurrentEpoch forked.state).toNat < config.PQ_FORK_EPOCH.toNat) :
+    ForkedPaymentsInside forked := by
+  obtain ⟨fork, pre⟩ := forked
+  cases fork
+  case hegota =>
+    simp only [upgradeDue, Config.nextConsensusFork, Bool.and_eq_true, Option.any_some,
+      beq_iff_eq] at due
+    have epoch : getCurrentEpoch pre = config.PQ_FORK_EPOCH := due.2
+    dsimp only at before
+    rw [epoch] at before
+    exact absurd before (Nat.lt_irrefl _)
+  all_goals trivial
+
 /-- The upgrade from the fork of a bounded state to the next fork succeeds.
 
 The upgrade must be due, so the fork has a next fork. -/
@@ -575,17 +621,22 @@ theorem UpgradeReady.of_run {start : RunStart} {budget epochs lastEpoch elapsed 
     (conditions : RunConditions preset config start budget epochs lastEpoch)
     (holds : RunBounded config start budget elapsed forked.state)
     -- The state keeps the shape and, before Altair, the pending attestations resolve.
-    (shaped : Shaped forked.state) (resolved : PendingResolved forked.state)
+    (shaped : Shaped forked.state) (resolved : PendingResolved config forked.state)
     (counted : elapsed ≤ epochs)
     -- Its epoch is at most the last one.
     (ended : (getCurrentEpoch forked.state).toNat ≤ lastEpoch)
     -- The draws of the upgrade end.
-    (draws : UpgradeDrawsEnd forked) (due : upgradeDue config forked = true)
+    (draws : UpgradeDrawsEnd config forked) (due : upgradeDue config forked = true)
     -- Before Altair, each pending attestation has the target, slot and source its block checked.
-    {votes : Set (ValidatorIndex × AttestationData)} (voted : PendingVoted votes forked.state)
+    {votes : Set (ValidatorIndex × AttestationData)}
+      (voted : PendingVoted config votes forked.state)
     -- Before Altair, the slot of the state must not be zero.
-    (started : forked.fork < .altair → forked.state.slot ≠ 0) :
-    UpgradeReady forked := by
+    (started : forked.fork < .altair → forked.state.slot ≠ 0)
+    -- At Heze, each pending payment with an amount names a builder.
+    --
+    -- A run from genesis gives it (`ForkedPaymentFacts.paymentsInside`); the bounds do not.
+    (paid : ForkedPaymentsInside forked) :
+    UpgradeReady config forked := by
   have summedLe := holds.effective_le conditions counted
   have budgetLt := conditions.budget_lt
   have sizeLe := holds.size_le
@@ -667,12 +718,51 @@ theorem UpgradeReady.of_run {start : RunStart} {budget epochs lastEpoch elapsed 
     refine ⟨by omega, conditions.lookahead, by omega, conditions.positive.slotsPerEpoch,
       fun offset within => ⟨draws offset within
         (shaped.le_drawCap_of_electra (by decide) conditions.caps.compounding)
-        (sizeLe.trans load.2.2) (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ sizeLe) loadRoom.2.1),
+        (sizeLe.trans load.2.2)
+        (Nat.lt_of_le_of_lt (Nat.mul_le_mul (le_max_left _ _) sizeLe) loadRoom.2.1),
         sizeLe.trans load.2.2,
-        Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ sizeLe))
-          loadRoom.2.2⟩, by omega⟩
+        Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul (Nat.succ_le_succ sizeLe)
+          (Nat.succ_le_succ toNat_maxCommitteesPerSlot_le))) loadRoom.2.2, conditions.valid⟩,
+        by omega⟩
   | glamsterdam => exact draws
+  | hegota =>
+    have few : pre.validators.data.size ≤ 2 ^ 40 := sizeLe.trans load.2.2
+    -- The cap of the draw is the same at Heze and at PQ.
+    have capEq : drawCap preset .pq = drawCap preset .hegota := by
+      simp only [drawCap, (by decide : Fork.pectra ≤ .pq), (by decide : Fork.pectra ≤ .hegota),
+        ↓reduceIte]
+    have delayRoom := conditions.unregisteredRoom
+    -- The upgrade is due at the fork epoch of PQ, which is then within the run.
+    have atFork : (getCurrentEpoch pre).toNat = config.PQ_FORK_EPOCH.toNat := by
+      simp only [upgradeDue, Config.nextConsensusFork, Option.any_some, Bool.and_eq_true,
+        beq_iff_eq] at due
+      exact congrArg UInt64.toNat due.2
+    have ptcCut := conditions.ptcCut (by omega)
+    exact {
+      valid := conditions.valid
+      seedRoom := by omega
+      lookahead := conditions.lookahead
+      slotRoom := by omega
+      slots := conditions.slots
+      few := few
+      within := sizeLe.trans load.1
+      committeeRoom := Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul
+        (Nat.succ_le_succ sizeLe) (Nat.succ_le_succ toNat_maxCommitteesPerSlot_le))) loadRoom.2.2
+      summed := by omega
+      delayRoom := by omega
+      cut := by
+        simpa only [ptcSize, (by decide : Fork.pq ≤ .pq), (by decide : ¬ Fork.pq ≤ .hegota),
+          ↓reduceIte] using ptcCut
+      paid := paid
+      ends := draws.ends (capEq ▸ shaped.le_drawCap_of_electra (by decide)
+        conditions.caps.compounding) few }
   | _ => simp [upgradeDue, Config.nextConsensusFork] at due
+
+/-- A payload committee at PQ is no larger than before, for the mainnet and minimal presets. -/
+theorem ptcSizePq_le_presets :
+    Preset.mainnet.PTC_SIZE_PQ.toNat ≤ Preset.mainnet.PTC_SIZE.toNat ∧
+      Preset.minimal.PTC_SIZE_PQ.toNat ≤ Preset.minimal.PTC_SIZE.toNat := by
+  decide
 
 /-- The bounds at the start of a run on mainnet, from a given epoch. -/
 def RunStart.mainnet (startEpoch : Nat) : RunStart :=
@@ -755,6 +845,13 @@ theorem runConditions_mainnet {startEpoch : Nat} (early : startEpoch ≤ 2 ^ 40)
     history := by dsimp only [RunStart.mainnet]; decide
     load := by dsimp only [RunStart.mainnet]; decide
     loadRoom := by dsimp only [RunStart.mainnet]; decide
+    unregisteredRoom := by
+      have delay : Config.mainnet.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY.toNat = 2 ^ 14 := by
+        decide
+      rw [delay]
+      omega
+    ptcCut := fun _ => ptcSizePq_le_presets.1
+    delays := fun _ => by decide
     slotRoom := by
       have a : Preset.mainnet.MIN_SEED_LOOKAHEAD.toNat = 1 := by decide
       have b : Preset.mainnet.SLOTS_PER_EPOCH.toNat = 32 := by decide
@@ -772,6 +869,7 @@ theorem runConditions_mainnet {startEpoch : Nat} (early : startEpoch ≤ 2 ^ 40)
         Preset.mainnet.EPOCHS_PER_HISTORICAL_VECTOR.toNat +
           Preset.mainnet.EPOCHS_PER_SLASHINGS_VECTOR.toNat < 2 ^ 64
       rw [a, d, e]
-      omega }
+      omega
+    valid := Config.committeeCountsValid_mainnet }
 
 end EthLib.Consensus

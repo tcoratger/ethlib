@@ -9,7 +9,7 @@ A run of slots advances a state one slot at a time, with the upgrades due on the
 
 Each state that it reaches keeps the invariant, the shape of the state and the bounds of the run.
 
-So every slot advance within the horizon succeeds, under four hypotheses on the states reached.
+So every slot advance within the horizon succeeds, under five hypotheses on the states reached.
 -/
 
 @[expose] public section
@@ -36,11 +36,11 @@ structure RunHolds (config : Config) (start : RunStart) (budget startEpoch : Nat
   /-- Each pending attestation has its slot in its epoch, a nonzero delay, and a known proposer. -/
   wellFormed : PendingWellFormed state
   /-- The committee and the signers of each pending attestation succeed. -/
-  resolved : PendingResolved state
+  resolved : PendingResolved config state
   /-- In the first two epochs after genesis, the two justified checkpoints are equal. -/
   early : JustifiedEarly state
   /-- Each pending attestation has the target and the source that its block checked. -/
-  voted : PendingVoted Set.univ state
+  voted : PendingVoted config Set.univ state
   /-- The bounds of the run hold, after as many epochs as the state is past the first one. -/
   bounded : RunBounded config start budget ((getCurrentEpoch state).toNat - startEpoch) state
   /-- From the second epoch of the run, no one has signed in the current epoch. -/
@@ -60,9 +60,9 @@ theorem RunHolds.toChainHolds {start : RunStart} {budget startEpoch : Nat} {fork
     -- The effective balances are within the budget.
     (budgeted : effectiveBalanceSum state ≤ budget) :
     ChainHolds config start BlockStep.zero budget startEpoch 0 state := by
-  refine ⟨holds.started, holds.invariant, holds.shaped, holds.wellFormed, holds.resolved,
-    holds.early, holds.voted, Nat.zero_le _, ?_, ⟨0, 0, ?_⟩, holds.exiting, holds.queued,
-    holds.flagged⟩
+  refine ⟨holds.started, holds.invariant, holds.shaped, holds.wellFormed,
+    holds.resolved, holds.early, holds.voted, Nat.zero_le _, ?_, ⟨0, 0, ?_⟩, holds.exiting,
+    holds.queued, holds.flagged⟩
   · rw [RunStart.afterChain_zero]
     exact holds.bounded
   · -- Before any block, the chain has charged nothing.
@@ -94,9 +94,9 @@ private theorem RunHolds.of_chainHolds {start : RunStart} {budget startEpoch blo
     RunHolds config start budget startEpoch state := by
   have bounded := holds.bounded
   rw [RunStart.afterChain_zero] at bounded
-  exact ⟨holds.started, holds.invariant, holds.shaped, holds.wellFormed, holds.resolved,
-    holds.early, holds.voted, bounded, quietCurrent, quiet, holds.exiting, holds.queued,
-    holds.flagged⟩
+  exact ⟨holds.started, holds.invariant, holds.shaped, holds.wellFormed,
+    holds.resolved, holds.early, holds.voted, bounded, quietCurrent, quiet, holds.exiting,
+    holds.queued, holds.flagged⟩
 
 /-- At the end of each epoch of a run, the signers hold at most the active balance.
 
@@ -105,9 +105,9 @@ private theorem RunHolds.signers {start : RunStart} {budget startEpoch : Nat} {f
     {state : BeaconState preset fork} (holds : RunHolds config start budget startEpoch state)
     (signers : (getCurrentEpoch state).toNat < startEpoch + 2 →
       (state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-      ∀ cached, processSlot state = .ok cached → SignersWithinActive cached) :
+      ∀ cached, processSlot state = .ok cached → SignersWithinActive config cached) :
     (state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-      ∀ cached, processSlot state = .ok cached → SignersWithinActive cached := by
+      ∀ cached, processSlot state = .ok cached → SignersWithinActive config cached := by
   intro boundary cached cachedOk
   by_cases early : (getCurrentEpoch state).toNat < startEpoch + 2
   · exact signers early boundary cached cachedOk
@@ -146,7 +146,7 @@ private theorem RunHolds.quiet_of_advanceSlotAcross {start : RunStart} {budget s
 
 /-- One slot of a bounded run succeeds, with the upgrades due at the slot it reaches. -/
 theorem RunHolds.advanceSlotAcross_exists_ok
-    [∀ fork, Serialization.Ssz.LawfulSszType (BeaconState preset fork)]
+    [∀ fork, Serialization.Ssz.LawfulSszProjection (BeaconState preset fork)]
     [NeZero preset.SLOTS_PER_HISTORICAL_ROOT.toNat]
     [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat]
     [NeZero preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat]
@@ -163,21 +163,25 @@ theorem RunHolds.advanceSlotAcross_exists_ok
     -- In the first two epochs of the run, the signers hold at most the active balance.
     (signers : (getCurrentEpoch forked.state).toNat < startEpoch + 2 →
       (forked.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-      ∀ cached, processSlot forked.state = .ok cached → SignersWithinActive cached)
+      ∀ cached, processSlot forked.state = .ok cached → SignersWithinActive config cached)
     -- At the end of an epoch, the draws of the epoch transition end.
     (draws : (forked.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
       ∀ cached, processSlot forked.state = .ok cached → EpochDrawsEnd config checks cached)
     -- The draws of the upgrades due at the next slot end.
     (upgradeDraws : ∀ advanced, advanceSlot config checks forked.state = .ok advanced →
       ∀ upgrading, UpgradesPass config checks ⟨forked.fork, advanced⟩ upgrading →
-        upgradeDue config upgrading = true → UpgradeDrawsEnd upgrading)
+        upgradeDue config upgrading = true → UpgradeDrawsEnd config upgrading)
+    -- At Heze, a state that the upgrades pass has each valued pending payment name a builder.
+    (paid : ∀ advanced, advanceSlot config checks forked.state = .ok advanced →
+      ∀ upgrading, UpgradesPass config checks ⟨forked.fork, advanced⟩ upgrading →
+        upgradeDue config upgrading = true → ForkedPaymentsInside upgrading)
     -- Before Altair, the epoch is within the limit before Altair.
     (limit : forked.fork < .altair →
       (getCurrentEpoch forked.state).toNat ≤ preset.epochLimitBeforeAltair) :
     ∃ next, advanceSlotAcross config checks forked = .ok next := by
   exact ChainHolds.advanceSlotAcross_exists_ok conditions.toChain fits
     (holds.toChainHolds (holds.budgeted conditions within)) sized within
-    (holds.signers signers) draws upgradeDraws limit
+    (holds.signers signers) draws upgradeDraws paid limit
 
 /-- One slot of a bounded run keeps the facts of the run, with the upgrades on the way.
 
@@ -185,7 +189,9 @@ The epoch of the next slot is at most the first epoch of the run plus the number
 
 The run then ends by the last epoch of the conditions.
 
-In the first two epochs of the run, the signers hold at most the active balance. -/
+In the first two epochs of the run, the signers hold at most the active balance.
+
+If the slot reaches PQ, the consolidation backlog fits before it. -/
 theorem RunHolds.of_advanceSlotAcross {start : RunStart}
     {budget epochs lastEpoch startEpoch : Nat} {forked next : ForkedBeaconState preset}
     (conditions : RunConditions preset config start budget epochs lastEpoch)
@@ -194,12 +200,15 @@ theorem RunHolds.of_advanceSlotAcross {start : RunStart}
     (within : (forked.state.slot.toNat + 1) / preset.SLOTS_PER_EPOCH.toNat ≤ startEpoch + epochs)
     (signers : (getCurrentEpoch forked.state).toNat < startEpoch + 2 →
       (forked.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-      ∀ cached, processSlot forked.state = .ok cached → SignersWithinActive cached)
+      ∀ cached, processSlot forked.state = .ok cached → SignersWithinActive config cached)
+    (backlog : .pq ≤ next.fork → ConsolidationBacklogBounded config forked.state)
     (computed : advanceSlotAcross config checks forked = .ok next) :
     RunHolds config start budget startEpoch next.state := by
   obtain ⟨quietCurrent, quiet⟩ := holds.quiet_of_advanceSlotAcross computed
-  exact RunHolds.of_chainHolds (ChainHolds.of_advanceSlotAcross conditions.toChain fits
-    (holds.toChainHolds (holds.budgeted conditions within)) within (holds.signers signers) computed)
+  exact RunHolds.of_chainHolds
+    (ChainHolds.of_advanceSlotAcross conditions.toChain fits
+    (holds.toChainHolds (holds.budgeted conditions within)) within (holds.signers signers) backlog
+      computed)
     quietCurrent quiet
 
 /-- A run of slots succeeds and keeps a fact when each of its slot advances does. -/
@@ -263,7 +272,7 @@ theorem advanceSlotsAcross_of_step {Holds Ahead : ForkedBeaconState preset → P
 
 The hypotheses on the states it reaches read the first epoch of the run. -/
 private theorem advanceSlotsAcross_run
-    [∀ fork, Serialization.Ssz.LawfulSszType (BeaconState preset fork)]
+    [∀ fork, Serialization.Ssz.LawfulSszProjection (BeaconState preset fork)]
     [NeZero preset.SLOTS_PER_HISTORICAL_ROOT.toNat]
     [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat]
     [NeZero preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat]
@@ -276,33 +285,40 @@ private theorem advanceSlotsAcross_run
       (∀ steps < count, ∀ reached, advanceSlotsAcross config checks steps forked = .ok reached →
         (getCurrentEpoch reached.state).toNat < startEpoch + 2 →
         (reached.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-        ∀ cached, processSlot reached.state = .ok cached → SignersWithinActive cached) →
-      DrawsEnd config checks forked count → StatesSized config checks forked count →
-      EpochLimitBeforeAltair forked count →
+        ∀ cached, processSlot reached.state = .ok cached → SignersWithinActive config cached) →
+      DrawsEnd config checks forked count → UpgradesPaid config checks forked count →
+      SlotBacklogsBounded config checks forked count →
+      StatesSized config checks forked count → EpochLimitBeforeAltair forked count →
       ∃ after, advanceSlotsAcross config checks count forked = .ok after ∧
         RunHolds config start budget startEpoch after.state :=
-  fun count _ holds within signers draws sized limit =>
+  fun count _ holds within signers draws paid backlogs sized limit =>
   advanceSlotsAcross_of_step
     (Holds := fun f => RunHolds config start budget startEpoch f.state)
     (Ahead := fun f =>
       ((getCurrentEpoch f.state).toNat < startEpoch + 2 →
         (f.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-        ∀ cached, processSlot f.state = .ok cached → SignersWithinActive cached) ∧
+        ∀ cached, processSlot f.state = .ok cached → SignersWithinActive config cached) ∧
       ((f.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
         ∀ cached, processSlot f.state = .ok cached → EpochDrawsEnd config checks cached) ∧
       (∀ advanced, advanceSlot config checks f.state = .ok advanced →
         ∀ upgrading, UpgradesPass config checks ⟨f.fork, advanced⟩ upgrading →
-          upgradeDue config upgrading = true → UpgradeDrawsEnd upgrading) ∧
+          upgradeDue config upgrading = true → UpgradeDrawsEnd config upgrading) ∧
+      (∀ advanced, advanceSlot config checks f.state = .ok advanced →
+        ∀ upgrading, UpgradesPass config checks ⟨f.fork, advanced⟩ upgrading →
+          upgradeDue config upgrading = true → ForkedPaymentsInside upgrading) ∧
+      (∀ next, advanceSlotAcross config checks f = .ok next → .pq ≤ next.fork →
+        ConsolidationBacklogBounded config f.state) ∧
       (.glamsterdam ≤ f.fork → Serialization.Ssz.SszType.Sized f.state))
     (fun {forked} holds stepWithin ahead stepLimit => by
-      obtain ⟨stepSigners, stepDraws, stepUpgradeDraws, stepSized⟩ := ahead
+      obtain ⟨stepSigners, stepDraws, stepUpgradeDraws, stepPaid, stepBacklog, stepSized⟩ := ahead
       obtain ⟨next, nextOk⟩ := RunHolds.advanceSlotAcross_exists_ok conditions fits holds
-        stepSized stepWithin stepSigners stepDraws stepUpgradeDraws stepLimit
+        stepSized stepWithin stepSigners stepDraws stepUpgradeDraws stepPaid stepLimit
       exact ⟨next, nextOk, RunHolds.of_advanceSlotAcross conditions fits holds stepWithin
-        stepSigners nextOk⟩)
+        stepSigners (stepBacklog next nextOk) nextOk⟩)
     count holds within (fun steps below reached reachedOk =>
       ⟨signers steps below reached reachedOk, (draws steps below reached reachedOk).1,
-        (draws steps below reached reachedOk).2, sized steps below reached reachedOk⟩) limit
+        (draws steps below reached reachedOk).2, paid steps below reached reachedOk,
+        backlogs steps below reached reachedOk, sized steps below reached reachedOk⟩) limit
 
 /-! ## The run -/
 
@@ -310,9 +326,9 @@ private theorem advanceSlotsAcross_run
 
 The run starts at the epoch of the state, and its last slot is at most that many epochs later.
 
-The run takes its four hypotheses on the states it reaches. -/
+The run takes its six hypotheses on the states it reaches. -/
 theorem advanceSlotsAcross_exists_ok_of_run
-    [∀ fork, Serialization.Ssz.LawfulSszType (BeaconState preset fork)]
+    [∀ fork, Serialization.Ssz.LawfulSszProjection (BeaconState preset fork)]
     [NeZero preset.SLOTS_PER_HISTORICAL_ROOT.toNat]
     [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat]
     [NeZero preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat]
@@ -324,19 +340,20 @@ theorem advanceSlotsAcross_exists_ok_of_run
     (within : (forked.state.slot.toNat + count) / preset.SLOTS_PER_EPOCH.toNat ≤
       (getCurrentEpoch forked.state).toNat + epochs)
     (signers : SignersEarly config checks forked count)
-    (draws : DrawsEnd config checks forked count) (sized : StatesSized config checks forked count)
-    (limit : EpochLimitBeforeAltair forked count) :
+    (draws : DrawsEnd config checks forked count) (paid : UpgradesPaid config checks forked count)
+    (backlogs : SlotBacklogsBounded config checks forked count)
+    (sized : StatesSized config checks forked count) (limit : EpochLimitBeforeAltair forked count) :
     ∃ after, advanceSlotsAcross config checks count forked = .ok after ∧
       RunHolds config start budget (getCurrentEpoch forked.state).toNat after.state :=
-  advanceSlotsAcross_run conditions fits count holds within signers draws sized limit
+  advanceSlotsAcross_run conditions fits count holds within signers draws paid backlogs sized limit
 
 /-- Every slot advance within the horizon succeeds from a bounded state.
 
-The run takes four hypotheses on the states it reaches.
+The run takes six hypotheses on the states it reaches.
 
 The state that the advance returns keeps the facts of the run. -/
 theorem processSlotsAcross_exists_ok_of_run
-    [∀ fork, Serialization.Ssz.LawfulSszType (BeaconState preset fork)]
+    [∀ fork, Serialization.Ssz.LawfulSszProjection (BeaconState preset fork)]
     [NeZero preset.SLOTS_PER_HISTORICAL_ROOT.toNat]
     [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat]
     [NeZero preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat]
@@ -356,6 +373,10 @@ theorem processSlotsAcross_exists_ok_of_run
     (signers : SignersEarly config checks forked (slot.toNat - forked.state.slot.toNat))
     -- The draws end.
     (draws : DrawsEnd config checks forked (slot.toNat - forked.state.slot.toNat))
+    -- At Heze, the states that its upgrades pass have their payments named.
+    (paid : UpgradesPaid config checks forked (slot.toNat - forked.state.slot.toNat))
+    -- At a slot that reaches PQ, the consolidation backlog fits.
+    (backlogs : SlotBacklogsBounded config checks forked (slot.toNat - forked.state.slot.toNat))
     -- The states it reaches are sized.
     (sized : StatesSized config checks forked (slot.toNat - forked.state.slot.toNat))
     -- Before Altair, the run ends within the epoch limit.
@@ -364,7 +385,7 @@ theorem processSlotsAcross_exists_ok_of_run
       RunHolds config start budget (getCurrentEpoch forked.state).toNat after.state := by
   have ahead := UInt64.lt_iff_toNat_lt.mp later
   obtain ⟨after, afterOk, afterHolds⟩ := advanceSlotsAcross_exists_ok_of_run conditions fits
-    holds (by rwa [Nat.add_sub_cancel' ahead.le]) signers draws sized limit
+    holds (by rwa [Nat.add_sub_cancel' ahead.le]) signers draws paid backlogs sized limit
   refine ⟨after, ?_, afterHolds⟩
   have ensured : ensure (forked.state.slot < slot)
       (TransitionError.slotNotAfter slot forked.state.slot) = .ok () := ensure_ok_iff.mpr later
@@ -404,7 +425,11 @@ theorem processSlotsAcross_exists_ok_mainnet {forked : ForkedBeaconState Preset.
       RunHolds Config.mainnet (RunStart.mainnet (getCurrentEpoch forked.state).toNat) (2 ^ 57)
         (getCurrentEpoch forked.state).toNat after.state :=
   processSlotsAcross_exists_ok_of_run (runConditions_mainnet early) (Nat.le_refl _) holds later
-    within signers draws sized limit
+    within signers draws (UpgradesPaid.of_lt_pq (by
+      have far : Config.mainnet.PQ_FORK_EPOCH.toNat = 2 ^ 64 - 1 := by decide
+      have ahead := UInt64.lt_iff_toNat_lt.mp later
+      rw [Nat.add_sub_cancel' ahead.le]
+      omega)) .mainnet sized limit
 
 /-! ## A start that meets the facts -/
 

@@ -51,8 +51,8 @@ The value must be sized, so that it has a root.
 
 The check of a normalized branch accepts the branch at that index and against that root. -/
 theorem computeMerkleProof_isValidNormalizedMerkleBranch {α : Type} [SszType α]
-    [LawfulSszType α] (value : α) (sized : SszType.Sized value) {gindex : Nat} (named : 2 ≤ gindex)
-    {leaf : Bytes32}
+    [LawfulSszProjection α] (value : α) (sized : SszType.Sized value) {gindex : Nat}
+    (named : 2 ≤ gindex) {leaf : Bytes32}
     (read : nodeRoot (SszType.desc α) (SszType.toValue value) gindex = .ok ⟨leaf.toArray⟩) :
     ∃ root branch, SszType.hashTreeRoot value = .ok root ∧
       computeMerkleProof value gindex = .ok branch ∧
@@ -104,7 +104,7 @@ theorem createLightClientBootstrap_stateAtBlock {config : Config} {state : Beaco
     state.slot = state.latestBlockHeader.slot := by
   unfold createLightClientBootstrap at created
   simp only [bind_ok_iff] at created
-  obtain ⟨_, -, _, -, _, atBlock, -⟩ := created
+  obtain ⟨_, -, _, -, _, -, _, atBlock, -⟩ := created
   exact Base.ensure_ok_iff.mp atBlock
 
 /-- An update has the slot of its block as its signature slot.
@@ -121,12 +121,15 @@ theorem createLightClientUpdate_signature {config : Config} {signatureFork final
       preset.MIN_SYNC_COMMITTEE_PARTICIPANTS.toNat ≤ update.syncAggregate.participants := by
   unfold createLightClientUpdate at created
   simp only [bind_ok_iff] at created
-  obtain ⟨_, -, ⟨signatureAltair⟩, -, _, -, _, few, _, -, _, -, _, -, _, -, _, -, _, -, _, -, _, -,
+  obtain ⟨_, -, ⟨signatureAltair⟩, -, ⟨signatureBeforePq⟩, -, _, -, _, -, _, few, _, -, _, -, _, -,
+    _, -,
+    _, -, _, -, _, -, _, -,
     _, -, _, -, _, -, tail⟩ := created
   have enough := Base.ensure_ok_iff.mp few
   -- Every path to a result ends in an update with the slot of the block and the aggregate of it.
   suffices h : update.signatureSlot = block.message.slot ∧
-      update.syncAggregate = block.message.body.syncAggregate signatureAltair by
+      update.syncAggregate =
+        block.message.body.syncAggregate ⟨signatureAltair, signatureBeforePq⟩ by
     exact ⟨h.1, h.2 ▸ enough⟩
   split at tail
   all_goals simp only [bind, Except.bind, pure, Except.pure] at tail

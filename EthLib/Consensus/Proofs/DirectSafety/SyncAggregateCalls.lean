@@ -22,12 +22,14 @@ variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 
 /-- The sync aggregate calls of a block, from the state before it: at most one call.
 
-From Altair the block is replayed through its operations, and the call reads the state after them.
+From Altair to Heze the block is replayed through its operations.
+
+The call reads the state after them.
 -/
 def blockSyncAggregateCalls {fork : Fork} (config : Config) (checks : SignatureChecks)
     (engine : ExecutionEngine preset fork) (before : BeaconState preset fork)
     (block : BeaconBlock preset fork) : List (Array BLSPubkey × ByteArray × BLSSignature) :=
-  if altair : .altair ≤ fork then
+  if altair : .altair ≤ fork ∧ fork < .pq then
     match stateBeforeOperations config checks engine before block with
     | .error _ => []
     | .ok input =>
@@ -70,7 +72,7 @@ theorem _root_.EthLib.Consensus.Run.syncAggregateCalls_finite {g a : ForkedBeaco
 
 A key that holds several seats counts once for each of them whose bit is set. -/
 theorem keys_size_le_of_syncAggregateCall {fork : Fork} {state : BeaconState preset fork}
-    {altair : .altair ≤ fork} {aggregate : SyncAggregate preset}
+    {altair : .altair ≤ fork ∧ fork < .pq} {aggregate : SyncAggregate preset}
     {call : Array BLSPubkey × ByteArray × BLSSignature}
     (called : syncAggregateCall config state altair aggregate = some call) :
     call.1.size ≤ preset.SYNC_COMMITTEE_SIZE.toNat := by

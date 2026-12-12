@@ -26,7 +26,7 @@ namespace EthLib.Consensus
 
 open Base
 
-variable {preset : Preset} {fork : Base.Fork}
+variable {preset : Preset} {fork : Base.Fork} {config : Config}
 
 /-- Attestation data built at the slot of an assignment has the epoch of that assignment as target.
 
@@ -36,7 +36,8 @@ theorem target_epoch_eq_of_getCommitteeAssignment {dutyState state : BeaconState
     {index : CommitteeIndex} {slot : Slot} {headRoot : Root} {headSlot : Slot}
     {committeeIndex : CommitteeIndex} {payloadStatus : PayloadStatus} {data : AttestationData}
     (assigned :
-      getCommitteeAssignment dutyState epoch validatorIndex = .ok (some (committee, index, slot)))
+      getCommitteeAssignment config dutyState epoch validatorIndex = .ok (some (committee, index,
+        slot)))
     (atSlot : state.slot = slot)
     (made : getAttestationData state headRoot headSlot committeeIndex payloadStatus = .ok data) :
     data.target.epoch = epoch := by
@@ -59,12 +60,14 @@ theorem index_lt_of_constructAggregate_getCommitteeAssignment
     {payloadStatus : PayloadStatus} {data : AttestationData}
     {attestations : List (Attestation preset fork)} {aggregate : Attestation preset fork}
     (assigned :
-      getCommitteeAssignment dutyState epoch validatorIndex = .ok (some (committee, index, slot)))
+      getCommitteeAssignment config dutyState epoch validatorIndex = .ok (some (committee, index,
+        slot)))
     (atSlot : state.slot = slot)
     (made : getAttestationData state headRoot headSlot index payloadStatus = .ok data)
-    (built : constructAggregate aggregateState before data attestations = .ok aggregate) :
+    (built : constructAggregate config aggregateState before data attestations = .ok aggregate) :
     aggregate.data.target.epoch = epoch ∧
-      aggregate.data.index < getCommitteeCountPerSlot dutyState aggregate.data.target.epoch := by
+      aggregate.data.index <
+        getCommitteeCountPerSlot config dutyState aggregate.data.target.epoch := by
   obtain ⟨-, below, -⟩ := getCommitteeAssignment_sound assigned
   obtain ⟨-, -, -, -, -, sameData, -⟩ := constructAggregate_spec built
   obtain ⟨indexed, -⟩ := getAttestationData_eq_ok_iff.mp made
@@ -87,16 +90,17 @@ theorem lt_of_mem_getCommitteeIndices_constructAggregateOfSingleAttestations
     {epoch : Epoch} {validatorIndex : ValidatorIndex} {committee : Array ValidatorIndex}
     {index : CommitteeIndex} {slot : Slot} {headRoot : Root} {headSlot : Slot}
     {committeeIndex : CommitteeIndex} {payloadStatus : PayloadStatus} {data : AttestationData}
-    {singles : List SingleAttestation} {aggregate : Attestation preset fork}
+    {singles : List (SingleAttestation fork)} {aggregate : Attestation preset fork}
     (assigned :
-      getCommitteeAssignment dutyState epoch validatorIndex = .ok (some (committee, index, slot)))
+      getCommitteeAssignment config dutyState epoch validatorIndex = .ok (some (committee, index,
+        slot)))
     (atSlot : state.slot = slot)
     (made : getAttestationData state headRoot headSlot committeeIndex payloadStatus = .ok data)
-    (built : constructAggregateOfSingleAttestations aggregateState data index singles =
+    (built : constructAggregateOfSingleAttestations config aggregateState data index singles =
       .ok aggregate) :
     aggregate.data.target.epoch = epoch ∧
       ∀ named ∈ getCommitteeIndices (aggregate.committeeBits electra),
-        named < getCommitteeCountPerSlot dutyState aggregate.data.target.epoch := by
+        named < getCommitteeCountPerSlot config dutyState aggregate.data.target.epoch := by
   obtain ⟨-, below, -⟩ := getCommitteeAssignment_sound assigned
   obtain ⟨-, -, -, -, -, sameData, -⟩ := constructAggregateOfSingleAttestations_spec built
   have targetEpoch := target_epoch_eq_of_getCommitteeAssignment assigned atSlot made
@@ -109,15 +113,39 @@ theorem lt_of_mem_getCommitteeIndices_constructAggregateOfSingleAttestations
 /-- Two states that chain steps reach from one state have the same count of committees per slot.
 
 The epoch must be at most the current epoch of the common state plus `MAX_SEED_LOOKAHEAD`.
+
+Neither run may cross into PQ, whose rules count the committees otherwise.
 -/
 theorem getCommitteeCountPerSlot_eq_of_chainSteps {config : Config} {checks : SignatureChecks}
     {base duty last : ForkedBeaconState preset} {epoch : Epoch}
     (fixed : epoch ≤ activityFixedEpoch base.state)
     (toDuty : Relation.ReflTransGen (ChainStep config checks) base duty)
-    (toLast : Relation.ReflTransGen (ChainStep config checks) base last) :
-    getCommitteeCountPerSlot last.state epoch = getCommitteeCountPerSlot duty.state epoch :=
-  ((activeKept_of_chainSteps toLast).getCommitteeCountPerSlot_eq fixed).trans
-    ((activeKept_of_chainSteps toDuty).getCommitteeCountPerSlot_eq fixed).symm
+    (toLast : Relation.ReflTransGen (ChainStep config checks) base last)
+    -- Each run ends before PQ, or starts at PQ or later.
+    (dutyWithin : PqUncrossed base.fork duty.fork) (lastWithin : PqUncrossed base.fork last.fork) :
+    getCommitteeCountPerSlot config last.state epoch =
+      getCommitteeCountPerSlot config duty.state epoch := by
+  have dutyLe := fork_le_of_chainSteps toDuty
+  have lastLe := fork_le_of_chainSteps toLast
+  -- Both end states are on the same side of PQ, so their rules count the committees alike.
+  have rules : committeeCountOf config preset last.fork = committeeCountOf config preset duty.fork
+      := by
+    funext e n
+    simp only [committeeCountOf]
+    by_cases high : .pq ≤ base.fork
+    · have lastHigh : Fork.pq ≤ last.fork := Nat.le_trans high lastLe
+      have dutyHigh : Fork.pq ≤ duty.fork := Nat.le_trans high dutyLe
+      rw [ite_eq_left lastHigh, ite_eq_left dutyHigh]
+    · have lastLow : ¬ Fork.pq ≤ last.fork := Nat.not_le_of_lt (lastWithin.resolve_right high)
+      have dutyLow : ¬ Fork.pq ≤ duty.fork := Nat.not_le_of_lt (dutyWithin.resolve_right high)
+      rw [ite_eq_right lastLow, ite_eq_right dutyLow]
+  calc getCommitteeCountPerSlot config last.state epoch
+      = getCommitteeCountPerSlot config base.state epoch last.fork :=
+        (activeKept_of_chainSteps toLast lastWithin).getCommitteeCountPerSlot_eq fixed
+    _ = getCommitteeCountPerSlot config base.state epoch duty.fork := by
+        simp only [getCommitteeCountPerSlot, rules]
+    _ = getCommitteeCountPerSlot config duty.state epoch :=
+        ((activeKept_of_chainSteps toDuty dutyWithin).getCommitteeCountPerSlot_eq fixed).symm
 
 /-- Before Electra, an honest aggregate has its index below the count in a later state of its chain.
 
@@ -126,6 +154,8 @@ The count is the number of committees of a slot, in the target epoch of the aggr
 Chain steps reach the state of the assignment and that later state from one state.
 
 The target epoch must be at most the current epoch of that state plus `MAX_SEED_LOOKAHEAD`.
+
+Neither run may cross into PQ.
 -/
 theorem index_lt_of_constructAggregate_of_chainSteps {config : Config}
     {checks : SignatureChecks} {dutyState state aggregateState : BeaconState preset fork}
@@ -135,18 +165,22 @@ theorem index_lt_of_constructAggregate_of_chainSteps {config : Config}
     {data : AttestationData} {attestations : List (Attestation preset fork)}
     {aggregate : Attestation preset fork}
     (assigned :
-      getCommitteeAssignment dutyState epoch validatorIndex = .ok (some (committee, index, slot)))
+      getCommitteeAssignment config dutyState epoch validatorIndex =
+        .ok (some (committee, index, slot)))
     (atSlot : state.slot = slot)
     (made : getAttestationData state headRoot headSlot index payloadStatus = .ok data)
-    (built : constructAggregate aggregateState before data attestations = .ok aggregate)
+    (built : constructAggregate config aggregateState before data attestations = .ok aggregate)
     (fixed : epoch ≤ activityFixedEpoch base.state)
     (toDuty : Relation.ReflTransGen (ChainStep config checks) base ⟨fork, dutyState⟩)
-    (toLast : Relation.ReflTransGen (ChainStep config checks) base last) :
-    aggregate.data.index < getCommitteeCountPerSlot last.state aggregate.data.target.epoch := by
+    (toLast : Relation.ReflTransGen (ChainStep config checks) base last)
+    -- Each run ends before PQ, or starts at PQ or later.
+    (dutyWithin : PqUncrossed base.fork fork) (lastWithin : PqUncrossed base.fork last.fork) :
+    aggregate.data.index <
+      getCommitteeCountPerSlot config last.state aggregate.data.target.epoch := by
   obtain ⟨target, below⟩ :=
     index_lt_of_constructAggregate_getCommitteeAssignment assigned atSlot made built
   rw [target] at below ⊢
-  rwa [getCommitteeCountPerSlot_eq_of_chainSteps fixed toDuty toLast]
+  rwa [getCommitteeCountPerSlot_eq_of_chainSteps fixed toDuty toLast dutyWithin lastWithin]
 
 /-- From Electra, an honest aggregate names indices below the count in a later state of its chain.
 
@@ -155,6 +189,8 @@ The count is the number of committees of a slot, in the target epoch of the aggr
 Chain steps reach the state of the assignment and that later state from one state.
 
 The target epoch must be at most the current epoch of that state plus `MAX_SEED_LOOKAHEAD`.
+
+Neither run may cross into PQ.
 -/
 theorem lt_of_mem_getCommitteeIndices_constructAggregateOfSingleAttestations_of_chainSteps
     {config : Config} {checks : SignatureChecks}
@@ -162,22 +198,25 @@ theorem lt_of_mem_getCommitteeIndices_constructAggregateOfSingleAttestations_of_
     {base last : ForkedBeaconState preset} (electra : .pectra ≤ fork) {epoch : Epoch}
     {validatorIndex : ValidatorIndex} {committee : Array ValidatorIndex} {index : CommitteeIndex}
     {slot : Slot} {headRoot : Root} {headSlot : Slot} {committeeIndex : CommitteeIndex}
-    {payloadStatus : PayloadStatus} {data : AttestationData} {singles : List SingleAttestation}
+    {payloadStatus : PayloadStatus} {data : AttestationData} {singles : List (SingleAttestation fork)}
     {aggregate : Attestation preset fork}
     (assigned :
-      getCommitteeAssignment dutyState epoch validatorIndex = .ok (some (committee, index, slot)))
+      getCommitteeAssignment config dutyState epoch validatorIndex =
+        .ok (some (committee, index, slot)))
     (atSlot : state.slot = slot)
     (made : getAttestationData state headRoot headSlot committeeIndex payloadStatus = .ok data)
-    (built : constructAggregateOfSingleAttestations aggregateState data index singles =
+    (built : constructAggregateOfSingleAttestations config aggregateState data index singles =
       .ok aggregate)
     (fixed : epoch ≤ activityFixedEpoch base.state)
     (toDuty : Relation.ReflTransGen (ChainStep config checks) base ⟨fork, dutyState⟩)
-    (toLast : Relation.ReflTransGen (ChainStep config checks) base last) :
+    (toLast : Relation.ReflTransGen (ChainStep config checks) base last)
+    -- Each run ends before PQ, or starts at PQ or later.
+    (dutyWithin : PqUncrossed base.fork fork) (lastWithin : PqUncrossed base.fork last.fork) :
     ∀ named ∈ getCommitteeIndices (aggregate.committeeBits electra),
-      named < getCommitteeCountPerSlot last.state aggregate.data.target.epoch := by
+      named < getCommitteeCountPerSlot config last.state aggregate.data.target.epoch := by
   obtain ⟨target, below⟩ := lt_of_mem_getCommitteeIndices_constructAggregateOfSingleAttestations
     electra assigned atSlot made built
   rw [target] at below ⊢
-  rwa [getCommitteeCountPerSlot_eq_of_chainSteps fixed toDuty toLast]
+  rwa [getCommitteeCountPerSlot_eq_of_chainSteps fixed toDuty toLast dutyWithin lastWithin]
 
 end EthLib.Consensus

@@ -1050,17 +1050,36 @@ private theorem processParentExecutionPayload_fields {gloas : .glamsterdam ≤ f
       ∀ entry ∈ (after.builderPendingWithdrawals gloas).data.toList,
         entry ∈ (state.builderPendingWithdrawals gloas).data.toList ∨ 0 < entry.amount := by
   rcases processParentExecutionPayload_ok computed with ⟨-, -, rfl⟩ |
-    ⟨-, settled, _, _, _, _, _, _, settledOk, one, two, three, four, five, -, rfl⟩
+    ⟨-, settled, _, _, _, _, _, _, _, _, _, requested, _, settledOk, one, two, three, four,
+      five, -, -, six, -, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ member => .inl member⟩
-  -- Each of the five lists of requests is empty, so each fold returns its start.
-  obtain ⟨deposits, withdrawals, consolidations, builderDeposits, exits⟩ :=
-    ExecutionRequests.isEmpty_iff.mp empty
+  -- Each list of requests is empty, so each fold returns its start.
+  --
+  -- The PQ registrations and the preregistrations change only their own records.
+  simp only [ExecutionRequests.isEmpty, ExecutionRequests.pqOnlyCount, Bool.and_eq_true,
+    Array.isEmpty_iff, beq_iff_eq] at empty
+  obtain ⟨⟨⟨⟨⟨⟨deposits, withdrawals⟩, consolidations⟩, builderDeposits⟩, exits⟩, -⟩, others⟩ :=
+    empty
   simp only [deposits, withdrawals, consolidations, builderDeposits, exits, Array.toList_empty,
     List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at one two three four five
   subst one two three four five
-  have queue := settleParentPayment_queue settledOk
-  rw [settleParentPayment_eq settledOk] at queue ⊢
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, queue⟩
+  -- From PQ the list of voluntary exits is empty too, so their fold returns its start.
+  unfold processParentVoluntaryExits at six
+  split at six
+  · rename_i pq
+    simp only [pq, ↓reduceDIte] at others
+    have none : ((body.parentExecutionRequests gloas).voluntaryExits pq).data = #[] :=
+      Array.eq_empty_of_size_eq_zero (by omega)
+    simp only [none, Array.foldlM_empty, pure, Except.pure, Except.ok.injEq] at six
+    subst six
+    have queue := settleParentPayment_queue settledOk
+    rw [settleParentPayment_eq settledOk] at queue ⊢
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, queue⟩
+  · simp only [pure, Except.pure, Except.ok.injEq] at six
+    subst six
+    have queue := settleParentPayment_queue settledOk
+    rw [settleParentPayment_eq settledOk] at queue ⊢
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, queue⟩
 
 /-- From Gloas, the conditions before a block hold after its parent payload and its header.
 

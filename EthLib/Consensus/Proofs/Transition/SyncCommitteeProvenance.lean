@@ -9,6 +9,7 @@ import EthLib.Consensus.Proofs.Transition.ActiveKept
 import EthLib.Consensus.Proofs.Transition.RegistryLifecycle
 import EthLib.Consensus.Proofs.Transition.RegistryWrites
 import EthLib.Consensus.Proofs.Transition.RunKept
+import EthLib.Consensus.Proofs.Transition.ValidatorKeys
 
 /-!
 # Registry provenance of sync committees
@@ -68,7 +69,7 @@ private abbrev DrawGives (P : SyncCommittee preset → Prop) : Prop :=
 Both committees also have the property `P`. -/
 private def SyncCommitteeKeys (P : SyncCommittee preset → Prop)
     (state : BeaconState preset fork) : Prop :=
-  ∀ altair : .altair ≤ fork,
+  ∀ altair : .altair ≤ fork ∧ fork < .pq,
     (∀ key ∈ (state.currentSyncCommittee altair).value.pubkeys.toList,
       ∃ (i : Nat) (v : Validator), state.validators.data[i]? = some v ∧ v.pubkey = key ∧
         v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧
@@ -125,10 +126,8 @@ private theorem processBuilderDepositRequest {gloas : .glamsterdam ≤ fork}
     {request : BuilderDepositRequest}
     (ok : Consensus.processBuilderDepositRequest config checks state gloas request = .ok after) :
     SameSyncCommittees state after := by
-  unfold Consensus.processBuilderDepositRequest addBuilderToRegistry at ok
-  simp only [bind, Except.bind, pure, Except.pure] at ok
-  repeat' split at ok
-  all_goals first | (cases ok; done) | (cases ok; exact ⟨rfl, rfl, rfl, rfl⟩)
+  obtain ⟨_, _, rfl⟩ := processBuilderDepositRequest_builders ok
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem processBuilderExitRequest {gloas : .glamsterdam ≤ fork}
     {request : BuilderExitRequest}
@@ -146,8 +145,9 @@ private theorem processParentExecutionPayload {gloas : .glamsterdam ≤ fork}
     (ok : Consensus.processParentExecutionPayload config checks state gloas body = .ok after) :
     SameSyncCommittees state after := by
   rcases processParentExecutionPayload_ok ok with ⟨-, -, rfl⟩ |
-    ⟨-, settled, _, _, _, _, _, _, settledOk, depositsOk, withdrawalsOk, consolidationsOk,
-      buildersOk, exitsOk, -, rfl⟩
+    ⟨-, settled, _, _, _, _, exited, validatorRegistrations, builderRegistrations,
+      validatorRecords, builderRecords, _, _, settledOk, depositsOk, withdrawalsOk,
+      consolidationsOk, buildersOk, exitsOk, -, -, requestedOk, -, rfl⟩
   · exact .refl _
   · have first : SameSyncCommittees state settled := by
       rw [settleParentPayment_eq settledOk]
@@ -160,7 +160,14 @@ private theorem processParentExecutionPayload {gloas : .glamsterdam ≤ fork}
         WritesRegistry.laws.foldlM
           (fun _ _ _ ok => writesRegistry_processConsolidationRequest ok) consolidationsOk).trans <|
       (foldlM (fun _ _ _ ok => processBuilderDepositRequest ok) buildersOk).trans <|
-      foldlM (fun _ _ _ ok => processBuilderExitRequest ok) exitsOk
+      (foldlM (fun _ _ _ ok => processBuilderExitRequest ok) exitsOk).trans <|
+      (show SameSyncCommittees exited { exited with
+        validatorPqRegistrations := validatorRegistrations
+        builderPqRegistrations := builderRegistrations
+        validatorPreregistrations := validatorRecords
+        builderPreregistrations := builderRecords } from ⟨rfl, rfl, rfl, rfl⟩).trans <|
+      processParentVoluntaryExits_rel SameSyncCommittees .refl (fun one two => one.trans two)
+        (fun ok => of_writes (writesRegistry_processVoluntaryExitRequest ok)) requestedOk
     exact kept
 
 private theorem applyExpectedWithdrawals {capella : .shapella ≤ fork}
@@ -179,7 +186,7 @@ private theorem processWithdrawals {capella : .shapella ≤ fork}
     SameSyncCommittees state after :=
   processWithdrawals_of SameSyncCommittees (.refl _) (fun _ => applyExpectedWithdrawals) ok
 
-private theorem processProposerSlashing {slashing : ProposerSlashing}
+private theorem processProposerSlashing {slashing : ProposerSlashing _}
     (ok : Consensus.processProposerSlashing config checks state slashing = .ok after) :
     SameSyncCommittees state after := by
   have slashed := slashValidator_of_processProposerSlashing ok
@@ -518,7 +525,7 @@ private theorem processHistoricalSummariesUpdate {capella : .shapella ≤ fork}
   all_goals exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem processJustificationAndFinalization
-    (ok : Consensus.processJustificationAndFinalization state = .ok after) :
+    (ok : Consensus.processJustificationAndFinalization config state = .ok after) :
     SameSyncCommittees state after := by
   rcases processJustificationAndFinalization_ok ok with rfl | ⟨_, _, _, weighed⟩
   · exact .refl _
@@ -544,20 +551,23 @@ private theorem queueCompoundingExcess {electra : .pectra ≤ fork} {index : Nat
 
 end SameSyncCommittees
 
-private theorem assigned_key_transfer
+/-- A key with an assigned activation epoch keeps it, and its property, in a later registry.
+
+The later state may be of another fork. -/
+private theorem assigned_key_transfer {post : Fork} {later : BeaconState preset post}
     (P : Epoch → Prop)
-    (keys : validatorKeys state <+: validatorKeys after)
-    (life : RegistryLifecycle state after) (key : BLSPubkey)
+    (keys : validatorKeys state <+: validatorKeys later)
+    (life : RegistryLifecycle state later) (key : BLSPubkey)
     (prior : ∃ (i : Nat) (v : Validator),
       state.validators.data[i]? = some v ∧ v.pubkey = key ∧
       v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧ P v.activationEpoch) :
-    ∃ (i : Nat) (v : Validator), after.validators.data[i]? = some v ∧ v.pubkey = key ∧
+    ∃ (i : Nat) (v : Validator), later.validators.data[i]? = some v ∧ v.pubkey = key ∧
       v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧ P v.activationEpoch := by
   obtain ⟨i, v, found, keyEq, assigned, property⟩ := prior
   obtain ⟨w, read, kept⟩ := life.validators i v found
   have pubkey : w.pubkey = v.pubkey := by
     obtain ⟨suffix, eq⟩ := keys
-    have entry : (validatorKeys after)[i]? = (validatorKeys state)[i]? := by
+    have entry : (validatorKeys later)[i]? = (validatorKeys state)[i]? := by
       rw [← eq, List.getElem?_append_left]
       simpa [validatorKeys] using (Array.getElem?_eq_some_iff.mp found).1
     simpa [validatorKeys, List.getElem?_map, found, read] using entry
@@ -615,7 +625,7 @@ private theorem genesis {g : ForkedBeaconState preset}
     (genesis : Genesis (config := config) (checks := checks) g) :
     SyncCommitteeKeys P g.state := by
   intro altair
-  exact (Nat.not_le_of_lt genesis.before altair).elim
+  exact (Nat.not_le_of_lt genesis.before altair.1).elim
 
 /-- Altair initializes both committees by a successful draw from the resulting registry. -/
 private theorem upgradeToAltair (drawn : DrawGives P) {pre : BeaconState preset .phase0}
@@ -629,8 +639,8 @@ private theorem upgradeToAltair (drawn : DrawGives P) {pre : BeaconState preset 
     drawn _ _ _ committeeOk, drawn _ _ _ committeeOk⟩
 
 /-- Rotation retains the previous next committee and draws the new next one from the registry. -/
-private theorem processSyncCommitteeUpdates (drawn : DrawGives P) {altair : .altair ≤ fork}
-    (holds : SyncCommitteeKeys P state)
+private theorem processSyncCommitteeUpdates (drawn : DrawGives P)
+    {altair : .altair ≤ fork ∧ fork < .pq} (holds : SyncCommitteeKeys P state)
     (ok : Consensus.processSyncCommitteeUpdates state altair = .ok after) :
     SyncCommitteeKeys P after := by
   simp only [Consensus.processSyncCommitteeUpdates, bind_ok_iff, liftAccessor_ok] at ok
@@ -645,7 +655,7 @@ private theorem processSyncCommitteeUpdates (drawn : DrawGives P) {altair : .alt
     exact holds
 
 /-- A successful rotation computes the epoch ahead without wrapping. -/
-private theorem processSyncCommitteeUpdates_epoch {altair : .altair ≤ fork}
+private theorem processSyncCommitteeUpdates_epoch {altair : .altair ≤ fork ∧ fork < .pq}
     (ok : Consensus.processSyncCommitteeUpdates state altair = .ok after) :
     addChecked (getCurrentEpoch state) 1 = .ok (getCurrentEpoch state + 1) := by
   unfold Consensus.processSyncCommitteeUpdates at ok
@@ -659,7 +669,7 @@ private theorem processSyncCommitteeUpdates_epoch {altair : .altair ≤ fork}
   exact epochOk
 
 /-- Rotation keeps the state unless the epoch ahead starts a period. -/
-private theorem processSyncCommitteeUpdates_eq_of_inside {altair : .altair ≤ fork}
+private theorem processSyncCommitteeUpdates_eq_of_inside {altair : .altair ≤ fork ∧ fork < .pq}
     (inside : (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD ≠ 0)
     (ok : Consensus.processSyncCommitteeUpdates state altair = .ok after) : after = state :=
   Except.ok.inj (ok.symm.trans
@@ -710,6 +720,17 @@ private theorem stage_same (altair : .altair ≤ fork) {k : EpochStage}
   case syncCommittees => exact absurd rfl other
   case proposerLookahead => exact absurd rfl look
   case ptcWindow => exact absurd rfl ptc
+  case aggregationWindow =>
+    split at edge
+    · simp only [processAggregationCommitteeWindow, bind_ok_iff, pure, Except.pure,
+        Except.ok.injEq] at edge
+      obtain ⟨_, _, rfl⟩ := edge
+      exact ⟨rfl, rfl, rfl, rfl⟩
+    · subst edge
+      exact ⟨rfl, rfl, rfl, rfl⟩
+  case preregistrationExpiry =>
+    obtain ⟨_, _, rfl⟩ := EpochStage.edge_preregistrationExpiry edge
+    exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The update of the window of payload committees keeps the committees and the lookahead. -/
 private theorem stage_ptcWindow {a b : BeaconState preset fork}
@@ -748,11 +769,14 @@ private theorem stage_lookahead (altair : .altair ≤ fork) {k : EpochStage}
     (edge : EpochStage.Edge config checks k a b) : b.proposerLookahead = a.proposerLookahead := by
   by_cases sync : k = .syncCommittees
   · subst sync
-    simp only [EpochStage.Edge, altair, ↓reduceDIte] at edge
-    unfold Consensus.processSyncCommitteeUpdates at edge
-    simp only [bind, Except.bind, pure, Except.pure] at edge
-    repeat' (split at edge <;> try cases edge)
-    all_goals rfl
+    simp only [EpochStage.Edge] at edge
+    split at edge
+    · unfold Consensus.processSyncCommitteeUpdates at edge
+      simp only [bind, Except.bind, pure, Except.pure] at edge
+      repeat' (split at edge <;> try cases edge)
+      all_goals rfl
+    · subst edge
+      rfl
   by_cases ptc : k = .ptcWindow
   · subst ptc
     exact (stage_ptcWindow edge).2
@@ -764,11 +788,14 @@ private theorem stage_ptcWindow_kept (altair : .altair ≤ fork) {k : EpochStage
     (edge : EpochStage.Edge config checks k a b) : b.ptcWindow = a.ptcWindow := by
   by_cases sync : k = .syncCommittees
   · subst sync
-    simp only [EpochStage.Edge, altair, ↓reduceDIte] at edge
-    unfold Consensus.processSyncCommitteeUpdates at edge
-    simp only [bind, Except.bind, pure, Except.pure] at edge
-    repeat' (split at edge <;> try cases edge)
-    all_goals rfl
+    simp only [EpochStage.Edge] at edge
+    split at edge
+    · unfold Consensus.processSyncCommitteeUpdates at edge
+      simp only [bind, Except.bind, pure, Except.pure] at edge
+      repeat' (split at edge <;> try cases edge)
+      all_goals rfl
+    · subst edge
+      rfl
   by_cases look : k = .proposerLookahead
   · subst look
     simp only [EpochStage.Edge] at edge
@@ -793,10 +820,10 @@ private theorem processEpochStep (drawn : DrawGives P)
   by_cases altair : Fork.altair ≤ fork
   case neg =>
     obtain ⟨justified, justifiedOk, frame⟩ := processEpoch_frame ok
-    exact ⟨fun _ altair' => absurd altair' altair,
+    exact ⟨fun _ altair' => absurd altair'.1 altair,
       frame.slot.trans (processJustificationAndFinalization_slot justifiedOk),
-      fun _ => ⟨funext fun altair' => absurd altair' altair,
-        funext fun altair' => absurd altair' altair⟩⟩
+      fun _ => ⟨funext fun altair' => absurd altair'.1 altair,
+        funext fun altair' => absurd altair'.1 altair⟩⟩
   refine (processEpoch_trace ok).transport (fun s t => CommitteeStep P s t) CommitteeStep.refl
     (fun one two => one.trans two) ?_
   intro k _ a b computed
@@ -890,10 +917,13 @@ private theorem processEpochStep (drawn : DrawGives P)
     exact ⟨fun held => held.transfer ⟨rfl, rfl⟩ (List.prefix_refl _) life, slot,
       fun _ => keeps nofun⟩
   case syncCommittees =>
-    exact ⟨fun held => processSyncCommitteeUpdates drawn held edge, slot,
-      fun inside => by
-        rw [processSyncCommitteeUpdates_eq_of_inside inside edge]
-        exact ⟨rfl, rfl⟩⟩
+    split at edge
+    · exact ⟨fun held => processSyncCommitteeUpdates drawn held edge, slot,
+        fun inside => by
+          rw [processSyncCommitteeUpdates_eq_of_inside inside edge]
+          exact ⟨rfl, rfl⟩⟩
+    · subst edge
+      exact CommitteeStep.refl _
   case proposerLookahead =>
     split at edge
     · simp only [processProposerLookahead, bind_ok_iff, pure, Except.pure,
@@ -911,6 +941,19 @@ private theorem processEpochStep (drawn : DrawGives P)
         fun _ => keeps nofun⟩
     · subst edge
       exact CommitteeStep.refl _
+  case aggregationWindow =>
+    split at edge
+    · simp only [processAggregationCommitteeWindow, bind_ok_iff, pure, Except.pure,
+        Except.ok.injEq] at edge
+      obtain ⟨_, _, rfl⟩ := edge
+      exact ⟨fun held => held.transfer ⟨rfl, rfl⟩ (List.prefix_refl _) life, slot,
+        fun _ => keeps nofun⟩
+    · subst edge
+      exact CommitteeStep.refl _
+  case preregistrationExpiry =>
+    obtain ⟨_, _, rfl⟩ := EpochStage.edge_preregistrationExpiry edge
+    exact ⟨fun held => held.transfer ⟨rfl, rfl⟩ (List.prefix_refl _) life, slot,
+      fun _ => keeps nofun⟩
 
 /-- An epoch keeps committee provenance through registry changes, rotation and the new draw.
 
@@ -945,15 +988,15 @@ private theorem stages_keep (altair : .altair ≤ fork) {stages : List EpochStag
         stage_keeps altair (fun same => absurd (by rw [← same]; exact member) absent) edge⟩)
 
 /-- An epoch that ends a period of sync committees makes the next committee the current one. -/
-private theorem processEpoch_boundary (altair : .altair ≤ fork)
+private theorem processEpoch_boundary (altair : .altair ≤ fork ∧ fork < .pq)
     (boundary : (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD = 0)
     (ok : Consensus.processEpoch config checks state = .ok after) :
     after.currentSyncCommittee altair = state.nextSyncCommittee altair := by
   obtain ⟨mid, _, early, update, later⟩ := processEpoch_cut .syncCommittees ok
-  have first := stages_keep altair (by decide) early
-  have last := stages_keep altair (by decide) later
+  have first := stages_keep altair.1 (by decide) early
+  have last := stages_keep altair.1 (by decide) later
   have edge := EpochStage.action_cases.mp update
-  simp only [EpochStage.Edge, altair, ↓reduceDIte] at edge
+  simp only [EpochStage.Edge, altair, and_self, ↓reduceDIte] at edge
   have epoch : getCurrentEpoch mid = getCurrentEpoch state := by
     simp only [getCurrentEpoch, first.1]
   have rotated := processSyncCommitteeUpdates_current (processSyncCommitteeUpdates_epoch edge)
@@ -975,7 +1018,7 @@ private theorem advanceSlotStep (drawn : DrawGives P)
           ((getCurrentEpoch after).toNat % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat ≠ 0 →
             KeepsCommittees state after) ∧
           ((getCurrentEpoch after).toNat % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat = 0 →
-            ∀ altair : .altair ≤ fork,
+            ∀ altair : .altair ≤ fork ∧ fork < .pq,
               after.currentSyncCommittee altair = state.nextSyncCommittee altair)) := by
   have later := (runKept_advanceSlot ok).later
   obtain ⟨run, rfl⟩ := advanceSlot_steps ok
@@ -1026,7 +1069,6 @@ private theorem advanceSlotStep (drawn : DrawGives P)
     apply (cachedKeys holds).transfer (after := run.result)
       ⟨rfl, rfl⟩ (List.prefix_refl _) (.of_data rfl) ?_
     rw [sameEpoch, cachedEpoch]
-    exact Nat.le_refl _
 
 /-- A slot updates committees only through the epoch transition. -/
 private theorem advanceSlot (drawn : DrawGives P) (holds : SyncCommitteeKeys P state)
@@ -1049,10 +1091,11 @@ private theorem carryFields {post : Fork} (upgrade : fork < post)
     SyncCommitteeKeys P (Consensus.carryFields config post state upgrade before) := by
   intro _
   simpa [Consensus.carryFields, altair, validatorKeys, carryRooted, getCurrentEpoch]
-    using holds altair
+    using holds ⟨altair, Nat.lt_trans (Nat.lt_trans upgrade before) (by decide)⟩
 
 private theorem carryFields_committees {post : Fork} (upgrade : fork < post)
-    (before : post < .glamsterdam) (altair : .altair ≤ fork) (a : .altair ≤ post) :
+    (before : post < .glamsterdam) (altair : .altair ≤ fork ∧ fork < .pq)
+    (a : .altair ≤ post ∧ post < .pq) :
     ((Consensus.carryFields config post state upgrade before).currentSyncCommittee
       a).value.pubkeys.toList =
       (state.currentSyncCommittee altair).value.pubkeys.toList ∧
@@ -1065,7 +1108,8 @@ private theorem upgradeToElectra {checks : SignatureChecks} {pre : BeaconState p
     {post : BeaconState preset .pectra}
     (ok : Consensus.upgradeToElectra config pre = .ok post) :
     (SyncCommitteeKeys P pre → SyncCommitteeKeys P post) ∧
-      ∀ (a : .altair ≤ Fork.pectra) (a' : .altair ≤ Fork.dencun),
+      ∀ (a : .altair ≤ Fork.pectra ∧ Fork.pectra < .pq)
+        (a' : .altair ≤ Fork.dencun ∧ Fork.dencun < .pq),
       (post.currentSyncCommittee a).value.pubkeys.toList =
         (pre.currentSyncCommittee a').value.pubkeys.toList ∧
       (post.nextSyncCommittee a).value.pubkeys.toList =
@@ -1074,6 +1118,7 @@ private theorem upgradeToElectra {checks : SignatureChecks} {pre : BeaconState p
     (config := config) (checks := checks)
     (post := ⟨⟨.pectra, post⟩, by change Fork.dencun < Fork.pectra; decide⟩)
     (by simp [Consensus.upgradeNext, ok, Functor.map, Except.map])
+    (show Fork.pectra < .pq by decide)
   simp only [Consensus.upgradeToElectra, bind_ok_iff] at ok
   obtain ⟨_, _, _, _, _, _, _, _, _, queued, compounded⟩ := ok
   have same := (SameSyncCommittees.foldlM
@@ -1101,7 +1146,8 @@ private theorem upgradeNextStep (drawn : DrawGives P) {pre : ForkedBeaconState p
     {post : {post : ForkedBeaconState preset // pre.fork < post.fork}}
     (ok : Consensus.upgradeNext config checks pre = .ok post) :
     (SyncCommitteeKeys P pre.state → SyncCommitteeKeys P post.val.state) ∧
-      ∀ (a : .altair ≤ post.val.fork) (a' : .altair ≤ pre.fork),
+      ∀ (a : .altair ≤ post.val.fork ∧ post.val.fork < .pq)
+        (a' : .altair ≤ pre.fork ∧ pre.fork < .pq),
         (post.val.state.currentSyncCommittee a).value.pubkeys.toList =
           (pre.state.currentSyncCommittee a').value.pubkeys.toList ∧
         (post.val.state.nextSyncCommittee a).value.pubkeys.toList =
@@ -1112,7 +1158,7 @@ private theorem upgradeNextStep (drawn : DrawGives P) {pre : ForkedBeaconState p
     simp only [Consensus.upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
     obtain ⟨_, upgraded, rfl⟩ := ok
     exact ⟨fun _ => upgradeToAltair drawn upgraded,
-      fun _ a' => absurd a' (by change ¬ Fork.altair ≤ Fork.phase0; decide)⟩
+      fun _ a' => absurd a'.1 (by change ¬ Fork.altair ≤ Fork.phase0; decide)⟩
   case altair | bellatrix | shapella =>
     simp only [Consensus.upgradeNext, pure, Except.pure, Except.ok.injEq] at ok
     subst ok
@@ -1144,6 +1190,12 @@ private theorem upgradeNextStep (drawn : DrawGives P) {pre : ForkedBeaconState p
     obtain ⟨_, upgraded, rfl⟩ := ok
     obtain rfl := upgradeToHeze_ok_iff.mp upgraded
     exact ⟨fun holds _ => holds (by dsimp; decide), fun _ _ => ⟨rfl, rfl⟩⟩
+  case hegota =>
+    simp only [Consensus.upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at ok
+    obtain ⟨_, -, rfl⟩ := ok
+    -- PQ has no sync committees.
+    exact ⟨fun _ altair => absurd altair.2 (Nat.lt_irrefl _),
+      fun altair _ => absurd altair.2 (Nat.lt_irrefl _)⟩
   all_goals simp only [Consensus.upgradeNext] at ok; cases ok
 
 /-- Each upgrade either samples the first committees or carries their keys into the new registry. -/
@@ -1158,14 +1210,15 @@ end SyncCommitteeKeys
 
 /-- Block operations retain the current sync committee, including when they admit validators. -/
 theorem processOperations_currentSyncCommittee {body : BeaconBlockBody preset fork}
-    {parentSlot : Slot} (altair : .altair ≤ fork)
+    {parentSlot : Slot} (altair : .altair ≤ fork ∧ fork < .pq)
     (ok : processOperations config checks state body parentSlot = .ok after) :
     after.currentSyncCommittee altair = state.currentSyncCommittee altair :=
   congrFun (SameSyncCommittees.processOperations ok).1.1 altair
 
 /-- Block operations retain assigned activation epochs for every current sync committee key. -/
 theorem processOperations_syncCommittee_activation_assigned
-    {body : BeaconBlockBody preset fork} {parentSlot : Slot} (altair : .altair ≤ fork)
+    {body : BeaconBlockBody preset fork} {parentSlot : Slot}
+    (altair : .altair ≤ fork ∧ fork < .pq)
     (holds : ∀ key ∈ (state.currentSyncCommittee altair).value.pubkeys.toList,
       ∃ (i : Nat) (v : Validator), state.validators.data[i]? = some v ∧ v.pubkey = key ∧
         v.activationEpoch ≠ FAR_FUTURE_EPOCH)
@@ -1185,28 +1238,36 @@ theorem processOperations_syncCommittee_activation_assigned
 /-- The steps of a block before its operations keep the current sync committee. -/
 theorem OperationsInput.currentSyncCommittee_eq {block : BeaconBlock preset fork}
     {engine : ExecutionEngine preset fork} {input : BeaconState preset fork}
-    (altair : .altair ≤ fork) (started : OperationsInput config checks engine state block input) :
+    (altair : .altair ≤ fork ∧ fork < .pq)
+    (started : OperationsInput config checks engine state block input) :
     input.currentSyncCommittee altair = state.currentSyncCommittee altair :=
   congrFun (SameSyncCommittees.operationsInput started).1 altair
 
 /-- Block execution retains the current sync committee. -/
 theorem processBlockExecution_currentSyncCommittee {body : BeaconBlockBody preset fork}
     {engine : ExecutionEngine preset fork} {bellatrix : .bellatrix ≤ fork}
-    (altair : .altair ≤ fork)
+    (altair : .altair ≤ fork ∧ fork < .pq)
     (ok : processBlockExecution config checks engine state body bellatrix = .ok after) :
     after.currentSyncCommittee altair = state.currentSyncCommittee altair :=
   congrFun (SameSyncCommittees.processBlockExecution ok).1 altair
 
 /-- The payload of the parent, with its requests, retains the current sync committee. -/
 theorem processParentExecutionPayload_currentSyncCommittee {body : BeaconBlockBody preset fork}
-    {gloas : .glamsterdam ≤ fork} (altair : .altair ≤ fork)
+    {gloas : .glamsterdam ≤ fork} (altair : .altair ≤ fork ∧ fork < .pq)
     (ok : processParentExecutionPayload config checks state gloas body = .ok after) :
     after.currentSyncCommittee altair = state.currentSyncCommittee altair :=
   congrFun (SameSyncCommittees.processParentExecutionPayload ok).1 altair
 
+/-- The payload of the parent leaves the proposer lookahead unchanged. -/
+theorem processParentExecutionPayload_proposerLookahead {body : BeaconBlockBody preset fork}
+    {gloas : .glamsterdam ≤ fork}
+    (ok : processParentExecutionPayload config checks state gloas body = .ok after) :
+    after.proposerLookahead = state.proposerLookahead :=
+  (SameSyncCommittees.processParentExecutionPayload ok).2.2.1
+
 /-- A block retains the current sync committee. -/
 theorem processBlock_currentSyncCommittee {block : BeaconBlock preset fork}
-    {engine : ExecutionEngine preset fork} (altair : .altair ≤ fork)
+    {engine : ExecutionEngine preset fork} (altair : .altair ≤ fork ∧ fork < .pq)
     (ok : processBlock config checks engine state block = .ok after) :
     after.currentSyncCommittee altair = state.currentSyncCommittee altair :=
   congrFun (SameSyncCommittees.processBlock ok).1 altair
@@ -1284,25 +1345,24 @@ private theorem stages_ptcWindow (altair : .altair ≤ fork) {stages : List Epoc
         SyncCommitteeKeys.stage_ptcWindow_kept altair
           (fun same => absurd (by rw [← same]; exact member) absent) edge⟩)
 
-/-- From Gloas, the last stage of an epoch shifts the window of payload committees.
+/-- From Gloas, a stage of an epoch shifts the window of payload committees.
 
-The state before that stage has the slot and the window of the epoch's start. -/
+The state before that stage has the slot and the window of the epoch's start.
+
+The later stages keep the slot and the shifted window. -/
 theorem processEpoch_ptcWindow_cut (gloas : .glamsterdam ≤ fork)
     (ok : Consensus.processEpoch config checks state = .ok after) :
-    ∃ m : BeaconState preset fork, m.slot = state.slot ∧ m.ptcWindow = state.ptcWindow ∧
-      processPtcWindow m gloas = .ok after := by
+    ∃ m moved : BeaconState preset fork, m.slot = state.slot ∧ m.ptcWindow = state.ptcWindow ∧
+      processPtcWindow config m gloas = .ok moved ∧ after.slot = moved.slot ∧
+      after.ptcWindow = moved.ptcWindow := by
   have altair : .altair ≤ fork := Nat.le_trans (by decide) gloas
   obtain ⟨m, next, early, move, rest⟩ := processEpoch_cut .ptcWindow ok
-  -- The window update is the last stage, so the trace after it is empty.
-  obtain rfl : next = after := by
-    have empty : EpochStage.stagesAfter .ptcWindow = [] := by decide
-    rw [empty] at rest
-    cases rest
-    rfl
   have kept := stages_ptcWindow altair (by decide) early
+  -- The stages after the window update keep the slot and the window.
+  have later := stages_ptcWindow altair (by decide) rest
   have moveEdge := EpochStage.action_cases.mp move
   simp only [EpochStage.Edge, gloas, ↓reduceDIte] at moveEdge
-  exact ⟨m, kept.1, kept.2, moveEdge⟩
+  exact ⟨m, next, kept.1, kept.2, moveEdge, later.1, later.2⟩
 
 /-- Block execution leaves the proposer lookahead unchanged. -/
 theorem processBlockExecution_proposerLookahead {body : BeaconBlockBody preset fork}
@@ -1337,25 +1397,26 @@ private theorem Run.syncCommitteeProvenance {g x : ForkedBeaconState preset}
       obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps ok
       exact SyncCommitteeKeys.processBlock ih blockRun.processedOk
 
-/-- Every sync committee key activates by the next epoch of the state that holds it. -/
+/-- From Altair to Heze, every sync committee key activates by the next epoch of its state. -/
 theorem Run.syncCommittee_activation_bounded {g x : ForkedBeaconState preset}
     (run : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g) (altair : .altair ≤ x.fork) :
-    (∀ key ∈ (x.state.currentSyncCommittee altair).value.pubkeys.toList,
+    (genesis : Genesis (config := config) (checks := checks) g)
+    (during : .altair ≤ x.fork ∧ x.fork < .pq) :
+    (∀ key ∈ (x.state.currentSyncCommittee during).value.pubkeys.toList,
       ∃ (i : Nat) (v : Validator), x.state.validators.data[i]? = some v ∧ v.pubkey = key ∧
         v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧
         v.activationEpoch.toNat ≤ (getCurrentEpoch x.state).toNat + 1) ∧
-    (∀ key ∈ (x.state.nextSyncCommittee altair).value.pubkeys.toList,
+    (∀ key ∈ (x.state.nextSyncCommittee during).value.pubkeys.toList,
       ∃ (i : Nat) (v : Validator), x.state.validators.data[i]? = some v ∧ v.pubkey = key ∧
         v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧
         v.activationEpoch.toNat ≤ (getCurrentEpoch x.state).toNat + 1) := by
   obtain ⟨current, next, -⟩ :=
-    run.syncCommitteeProvenance (P := fun _ => True) genesis (fun _ _ _ _ => trivial) altair
+    run.syncCommitteeProvenance (P := fun _ => True) genesis (fun _ _ _ _ => trivial) during
   exact ⟨current, next⟩
 
 /-- A property that every successful draw gives holds of both sync committees.
 
-It holds in every state `x` of a run from genesis with `altair : .altair ≤ x.fork`.
+It holds in every state `x` of a run from genesis from Altair to Heze.
 
 Altair draws both committees, and each rotation draws the next one.
 
@@ -1364,38 +1425,39 @@ theorem Run.syncCommittees_of_draw {g x : ForkedBeaconState preset}
     (run : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
     (drawn : ∀ (fork : Fork) (state : BeaconState preset fork) (committee : SyncCommittee preset),
       getNextSyncCommittee state = .ok committee → P committee)
-    (altair : .altair ≤ x.fork) :
-    P (x.state.currentSyncCommittee altair).value ∧ P (x.state.nextSyncCommittee altair).value := by
-  obtain ⟨-, -, current, next⟩ := run.syncCommitteeProvenance genesis drawn altair
+    (during : .altair ≤ x.fork ∧ x.fork < .pq) :
+    P (x.state.currentSyncCommittee during).value ∧ P (x.state.nextSyncCommittee during).value := by
+  obtain ⟨-, -, current, next⟩ := run.syncCommitteeProvenance genesis drawn during
   exact ⟨current, next⟩
 
 /-- The aggregate key of the current and of the next sync committee is the aggregate of its keys.
 
-It holds in every state `x` of a run from genesis with `altair : .altair ≤ x.fork`. -/
+It holds in every state `x` of a run from genesis from Altair to Heze. -/
 theorem Run.syncCommittee_aggregate {g x : ForkedBeaconState preset}
     (run : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
-    (altair : .altair ≤ x.fork) :
-    aggregatePubkeys (x.state.currentSyncCommittee altair).value.pubkeys.toArray =
-        .ok (x.state.currentSyncCommittee altair).value.aggregatePubkey ∧
-      aggregatePubkeys (x.state.nextSyncCommittee altair).value.pubkeys.toArray =
-        .ok (x.state.nextSyncCommittee altair).value.aggregatePubkey :=
+    (during : .altair ≤ x.fork ∧ x.fork < .pq) :
+    aggregatePubkeys (x.state.currentSyncCommittee during).value.pubkeys.toArray =
+        .ok (x.state.currentSyncCommittee during).value.aggregatePubkey ∧
+      aggregatePubkeys (x.state.nextSyncCommittee during).value.pubkeys.toArray =
+        .ok (x.state.nextSyncCommittee during).value.aggregatePubkey :=
   run.syncCommittees_of_draw (P := fun committee =>
       aggregatePubkeys committee.pubkeys.toArray = .ok committee.aggregatePubkey) genesis
     (fun _ _ _ ok => by
       obtain ⟨-, -, -, aggregate⟩ := getNextSyncCommittee_eq_ok_iff.mp ok
-      exact aggregate) altair
+      exact aggregate) during
 
-/-- Every sync committee key in a run from genesis has an assigned activation epoch. -/
+/-- From Altair to Heze, every sync committee key in a run from genesis has an activation epoch. -/
 theorem Run.syncCommittee_activation_assigned {g x : ForkedBeaconState preset}
     (run : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g) (altair : .altair ≤ x.fork) :
-    (∀ key ∈ (x.state.currentSyncCommittee altair).value.pubkeys.toList,
+    (genesis : Genesis (config := config) (checks := checks) g)
+    (during : .altair ≤ x.fork ∧ x.fork < .pq) :
+    (∀ key ∈ (x.state.currentSyncCommittee during).value.pubkeys.toList,
       ∃ (i : Nat) (v : Validator), x.state.validators.data[i]? = some v ∧ v.pubkey = key ∧
         v.activationEpoch ≠ FAR_FUTURE_EPOCH) ∧
-    (∀ key ∈ (x.state.nextSyncCommittee altair).value.pubkeys.toList,
+    (∀ key ∈ (x.state.nextSyncCommittee during).value.pubkeys.toList,
       ∃ (i : Nat) (v : Validator), x.state.validators.data[i]? = some v ∧ v.pubkey = key ∧
         v.activationEpoch ≠ FAR_FUTURE_EPOCH) := by
-  obtain ⟨current, next⟩ := run.syncCommittee_activation_bounded genesis altair
+  obtain ⟨current, next⟩ := run.syncCommittee_activation_bounded genesis during
   constructor
   · intro key member
     obtain ⟨i, v, found, keyed, assigned, _⟩ := current key member
@@ -1404,19 +1466,20 @@ theorem Run.syncCommittee_activation_assigned {g x : ForkedBeaconState preset}
     obtain ⟨i, v, found, keyed, assigned, _⟩ := next key member
     exact ⟨i, v, found, keyed, assigned⟩
 
-/-- Every current and next sync committee key in a run from genesis belongs to its registry. -/
+/-- From Altair to Heze, each current and next sync committee key from genesis is registered. -/
 theorem Run.syncCommittee_keys {g x : ForkedBeaconState preset} (run : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g) (altair : .altair ≤ x.fork) :
-    (∀ key ∈ (x.state.currentSyncCommittee altair).value.pubkeys.toList,
+    (genesis : Genesis (config := config) (checks := checks) g)
+    (during : .altair ≤ x.fork ∧ x.fork < .pq) :
+    (∀ key ∈ (x.state.currentSyncCommittee during).value.pubkeys.toList,
       key ∈ validatorKeys x.state) ∧
-    (∀ key ∈ (x.state.nextSyncCommittee altair).value.pubkeys.toList,
+    (∀ key ∈ (x.state.nextSyncCommittee during).value.pubkeys.toList,
       key ∈ validatorKeys x.state) := by
   have project (key) (found : ∃ (i : Nat) (v : Validator),
       x.state.validators.data[i]? = some v ∧ v.pubkey = key ∧
       v.activationEpoch ≠ FAR_FUTURE_EPOCH) : key ∈ validatorKeys x.state := by
     obtain ⟨i, v, read, rfl, _⟩ := found
     exact List.mem_map.mpr ⟨v, by simpa using Array.mem_of_getElem? read, rfl⟩
-  obtain ⟨current, next⟩ := run.syncCommittee_activation_assigned genesis altair
+  obtain ⟨current, next⟩ := run.syncCommittee_activation_assigned genesis during
   exact ⟨fun key member => project key (current key member),
     fun key member => project key (next key member)⟩
 
@@ -1425,28 +1488,34 @@ private abbrev epochOf (state : ForkedBeaconState preset) : Nat :=
   (getCurrentEpoch state.state).toNat
 
 /-- The keys of the current sync committee of a state. -/
-private abbrev curKeys (state : ForkedBeaconState preset) (altair : .altair ≤ state.fork) :=
+private abbrev curKeys (state : ForkedBeaconState preset)
+    (altair : .altair ≤ state.fork ∧ state.fork < .pq) :=
   (state.state.currentSyncCommittee altair).value.pubkeys.toList
 
 /-- The keys of the next sync committee of a state. -/
-private abbrev nxtKeys (state : ForkedBeaconState preset) (altair : .altair ≤ state.fork) :=
+private abbrev nxtKeys (state : ForkedBeaconState preset)
+    (altair : .altair ≤ state.fork ∧ state.fork < .pq) :=
   (state.state.nextSyncCommittee altair).value.pubkeys.toList
 
 /-- The upgrades due at a slot keep the keys of both sync committees. -/
 private theorem processUpgrades_committees {forked after : ForkedBeaconState preset}
     (upgrades : processUpgrades config checks forked = .ok after)
-    (altair' : .altair ≤ forked.fork) (altair : .altair ≤ after.fork) :
+    (altair' : .altair ≤ forked.fork ∧ forked.fork < .pq)
+    (altair : .altair ≤ after.fork ∧ after.fork < .pq) :
     curKeys after altair = curKeys forked altair' ∧
       nxtKeys after altair = nxtKeys forked altair' := by
   have kept := processUpgrades_induction (config := config) (checks := checks)
-    (property := fun post => forked.fork ≤ post.fork ∧ ∀ a : .altair ≤ post.fork,
+    (property := fun post => forked.fork ≤ post.fork ∧
+      ∀ a : .altair ≤ post.fork ∧ post.fork < .pq,
         curKeys post a = curKeys forked altair' ∧ nxtKeys post a = nxtKeys forked altair')
     (fun {pre post} holds next => by
       have later : forked.fork ≤ post.val.fork := Nat.le_trans holds.1 (Nat.le_of_lt post.property)
       refine ⟨later, fun a => ?_⟩
+      have earlier : .altair ≤ pre.fork ∧ pre.fork < .pq :=
+        ⟨Nat.le_trans altair'.1 holds.1, Nat.lt_trans post.property a.2⟩
       have moved := (SyncCommitteeKeys.upgradeNextStep (P := fun _ => True)
-        (fun _ _ _ _ => trivial) next).2 a (Nat.le_trans altair' holds.1)
-      have prior := holds.2 (Nat.le_trans altair' holds.1)
+        (fun _ _ _ _ => trivial) next).2 a earlier
+      have prior := holds.2 earlier
       exact ⟨moved.1.trans prior.1, moved.2.trans prior.2⟩)
     (forked := forked) ⟨Nat.le_refl _, fun _ => ⟨rfl, rfl⟩⟩ upgrades
   exact kept.2 altair
@@ -1456,7 +1525,8 @@ private theorem processUpgrades_committees {forked after : ForkedBeaconState pre
 When it starts the next period, the keys of the current committee are the next ones before. -/
 private theorem advanceSlotAcross_committees {forked after : ForkedBeaconState preset}
     (ok : advanceSlotAcross config checks forked = .ok after)
-    (altair : .altair ≤ after.fork) (altair' : .altair ≤ forked.fork) :
+    (altair : .altair ≤ after.fork ∧ after.fork < .pq)
+    (altair' : .altair ≤ forked.fork ∧ forked.fork < .pq) :
     (epochOf after = epochOf forked ∧
       curKeys after altair = curKeys forked altair' ∧
       nxtKeys after altair = nxtKeys forked altair') ∨
@@ -1530,7 +1600,7 @@ Inside the period of the start they stay.
 In the next period the keys of the current committee are the next ones at the start. -/
 private theorem Run.committees_of_periods {x y : ForkedBeaconState preset}
     (tail : Run config checks x y)
-    (altair : .altair ≤ y.fork) (altair' : .altair ≤ x.fork) :
+    (altair : .altair ≤ y.fork ∧ y.fork < .pq) (altair' : .altair ≤ x.fork ∧ x.fork < .pq) :
     (epochOf y / max 1 preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat =
         epochOf x / max 1 preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat →
       curKeys y altair = curKeys x altair' ∧ nxtKeys y altair = nxtKeys x altair') ∧
@@ -1541,7 +1611,10 @@ private theorem Run.committees_of_periods {x y : ForkedBeaconState preset}
   induction tail with
   | nil => exact ⟨fun _ => ⟨rfl, rfl⟩, fun _ h => absurd h (by omega)⟩
   | @snoc middle last pre step ih =>
-    have midAltair := Nat.le_trans altair' (fork_le_of_chainSteps pre.chainSteps)
+    have midAltair : .altair ≤ middle.fork ∧ middle.fork < .pq :=
+      ⟨Nat.le_trans altair'.1 (fork_le_of_chainSteps pre.chainSteps),
+        Nat.lt_of_le_of_lt (fork_le_of_chainSteps (Relation.ReflTransGen.single step.chainStep))
+          altair.2⟩
     have low := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps pre.chainSteps)
     refine committees_step low ?_ (ih midAltair)
     cases step with
@@ -1556,15 +1629,17 @@ private theorem Run.committees_of_periods {x y : ForkedBeaconState preset}
       · simp only [nxtKeys, same.2.1]
     | slot ok => exact advanceSlotAcross_committees ok altair midAltair
 
-/-- Inside one period of sync committees, from Altair, the keys of the current committee stay. -/
+/-- Inside one sync committee period, before PQ, the keys of the current committee stay. -/
 theorem Run.currentSyncCommittee_eq_of_same_period {x y : ForkedBeaconState preset}
     (tail : Run config checks x y)
     (same : (getCurrentEpoch y.state).toNat / max 1 preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat =
       (getCurrentEpoch x.state).toNat / max 1 preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat)
-    (altair : .altair ≤ y.fork) (altair' : .altair ≤ x.fork) :
-    (y.state.currentSyncCommittee altair).value.pubkeys.toList =
-      (x.state.currentSyncCommittee altair').value.pubkeys.toList :=
-  ((tail.committees_of_periods altair altair').1 same).1
+    (altair : .altair ≤ y.fork) (altair' : .altair ≤ x.fork) (early : y.fork < .pq) :
+    (y.state.currentSyncCommittee ⟨altair, early⟩).value.pubkeys.toList =
+      (x.state.currentSyncCommittee
+        ⟨altair', Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early⟩
+        ).value.pubkeys.toList :=
+  ((tail.committees_of_periods _ _).1 same).1
 
 /-- Across one sync-period boundary, the current sync committee is the next one of the start. -/
 theorem Run.currentSyncCommittee_eq_nextSyncCommittee_of_next_period
@@ -1572,10 +1647,135 @@ theorem Run.currentSyncCommittee_eq_nextSyncCommittee_of_next_period
     (syncPeriod : preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD ≠ 0)
     (next : (getCurrentEpoch y.state).toNat / max 1 preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat =
       (getCurrentEpoch x.state).toNat / max 1 preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat + 1)
-    (altair : .altair ≤ y.fork) (altair' : .altair ≤ x.fork) :
-    (y.state.currentSyncCommittee altair).value.pubkeys.toList =
-      (x.state.nextSyncCommittee altair').value.pubkeys.toList :=
-  (tail.committees_of_periods altair altair').2
+    (altair : .altair ≤ y.fork) (altair' : .altair ≤ x.fork) (early : y.fork < .pq) :
+    (y.state.currentSyncCommittee ⟨altair, early⟩).value.pubkeys.toList =
+      (x.state.nextSyncCommittee
+        ⟨altair', Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early⟩
+        ).value.pubkeys.toList :=
+  (tail.committees_of_periods _ _).2
     (fun zero => syncPeriod (UInt64.toNat_inj.mp (by rw [UInt64.toNat_zero]; exact zero))) next
+
+/-! ### Activation past the Altair fork epoch -/
+
+/-- The upgrade to Altair is due only at the Altair fork epoch. -/
+private theorem epoch_of_upgradeDue_phase0 {state : BeaconState preset .phase0}
+    (due : upgradeDue config ⟨.phase0, state⟩ = true) :
+    getCurrentEpoch state = config.ALTAIR_FORK_EPOCH := by
+  simp only [upgradeDue, Config.nextConsensusFork, Option.any_some, Bool.and_eq_true,
+    beq_iff_eq] at due
+  exact due.2
+
+/-- The upgrades at a slot keep its slot and the keys of the current sync committee.
+
+The exception is the upgrade to Altair, which draws the first committees at its fork epoch. -/
+private theorem processUpgrades_currentKeys {u y : ForkedBeaconState preset}
+    (ok : processUpgrades config checks u = .ok y) :
+    y.state.slot = u.state.slot ∧
+      ∀ a : .altair ≤ y.fork ∧ y.fork < .pq,
+        (∃ a' : .altair ≤ u.fork ∧ u.fork < .pq,
+          (y.state.currentSyncCommittee a).value.pubkeys.toList =
+            (u.state.currentSyncCommittee a').value.pubkeys.toList) ∨
+        getCurrentEpoch y.state = config.ALTAIR_FORK_EPOCH := by
+  refine processUpgrades_induction_due
+    (property := fun p => p.state.slot = u.state.slot ∧
+      ∀ a : .altair ≤ p.fork ∧ p.fork < .pq,
+        (∃ a' : .altair ≤ u.fork ∧ u.fork < .pq,
+          (p.state.currentSyncCommittee a).value.pubkeys.toList =
+            (u.state.currentSyncCommittee a').value.pubkeys.toList) ∨
+        getCurrentEpoch p.state = config.ALTAIR_FORK_EPOCH)
+    (fun {pre post} due held stepOk => ?_) ⟨rfl, fun a => .inl ⟨a, rfl⟩⟩ ok
+  have slot := (upgradeFrame_upgradeNext stepOk).slot
+  have epoch : getCurrentEpoch post.val.state = getCurrentEpoch pre.state := by
+    simp only [getCurrentEpoch, slot]
+  refine ⟨slot.trans held.1, fun a => ?_⟩
+  by_cases altair : .altair ≤ pre.fork
+  · -- From Altair, an upgrade carries the keys of both committees.
+    have a' : .altair ≤ pre.fork ∧ pre.fork < .pq :=
+      ⟨altair, Nat.lt_trans post.property a.2⟩
+    rw [((SyncCommitteeKeys.upgradeNextStep (P := fun _ => True) (fun _ _ _ _ => trivial)
+      stepOk).2 a a').1, epoch]
+    exact held.2 a'
+  · -- The only upgrade before Altair is the upgrade to Altair, due at its fork epoch.
+    obtain ⟨fork, state⟩ := pre
+    cases fork
+    case phase0 =>
+      exact .inr (epoch.trans (epoch_of_upgradeDue_phase0 due))
+    all_goals first
+      | exact absurd (by dsimp only; decide) altair
+      | (simp only [Consensus.upgradeNext] at stepOk; cases stepOk)
+
+/-- Past the Altair fork epoch, each key of the current sync committee is activated by the epoch.
+
+The keys drawn at the upgrade to Altair activate at most one epoch after its fork epoch.
+
+Each later current committee was the next one before the epoch began, and activates by it. -/
+theorem Run.syncCommittee_activation_settled {g x : ForkedBeaconState preset}
+    (run : Run config checks g x)
+    (genesis : Genesis (config := config) (checks := checks) g)
+    (during : .altair ≤ x.fork ∧ x.fork < .pq)
+    (settled : config.ALTAIR_FORK_EPOCH.toNat < (getCurrentEpoch x.state).toNat) :
+    ∀ key ∈ (x.state.currentSyncCommittee during).value.pubkeys.toList,
+      ∃ (i : Nat) (v : Validator), x.state.validators.data[i]? = some v ∧ v.pubkey = key ∧
+        v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧
+        v.activationEpoch.toNat ≤ (getCurrentEpoch x.state).toNat := by
+  revert during settled
+  induction run with
+  | nil =>
+    intro during
+    exact (Nat.not_le_of_lt genesis.before during.1).elim
+  | @snoc middle last pre step ih =>
+    intro during settled key member
+    have within : PqUncrossed middle.fork last.fork := .inl during.2
+    -- The step keeps the keys of the registry and the lifecycle of each validator.
+    have keys := (validatorKeys_prefix_and_distinct_of_chainSteps
+      (.single step.chainStep) within).1
+    have life := RegistryLifecycle.chainStep step.chainStep within
+    have held := pre.syncCommitteeProvenance (P := fun _ => True) genesis
+      (fun _ _ _ _ => trivial)
+    -- A key activated by the epoch of `last` at `middle` stays so at `last`.
+    have carry : (∃ (i : Nat) (v : Validator), middle.state.validators.data[i]? = some v ∧
+        v.pubkey = key ∧ v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧
+        v.activationEpoch.toNat ≤ (getCurrentEpoch last.state).toNat) →
+        ∃ (i : Nat) (v : Validator), last.state.validators.data[i]? = some v ∧
+          v.pubkey = key ∧ v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧
+          v.activationEpoch.toNat ≤ (getCurrentEpoch last.state).toNat :=
+      assigned_key_transfer (fun e => e.toNat ≤ (getCurrentEpoch last.state).toNat) keys life key
+    apply carry
+    cases step with
+    | block engine signed _ ok =>
+      obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps ok
+      -- A block keeps the committees and the epoch.
+      rw [congrFun (SameSyncCommittees.processBlock blockRun.processedOk).1 during] at member
+      simp only [getCurrentEpoch, (frame_processBlock blockRun.processedOk).slot] at settled ⊢
+      exact ih during settled key member
+    | slot ok =>
+      obtain ⟨advanced, slotOk, upgrades⟩ := bind_ok_iff.mp ok
+      obtain ⟨slot, carried⟩ := processUpgrades_currentKeys upgrades
+      have epoch : getCurrentEpoch last.state = getCurrentEpoch advanced := by
+        simp only [getCurrentEpoch, slot]
+      -- The upgrade to Altair runs at its fork epoch, so it is not this one.
+      obtain ⟨a', same⟩ := (carried during).resolve_right fun altairEpoch => by
+        rw [altairEpoch] at settled
+        exact Nat.lt_irrefl _ settled
+      rw [same] at member
+      dsimp only at member a'
+      rw [epoch]
+      rw [epoch] at settled
+      obtain ⟨current, next, -⟩ := held a'
+      rcases (SyncCommitteeKeys.advanceSlotStep (P := fun _ => True) (fun _ _ _ _ => trivial)
+          slotOk).2 with ⟨stays, kept⟩ |
+        ⟨ahead, inside, boundary⟩
+      · -- Within an epoch, the committee and the epoch stay.
+        rw [congrFun kept.1 a'] at member
+        rw [stays] at settled ⊢
+        exact ih a' settled key member
+      · -- Into a new epoch, the committee was the current or the next one, drawn by then.
+        rw [ahead]
+        by_cases start : (getCurrentEpoch advanced).toNat %
+            preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD.toNat = 0
+        · rw [boundary start a'] at member
+          exact next key member
+        · rw [congrFun (inside start).1 a'] at member
+          exact current key member
 
 end EthLib.Consensus

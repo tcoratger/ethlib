@@ -2,6 +2,7 @@ module
 
 public import EthLib.Consensus.Proofs.Transition.Committees
 public import EthLib.Consensus.Proofs.Transition.ForkBoundary
+public import EthLib.Consensus.Proofs.Transition.Totality.UpgradePq
 public import EthLib.Consensus.Proofs.Transition.Totality.Upgrades
 
 /-!
@@ -26,8 +27,8 @@ variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 
 They are those of the totality theorem of that upgrade.
 
-A fork with no next fork, such as Heze, is never ready, since its upgrade always fails. -/
-def UpgradeReady (forked : ForkedBeaconState preset) : Prop :=
+A fork with no next fork, such as PQ, is never ready, since its upgrade always fails. -/
+def UpgradeReady (config : Config) (forked : ForkedBeaconState preset) : Prop :=
   match forked with
   | ⟨.phase0, pre⟩ =>
     (getCurrentEpoch pre).toNat + 1 + preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64 ∧
@@ -36,7 +37,7 @@ def UpgradeReady (forked : ForkedBeaconState preset) : Prop :=
       ∀ attestation ∈ (pre.previousEpochAttestations (by decide)).data.toList,
         (∃ flags, getAttestationParticipationFlagIndices pre attestation.data
             attestation.inclusionDelay pre.latestBlockHeader.slot = .ok flags) ∧
-          ∃ attesters, getPendingAttestingIndices pre attestation = .ok attesters
+          ∃ attesters, getPendingAttestingIndices config pre attestation = .ok attesters
   | ⟨.altair, _⟩ => True
   | ⟨.bellatrix, _⟩ => True
   | ⟨.shapella, _⟩ => True
@@ -60,16 +61,17 @@ def UpgradeReady (forked : ForkedBeaconState preset) : Prop :=
         preset.SLOTS_PER_EPOCH.toNat ≤ 2 ^ 64 ∧
       preset.SLOTS_PER_EPOCH ≠ 0 ∧
       (∀ offset ≤ preset.MIN_SEED_LOOKAHEAD.toNat,
-        PtcDrawable pre (getCurrentEpoch pre + offset.toUInt64)) ∧
+        PtcDrawable config pre (getCurrentEpoch pre + offset.toUInt64)) ∧
       pendingAmount (pre.pendingDeposits (by decide)).data.toList < 2 ^ 64
   | ⟨.glamsterdam, _⟩ => True
+  | ⟨.hegota, pre⟩ => PqUpgradeReady config pre
   | _ => False
 
 /-- The upgrade to the next fork succeeds under the conditions of that upgrade. -/
 theorem upgradeNext_exists_ok {forked : ForkedBeaconState preset}
     -- The upgrade to Electra divides by the churn quotient.
     (quotient : forked.fork = .dencun → config.CHURN_LIMIT_QUOTIENT ≠ 0)
-    (ready : UpgradeReady forked) : ∃ next, upgradeNext config checks forked = .ok next := by
+    (ready : UpgradeReady config forked) : ∃ next, upgradeNext config checks forked = .ok next := by
   obtain ⟨fork, pre⟩ := forked
   cases fork with
   | phase0 =>
@@ -102,6 +104,9 @@ theorem upgradeNext_exists_ok {forked : ForkedBeaconState preset}
       upgradeToHeze_ok_iff.mpr rfl
     exact ⟨⟨⟨.hegota, upgradeHezeFields config pre⟩, (by decide : Fork.glamsterdam < .hegota)⟩,
       by simp [upgradeNext, ok]⟩
+  | hegota =>
+    obtain ⟨post, ok⟩ := upgradeToPq_exists_ok ready
+    exact ⟨⟨⟨.pq, post⟩, (by decide : Fork.hegota < .pq)⟩, by simp [upgradeNext, ok]⟩
   | _ => exact ready.elim
 
 /-- The upgrades due at a slot succeed, and keep a property, when each due upgrade does.

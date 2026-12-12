@@ -94,7 +94,7 @@ theorem SigningContextKept.of_chainSteps {first last : BeaconState preset fork}
       ⟨Nat.le_of_lt (Nat.lt_of_le_of_lt holds.1 post.property),
         fun same => absurd (same ▸ post.property) (Nat.not_lt_of_le holds.1)⟩)
     steps ⟨Nat.le_refl _, fun _ => rfl⟩
-  exact ⟨(validatorKeys_prefix_and_distinct_of_chainSteps steps).1, versions.2 rfl,
+  exact ⟨(validatorKeys_prefix_and_distinct_of_chainSteps steps (.refl _)).1, versions.2 rfl,
     genesisValidatorsRoot_chainSteps steps⟩
 
 /-- A state at which a block runs an attestation follows the state before the block by a run.
@@ -120,16 +120,18 @@ theorem runKept_attestationsPrefix {block : BeaconBlock preset fork}
 
 Both keep what a signature check reads in that common state.
 
-The signers must be in the registry of that common state. -/
+The signers must be in the registry of that common state.
+
+It holds before PQ, while attestations carry a BLS signature. -/
 theorem SigningContextKept.isValidIndexedAttestation {common one other : BeaconState preset fork}
-    {indexed : IndexedAttestation preset fork}
+    {indexed : IndexedAttestation preset fork} (before : fork < .pq)
     (toOne : SigningContextKept common one) (toOther : SigningContextKept common other)
     -- The signers are in the registry of the common state.
     (inside : ∀ index ∈ indexed.attestingIndices.data.toList,
       index.toNat < common.validators.data.size)
     (valid : isValidIndexedAttestation config checks one indexed = .ok true) :
     isValidIndexedAttestation config checks other indexed = .ok true :=
-  isValidIndexedAttestation_of_common_keys valid toOne.keys toOther.keys
+  isValidIndexedAttestation_of_common_keys before valid toOne.keys toOther.keys
     (toOther.forkVersions.trans toOne.forkVersions.symm)
     (toOther.genesisValidatorsRoot.trans toOne.genesisValidatorsRoot.symm) inside
 
@@ -141,10 +143,12 @@ Its target must be the epoch of its slot.
 
 That epoch must be within the lookahead of the common state, and its activity fixed there.
 
-Each run must also end before the mix of that epoch's seed is rewritten. -/
-theorem RunKept.attestationChecks (electra : .pectra ≤ fork)
+Each run must also end before the mix of that epoch's seed is rewritten.
+
+It holds before PQ, while attestations carry a BLS signature. -/
+theorem RunKept.attestationChecks (electra : .pectra ≤ fork) (before : fork < .pq)
     {common one other : BeaconState preset fork}
-    {attestation : Attestation preset fork}
+    {attestation : Attestation preset fork} {proof : Since .pq fork (AttestationProof preset)}
     -- Both runs start at the common state and keep its signing context.
     (oneRun : RunKept common one) (otherRun : RunKept common other)
     (oneContext : SigningContextKept common one) (otherContext : SigningContextKept common other)
@@ -162,20 +166,20 @@ theorem RunKept.attestationChecks (electra : .pectra ≤ fork)
         preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     -- The target is the epoch of the slot.
     (slotEpoch : attestation.data.target.epoch = computeEpochAtSlot preset attestation.data.slot)
-    (checked : checkAttestationCommittees one attestation = .ok ())
-    (valid : ∃ indexed, getIndexedAttestation one attestation = .ok indexed ∧
+    (checked : checkAttestationCommittees config one attestation = .ok ())
+    (valid : ∃ indexed, getIndexedAttestation config one attestation proof = .ok indexed ∧
       isValidIndexedAttestation config checks one indexed = .ok true) :
-    checkAttestationCommittees other attestation = .ok () ∧
-      ∃ indexed, getIndexedAttestation other attestation = .ok indexed ∧
+    checkAttestationCommittees config other attestation = .ok () ∧
+      ∃ indexed, getIndexedAttestation config other attestation proof = .ok indexed ∧
         isValidIndexedAttestation config checks other indexed = .ok true := by
   obtain ⟨kept, count⟩ := oneRun.committees_agree otherRun final fixed oneInRing otherInRing
   refine ⟨kept.checkAttestationCommittees electra count slotEpoch checked, ?_⟩
   obtain ⟨indexed, indexedOk, validOk⟩ := valid
   -- Both runs read the attesters of the common state, so the indexed form is the same.
-  have oneAttesters := oneRun.getAttestingIndices_eq final fixed oneInRing
-  have otherAttesters := otherRun.getAttestingIndices_eq final fixed otherInRing
-  have sameIndexed : getIndexedAttestation other attestation =
-      getIndexedAttestation one attestation := by
+  have oneAttesters := oneRun.getAttestingIndices_eq (config := config) final fixed oneInRing
+  have otherAttesters := otherRun.getAttestingIndices_eq (config := config) final fixed otherInRing
+  have sameIndexed : getIndexedAttestation config other attestation proof =
+      getIndexedAttestation config one attestation proof := by
     simp only [getIndexedAttestation, oneAttesters, otherAttesters]
   obtain ⟨attesters, attestersOk, signers⟩ := getAttestingIndices_of_getIndexedAttestation indexedOk
   rw [oneAttesters] at attestersOk
@@ -187,6 +191,6 @@ theorem RunKept.attestationChecks (electra : .pectra ≤ fork)
     exact lt_size_of_mem_getActiveValidatorIndices
       (mem_getActiveValidatorIndices_of_getAttestingIndices attestersOk member)
   exact ⟨indexed, sameIndexed.trans indexedOk,
-    SigningContextKept.isValidIndexedAttestation oneContext otherContext inside validOk⟩
+    SigningContextKept.isValidIndexedAttestation before oneContext otherContext inside validOk⟩
 
 end EthLib.Consensus

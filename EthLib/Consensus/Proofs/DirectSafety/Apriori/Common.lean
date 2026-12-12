@@ -65,8 +65,9 @@ theorem composition_conditional_of_call_ledger
         start guard
       have second := derived g x b shared right genesis parameters caps aligned twoSlots earlyB _
         start guard
-      rcases accountable_safety shared left right parameters genesis enoughA enoughB ordered
-        conflict with bound | hashes
+      rcases accountable_safety_of_lt_pq shared left right parameters genesis
+          (Nat.lt_trans earlyA (by decide)) (Nat.lt_trans earlyB (by decide)) enoughA enoughB
+          ordered conflict with bound | hashes
       · exact .inl (bound.trans (Nat.add_le_add_left
           (Nat.mul_le_mul_left 2 (max_le first second)) _))
       · exact .inr hashes
@@ -74,7 +75,8 @@ theorem composition_conditional_of_call_ledger
       exact .inl (by omega)
   · intro g x a b shared left right parameters genesis caps aligned _delay twoSlots
       earlyA earlyB _start enoughA enoughB ordered conflict guard
-    rcases transfer shared left right parameters genesis enoughA enoughB ordered conflict with
+    rcases transfer shared left right parameters genesis (Nat.lt_trans earlyA (by decide))
+        (Nat.lt_trans earlyB (by decide)) enoughA enoughB ordered conflict with
       ⟨one, two, lowerOne, upperOne, lowerTwo, upperTwo, bound⟩ | hashes
     · refine .inl ⟨one, two, lowerOne, upperOne, lowerTwo, upperTwo, ?_⟩
       let cutoff := min one.targetEpoch two.targetEpoch
@@ -83,7 +85,11 @@ theorem composition_conditional_of_call_ledger
       have missing : c ∩ recentKeys one.state.state = ∅ ∧
           c ∩ recentKeys two.state.state = ∅ := by
         by_cases later : (getCurrentEpoch x.state).toNat < cutoff
-        · exact absence shared left right genesis parameters one two later
+        · exact absence shared left right genesis parameters
+            (.inl (Nat.lt_trans earlyA (by decide))) (.inl (Nat.lt_trans earlyB (by decide)))
+            (shared.not_legacyKeyCollision_of_lt_pq (Nat.lt_of_le_of_lt
+              (fork_le_of_chainSteps left.chainSteps) (Nat.lt_trans earlyA (by decide))))
+            one two later
         · have empty : c = ∅ := by simp [c, exitedBefore, cutoff, Nat.le_of_not_gt later]
           simp [empty]
       have ledger := callLedger shared left right parameters genesis caps aligned twoSlots
@@ -121,6 +127,7 @@ theorem selected_call_commonLedgerWith {g x y : ForkedBeaconState preset} {gloas
     (caps : CapOrder preset) (aligned : MaxEffectiveBalancesAligned preset)
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat) (flag : gloas = false → y.fork < .glamsterdam)
     (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (pq : PqGuard shared tail)
     (high low : Nat) (guard : aprioriGuardAtWith config gloas x high)
     (starts : x.state.slot.toNat ≤ low * preset.SLOTS_PER_EPOCH.toNat)
     (call : QuorumCall (shared.append tail))
@@ -143,7 +150,8 @@ theorem selected_call_commonLedgerWith {g x y : ForkedBeaconState preset} {gloas
     ⟨genesis, parameters, caps, aligned,
       fun off => Nat.lt_of_le_of_lt (fork_le_of_chainSteps steps) (flag off), bounded, guard,
       fun later => (registryGrows_of_chainSteps steps).trans
-        (small (Nat.le_trans later (fork_le_of_chainSteps steps)))⟩
+        (small (Nat.le_trans later (fork_le_of_chainSteps steps))),
+      pq.before pre ((Run.nil.snoc (.slot call.advanced)).append post)⟩
   rw [cached.2.2.1] at absent
   have read := ledger call.before shared pre high support twoSlots cutoff absent cutoffLe
   simpa only [cached.2.2.2, commonSlashed, cached.2.1] using read
@@ -168,7 +176,9 @@ theorem selected_call_commonLedger {g x y : ForkedBeaconState preset}
   selected_call_commonLedgerWith (gloas := false)
     (fun z shared tail high supported => ledger z shared tail high supported.toSupported)
     shared tail parameters genesis caps aligned twoSlots (fun _ => early)
-    (registry_small_of_early early) high low guard starts call lower upper cutoff cutoffLe absent
+    (registry_small_of_early early) (.of_lt_pq (Nat.lt_trans early (by decide))) high low guard
+    starts call
+    lower upper cutoff cutoffLe absent
 
 /-- A successful checked active-index read identifies the validator behind every selected key. -/
 private theorem cached_active_member {fork : Fork} {s : BeaconState preset fork}
@@ -189,6 +199,7 @@ private theorem selected_call_absence {g x y : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g)
     (parameters : Parameters preset) (call : QuorumCall (shared.append tail))
+    (within : PqUncrossed x.fork y.fork) (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     (cutoff : Nat) (later : (getCurrentEpoch x.state).toNat < cutoff)
     (lower : cutoff ≤ call.target.epoch.toNat) :
     exitedBefore x cutoff ∩ recentKeys call.cached = ∅ := by
@@ -196,10 +207,13 @@ private theorem selected_call_absence {g x y : ForkedBeaconState preset}
   have starts : x.state.slot.toNat ≤ cutoff * preset.SLOTS_PER_EPOCH.toNat := by
     apply Nat.le_of_lt ((Nat.div_lt_iff_lt_mul positive).mp ?_)
     simpa only [getCurrentEpoch_toNat] using later
-  obtain ⟨pre, _, _⟩ := tail.contains_split (.slot call.advanced)
+  obtain ⟨pre, post, _⟩ := tail.contains_split (.slot call.advanced)
     (call_after_reference shared tail parameters cutoff starts call lower)
+  have unique := call.toEpochCall.pubkeysDistinct_of_keys genesis
+    (shared.not_legacyKeyCollision_append tail keys within)
+  have within : PqUncrossed x.fork call.before.fork := within.prefix (Nat.le_trans
+    (Step.slot call.advanced).chainStep.fork_le (fork_le_of_chainSteps post.chainSteps))
   obtain ⟨_, _, _, _, validators, _⟩ := call.toEpochCall.selected_prefix
-  have unique := call.toEpochCall.pubkeysDistinct genesis
   have epochLower : cutoff ≤ (getCurrentEpoch call.cached).toNat := by
     have target := call.targetEpoch
     cases current : call.current <;>
@@ -241,9 +255,9 @@ private theorem selected_call_absence {g x y : ForkedBeaconState preset}
     have farNat : (UInt64.ofNat (2 ^ 64 - 1)).toNat = 2 ^ 64 - 1 := by decide
     rw [farNat] at exited
     omega
-  obtain ⟨v, read, life⟩ := pre.registryLifecycle.validators i old found
+  obtain ⟨v, read, life⟩ := (pre.registryLifecycle within).validators i old found
   obtain ⟨w, wRead, keySame⟩ := validators_getElem?_of_validatorKeys_prefix
-    (validatorKeys_prefix_and_distinct_of_chainSteps pre.chainSteps).1 found
+    (validatorKeys_prefix_and_distinct_of_chainSteps pre.chainSteps within).1 found
   have equal : w = v := Option.some.inj (wRead.symm.trans read)
   have keyV : v.pubkey = key := equal ▸ keySame.trans oldKey
   have cachedRead : call.cached.validators.data[i]? = some v := by simpa [validators] using read
@@ -272,20 +286,24 @@ private theorem selected_call_absence {g x y : ForkedBeaconState preset}
 
 theorem cachedAbsence_proved :
     CachedAbsenceProducer (preset := preset) (config := config) (checks := checks) := by
-  intro g x a b shared left right genesis parameters one two later
+  intro g x a b shared left right genesis parameters withinA withinB keys one two later
   have selected (call : EitherCall (shared.append left) (shared.append right))
       (lower : min one.targetEpoch two.targetEpoch ≤ call.targetEpoch) :
       exitedBefore x (min one.targetEpoch two.targetEpoch) ∩ recentKeys call.state.state = ∅ := by
     cases call with
-    | inl call => exact selected_call_absence shared left genesis parameters call _ later lower
-    | inr call => exact selected_call_absence shared right genesis parameters call _ later lower
+    | inl call =>
+      exact selected_call_absence shared left genesis parameters call withinA keys _ later lower
+    | inr call =>
+      exact selected_call_absence shared right genesis parameters call withinB keys _ later lower
   exact ⟨selected one (Nat.min_le_left _ _), selected two (Nat.min_le_right _ _)⟩
 
 /-- The selected conflicting quorums transfer any reduced unslashed reference through the core. -/
 theorem reducedTransfer_proved :
     ReducedTransferProducer (preset := preset) (config := config) (checks := checks) := by
-  intro g x a b shared left right parameters genesis enoughA enoughB ordered conflict
-  rcases accountable_safety_at_calls_reference shared left right parameters genesis
+  intro g x a b shared left right parameters genesis earlyA earlyB enoughA enoughB ordered conflict
+  rcases accountable_safety_at_calls_reference shared left right parameters genesis (.inl earlyA)
+      (.inl earlyB) (shared.not_legacyKeyCollision_of_lt_pq
+        (Nat.lt_of_le_of_lt (fork_le_of_chainSteps left.chainSteps) earlyA))
       b.state.finalizedCheckpoint enoughA enoughB (.inr (.inr rfl)) ordered conflict
       (fun e f => unslashedKeys x.state \ exitedBefore x (min e f))
       (fun _ _ => Finset.sdiff_subset) with
@@ -590,12 +608,13 @@ private theorem NewCohortCuts.boundary_keys {x y : ForkedBeaconState preset}
     {tail : Run config checks x y} {high : Nat} {ledger : LedgerCuts tail}
     (cuts : NewCohortCuts tail high ledger)
     (uniqueX : PubkeysDistinct x.state) (uniqueY : PubkeysDistinct y.state)
-    (indexable : x.state.RegistryIndexable) :
+    (indexable : x.state.RegistryIndexable) (within : PqUncrossed x.fork y.fork) :
     ∃ keys : Finset BLSPubkey,
       keys ⊆ (recentKeys y.state \ previousOnly x) ∩ unslashedKeys x.state ∧
       ∑ i ∈ cuts.boundary, (effectiveAt y i - effectiveAt x i) =
         ∑ k ∈ keys, (effectiveWeight y.state k - effectiveWeight x.state k) := by
-  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1
+  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps
+    within).1
   have reads (i : Nat) (member : i ∈ cuts.boundary) : ∃ v w,
       x.state.validators.data[i]? = some v ∧ y.state.validators.data[i]? = some w ∧
       w.pubkey = v.pubkey ∧ isActiveValidator v (getCurrentEpoch x.state) = true ∧
@@ -649,18 +668,18 @@ private theorem NewCohortCuts.boundary_keys {x y : ForkedBeaconState preset}
 
 The sum is within twice the new-boundary term of the drift with the Gloas flag `gloas`.
 
-The registry at `x` must fit 64-bit indices. -/
+The registry at `x` must fit 64-bit indices, and the branch must not cross the upgrade to PQ. -/
 theorem nonreference_boundary_leWith {x y : ForkedBeaconState preset}
     {tail : Run config checks x y} {high : Nat} {ledger : LedgerCuts tail}
     (cuts : NewCohortCuts tail high ledger)
     (uniqueX : PubkeysDistinct x.state) (uniqueY : PubkeysDistinct y.state)
-    (indexable : x.state.RegistryIndexable) (gloas : Bool)
+    (indexable : x.state.RegistryIndexable) (within : PqUncrossed x.fork y.fork) (gloas : Bool)
     (funded : gainWithoutPreviousOnly x y ≤ gainBudgetWith (config := config) gloas x high) :
     2 * (Models.stake (effectiveWeight y.state) (newBoundary x y) +
       ∑ i ∈ cuts.boundary, (effectiveAt y i - effectiveAt x i)) ≤
     2 * max (windowEdgeLoadWith (config := config) gloas x high)
       (gainBudgetWith (config := config) gloas x high) := by
-  obtain ⟨keys, inside, same⟩ := cuts.boundary_keys uniqueX uniqueY indexable
+  obtain ⟨keys, inside, same⟩ := cuts.boundary_keys uniqueX uniqueY indexable within
   have gain := nonreference_boundary_gain_le keys inside
   have right := le_max_right (windowEdgeLoadWith (config := config) gloas x high)
     (gainBudgetWith (config := config) gloas x high)
@@ -681,7 +700,8 @@ theorem nonreference_boundary_le {x y : ForkedBeaconState preset}
     2 * max (windowEdgeLoad (config := config) x high) (gainBudget (config := config) x high) :=
   nonreference_boundary_leWith cuts uniqueX uniqueY
     (BeaconState.RegistryWithinLimit.indexable (x.state.validators.size_le
-      (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early))) false funded
+      (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early)))
+    (.inl (Nat.lt_trans early (by decide))) false funded
 end
 
 /-- Before Electra, this is the penalty bound of a branch with every floor proved.
@@ -1008,7 +1028,7 @@ private theorem futureCover_queueConsolidation {x : ForkedBeaconState preset} {f
   obtain ⟨_, slot, _, _, _, _, atSource, others⟩ := queueConsolidation_facts found ok
   have epoch : getCurrentEpoch t = getCurrentEpoch s := by simp only [getCurrentEpoch, slot]
   refine futureCover_mono (u := ⟨fork, s⟩) ?_ (fun _ => Nat.le_refl _) future
-  intro k w read waiting clean notExited
+  intro k w read waiting ahead clean notExited
   by_cases same : k = sourceIndex.toNat
   · -- The source activated by the current epoch, so it is not waiting.
     subst same
@@ -1017,7 +1037,7 @@ private theorem futureCover_queueConsolidation {x : ForkedBeaconState preset} {f
     simp only [epoch] at waiting
     exact absurd active.1 (UInt64.not_le.mpr waiting)
   · have before : s.validators.data[k]? = some w := (others k same) ▸ read
-    refine ⟨w, before, epoch ▸ waiting, clean, notExited, rfl, ?_⟩
+    refine ⟨w, before, epoch ▸ waiting, epoch ▸ ahead, clean, notExited, rfl, ?_⟩
     simp [effectiveAt, read, before]
 
 /-- The reserved replay of one consolidation request of a block.
@@ -1281,11 +1301,11 @@ theorem oldBoundary_leWith {g x y : ForkedBeaconState preset} {gloas : Bool}
             decide (v.exitEpoch.toNat = (getCurrentEpoch y.state).toNat))
         then effectiveAt x i else 0) ≤
     previousOnlyStake x + 2 * adjacentExitStake x (driftHorizon x high) := by
-  obtain ⟨genesis, _, _, _, _, endEpoch, guard, _⟩ := supported
+  obtain ⟨genesis, _, _, _, _, endEpoch, guard, _, pq⟩ := supported
   -- Each position of the registry of `x` fits 64 bits.
   have xIndexable := (run_justified_separated shared genesis).1.registryIndexable
-  have uniqueX := shared.pubkeysDistinct genesis
-  have uniqueY := (shared.append tail).pubkeysDistinct genesis
+  have uniqueX := shared.pubkeysDistinct_of_keys genesis pq.sharedKeys
+  have uniqueY := (shared.append tail).pubkeysDistinct_of_keys genesis pq.2.1
   have epochs := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps tail.chainSteps)
   set E := (getCurrentEpoch x.state).toNat with hE
   set Ey := (getCurrentEpoch y.state).toNat with hEy
@@ -1338,15 +1358,18 @@ theorem oldBoundary_leWith {g x y : ForkedBeaconState preset} {gloas : Bool}
     obtain ⟨recentY, only⟩ := Finset.mem_inter.mp member
     obtain ⟨before, notNow⟩ := Finset.mem_sdiff.mp only
     have unslashedX : ¬ SlashedAt x.state k := fun slashed =>
-      (Finset.mem_filter.mp recentY).2 (slashedAt_forward tail slashed)
+      (Finset.mem_filter.mp recentY).2
+        (slashedAt_forward tail slashed pq.1)
     have recentX : k ∈ recentKeys x.state :=
       Finset.mem_filter.mpr ⟨Finset.mem_union_right _ before, unslashedX⟩
-    have same := recent_inactive_same_epoch_any_fork shared tail genesis twoSlots
+    have same := recent_inactive_same_epoch_any_fork shared tail genesis twoSlots pq.1
+      pq.sharedKeys
       (Finset.mem_sdiff.mpr ⟨Finset.mem_inter.mpr ⟨recentY, recentX⟩, notNow⟩)
     refine ⟨congrArg UInt64.toNat same, ?_⟩
     obtain ⟨i, old, found, keyEq, _⟩ := (mem_keysAt_epoch_of_indexable xIndexable _ k).mp before
     obtain ⟨v, current, vKey⟩ := validators_getElem?_of_validatorKeys_prefix
-      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1 found
+      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps
+        pq.1).1 found
     have inside := (Array.getElem?_eq_some_iff.mp found).1
     have bound : effectiveAt y i ≤ effectiveAt x i := by
       rcases (guarded_fork_regime (shared.append tail) genesis high endEpoch guard).2 with
@@ -1825,14 +1848,16 @@ theorem derivedProducer_of_stateWith {g x y : ForkedBeaconState preset} {gloas :
     (state : ∀ {u : ForkedBeaconState preset},
       StateProducerWith (config := config) (checks := checks) (g := g) (x := x) (y := u) gloas) :
     DerivedProducerWith (config := config) (checks := checks) (g := g) (x := x) (y := y) gloas := by
-  intro shared tail genesis parameters caps aligned twoSlots flag small high startEpoch guard
+  intro shared tail genesis parameters caps aligned twoSlots flag small pqGuard high startEpoch
+    guard
   exact derivedDrift_le_of_prefixes high startEpoch
     (fun _ => driftWith (config := config) gloas x high) (fun _ _ _ => Nat.le_refl _)
     (fun pre post within => state shared pre high
       ⟨genesis, parameters, caps, aligned,
         fun off => Nat.lt_of_le_of_lt (fork_le_of_chainSteps post.chainSteps) (flag off), within,
         guard, fun later => (registryGrows_of_chainSteps post.chainSteps).trans
-          (small (Nat.le_trans later (fork_le_of_chainSteps post.chainSteps)))⟩
+          (small (Nat.le_trans later (fork_le_of_chainSteps post.chainSteps))),
+        pqGuard.before pre post⟩
       twoSlots)
     tail
 
@@ -1851,7 +1876,8 @@ theorem derivedProducer_of_state {g x y : ForkedBeaconState preset}
   exact derivedProducer_of_stateWith (gloas := false)
     (fun shared tail high supported => state shared tail high supported.toSupported)
     shared tail genesis parameters caps aligned twoSlots (fun _ => early)
-    (registry_small_of_early early) high startEpoch guard
+    (registry_small_of_early early) (.of_lt_pq (Nat.lt_trans early (by decide))) high startEpoch
+    guard
 
 section
 
@@ -1868,16 +1894,21 @@ The frame tags the actual pending queue at `x`, one initial tag per entry.
 
 No initial tag is fresh, so the assignment cut holds for any rounding.
 
-The initial ownership covers the endpoint and the future effective balances at `x`. -/
+The initial ownership covers the endpoint and the future effective balances at `x`.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of Keccak-256. -/
 theorem reservedFrame_initial {g x : ForkedBeaconState preset}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
-    (high : Nat) (electraX : .pectra ≤ x.fork) (rounding : Nat → Nat) :
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys) (high : Nat) (electraX : .pectra ≤ x.fork)
+    (rounding : Nat → Nat) :
     ∃ owned : Ownership, OwnedInitial x high owned ∧
       ReservedFrame (config := config) (checks := checks) x high rounding x x
         (getCurrentEpoch x.state) (getCurrentEpoch x.state)
         (initialTags (x.state.pendingConsolidations electraX).data.toList) owned owned ∧
       EndpointCoverAll x x owned ∧ FutureEffectiveCover x x owned := by
-  obtain ⟨_, rfl, initial, reserve⟩ := initialOwnership_exists shared genesis high
+  obtain ⟨_, rfl, initial, reserve⟩ := initialOwnership_exists shared genesis keys high
   have queueEq : pendingQueue x = (x.state.pendingConsolidations electraX).data.toList := by
     simp only [pendingQueue, fundingSources, electraX, ↓reduceDIte]
   have erasure : QueueErasure (initialTags (x.state.pendingConsolidations electraX).data.toList)
@@ -1892,7 +1923,8 @@ theorem reservedFrame_initial {g x : ForkedBeaconState preset}
     obtain ⟨_, _, rfl⟩ := member
     cases fresh
   refine ⟨_, initial, reservedFrame_refl ?_ assignment erasure,
-    initialOwnership_endpointCover shared genesis high, initialOwnership_futureCover x high⟩
+    initialOwnership_endpointCover shared genesis keys high,
+    initialOwnership_futureCover x high⟩
   rw [initialTags_entries, ← queueEq]
   exact reserve
 

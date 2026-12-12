@@ -7,7 +7,7 @@ public import EthLib.Consensus.Proofs.ForkChoice.FastConfirmation.ConfirmedCallS
 
 The root that an honest call of the rule stores is an ancestor of later up-to-date honest heads.
 
-This holds at every fork, under the run premises and the obligations of each call.
+This holds at every fork before PQ, under the run premises and the obligations of each call.
 
 From Gloas it also takes the anchor's registry room, the head weights and the weak-head bound.
 
@@ -35,14 +35,16 @@ local notation "T" i:arg => ((e.world i).time)
 local notation "Ready" i:arg x:arg =>
   UpToDate config .bls sources (T i) ((e.world i).view x) (S i x)
 
-/-- The root stored by an honest call lies on each up-to-date honest head, at every fork.
+/-- The root stored by an honest call lies on each up-to-date honest head, before PQ.
 
 It covers heads from the start of the call's following slot through the inclusive time limit.
 
 The alternatives are a collision of two honest stores and four kinds of accountable-safety evidence.
 -/
 theorem Execution.confirmedWalk_end_on_honest_heads [DecidablePred (· ∈ J)]
-    {Δ limit : ℕ} {horizon : Epoch} {anchor : Store preset fork} {g : ForkedBeaconState preset}
+    {Δ limit : ℕ} {horizon : Epoch} {anchor : Store preset} {g : ForkedBeaconState preset}
+    -- Every fork before PQ, Phase 0 included: the drift bound reads the pending deposits and keys.
+    (beforePq : fork < .pq)
     -- The run starts from genesis, verifies signatures with BLS and reaches the anchor state.
     (pre : Run config .bls g ⟨fork, anchorState⟩) (genesis : Genesis config .bls g)
     (anchorGenesis : secondsToMilliseconds anchorState.genesisTime = genesisTimeMs)
@@ -135,8 +137,8 @@ theorem Execution.confirmedWalk_end_on_honest_heads [DecidablePred (· ∈ J)]
     (slotOk : (S n u).getCurrentSlot config = .ok slot) (nextOk : addChecked slot 1 = .ok next)
     (followingOk : computeTimeAtSlotMs config genesisTimeMs next = .ok following) :
     (∀ w ∈ J, ∀ k hd, following.toNat ≤ T k → T k ≤ limit → Ready k w →
-      (S k w).getHead config = .ok hd →
-      (S k w).isAncestor ⟨hd.root, .pending⟩ ⟨after.confirmedRoot, .pending⟩ = .ok true) ∨
+      (S k w).getHead config fork = .ok hd →
+      (S k w).isAncestor fork ⟨hd.root, .pending⟩ ⟨after.confirmedRoot, .pending⟩ = .ok true) ∨
       HonestCollision (e := e) limit ∨ HistoricalDirectSafetyEvidence (e := e) pre limit ∨
       CrossStoreDirectSafetyEvidence (e := e) pre limit ∨
       CrossStoreJustifiedEvidence (e := e) pre limit ∨
@@ -163,7 +165,7 @@ theorem Execution.confirmedWalk_end_on_honest_heads [DecidablePred (· ∈ J)]
       fit anchored anchorSlot anchorBoundary initial rfl increment bounded roots unslashed ceiling
       scoreFits parameters genesis enough terminal absent
       (fun window => pinned (Nat.lt_of_not_le window)) pinOrGuard
-      anchorHeader anchorZero delay byzantine band
+      anchorHeader anchorZero delay byzantine beforePq band
       withdrawDelay caps activation forkWindow included stale reference
       caller confirmationEpoch anchorEpochBefore upToDate atSlots obligations calls bound with
       holds | bad

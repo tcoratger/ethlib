@@ -26,27 +26,21 @@ variable {preset : Preset} {fork : Fork}
 
 namespace Store
 
-variable {config : Config} {store after : Store preset fork}
+variable {config : Config} {store after : Store preset}
 
 /-- An attestation keeps each latest vote, or replaces it with a vote of a later rank. -/
 theorem onAttestation_latestMessages_rank {checks : SignatureChecks}
-    {attestation : Attestation preset fork} {isFromBlock : Bool} {j : ValidatorIndex}
+    {attestation : Attestation preset fork} {source : AttestationSource fork} {j : ValidatorIndex}
     {old : LatestMessage fork}
-    (attested : store.onAttestation config checks attestation isFromBlock = .ok after)
-    (found : store.latestMessages[j]? = some old) :
-    ∃ m, after.latestMessages[j]? = some m ∧ old.rank ≤ m.rank := by
-  unfold onAttestation at attested
-  simp only [bind_ok_iff] at attested
-  obtain ⟨_, _, stored, storing, _, _, _, _, indexed, _, _, _, attested⟩ := attested
+    (attested : store.onAttestation config checks attestation source = .ok after)
+    (found : store.latestMessages[j]? = some ⟨fork, old⟩) :
+    ∃ m : LatestMessage fork, after.latestMessages[j]? = some ⟨fork, m⟩ ∧ old.rank ≤ m.rank := by
+  obtain ⟨stored, -, attesters, -, -, storing, -, -, -, -, -, rfl⟩ := onAttestation_steps attested
   have kept := (storeTargetCheckpointState_kept storing).1
-  split at attested
-  · simp only [pure, Except.pure, Except.ok.injEq] at attested
-    subst attested
-    -- A vote replaces a latest vote only with a later rank.
-    --
-    -- The rank is the target epoch before Gloas, and the slot from Gloas.
-    exact foldl_recordVote_rank indexed.attestingIndices.data.toList (kept ▸ found)
-  · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at attested
+  -- A vote replaces a latest vote only with a later rank.
+  --
+  -- The rank is the target epoch before Gloas, and the slot from Gloas.
+  exact foldl_recordVote_rank attesters (kept ▸ found)
 
 end Store
 
@@ -55,10 +49,10 @@ namespace Models.Network
 /-- A move of an honest store keeps each latest vote, or replaces it with one of a later rank. -/
 theorem Handles.latestMessages_rank {config : Config} {checks : SignatureChecks}
     {sources : BlockSources preset fork} {time : ℕ} {view : Set (Message preset fork)}
-    {store after : Store preset fork} {j : ValidatorIndex} {old : LatestMessage fork}
+    {store after : Store preset} {j : ValidatorIndex} {old : LatestMessage fork}
     (handles : Handles config checks sources time view store after)
-    (found : store.latestMessages[j]? = some old) :
-    ∃ m, after.latestMessages[j]? = some m ∧ old.rank ≤ m.rank := by
+    (found : store.latestMessages[j]? = some ⟨fork, old⟩) :
+    ∃ m : LatestMessage fork, after.latestMessages[j]? = some ⟨fork, m⟩ ∧ old.rank ≤ m.rank := by
   cases handles with
   | tick _ _ ticked =>
     exact ⟨old, by simpa only [(Store.onTick_checkpointStates_latestMessages ticked).2]
@@ -82,10 +76,7 @@ theorem Handles.latestMessages_rank {config : Config} {checks : SignatureChecks}
     obtain ⟨_, _, rfl⟩ := Store.onPayloadAttestationMessage_onlyPtcVotes voted
     exact ⟨old, found, UInt64.le_refl _⟩
   | envelope _ accepted =>
-    obtain ⟨_, _, rfl⟩ := Store.onExecutionPayloadEnvelope_changes accepted
-    exact ⟨old, found, UInt64.le_refl _⟩
-  | inclusionList _ accepted =>
-    obtain ⟨_, _, rfl⟩ := Store.onInclusionList_ok _ accepted
+    obtain ⟨_, rfl⟩ := Store.onExecutionPayloadEnvelope_changes accepted
     exact ⟨old, found, UInt64.le_refl _⟩
 
 /-- Along an execution, a store keeps each latest vote, or holds one of a later rank.
@@ -98,11 +89,12 @@ The store at a later event holds a vote of that validator, at the same rank or l
 theorem Execution.latestMessages_rank {ν κ : Type*} [DecidableEq ν] {config : Config}
     {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : Message preset fork → Set (ν × κ)}
-    {sends : ν → ℕ → Set (Message preset fork) → Store preset fork → Message preset fork → Prop}
+    {sends : ν → ℕ → Set (Message preset fork) → Store preset → Message preset fork → Prop}
     {J : Set ν} (e : Execution (forkChoice config checks sources signed sends) J) {u : ν}
     {n k : ℕ} (le : n ≤ k) {j : ValidatorIndex} {old : LatestMessage fork}
-    (found : ((e.world n).state u).latestMessages[j]? = some old) :
-    ∃ m, ((e.world k).state u).latestMessages[j]? = some m ∧ old.rank ≤ m.rank := by
+    (found : ((e.world n).state u).latestMessages[j]? = some ⟨fork, old⟩) :
+    ∃ m : LatestMessage fork,
+      ((e.world k).state u).latestMessages[j]? = some ⟨fork, m⟩ ∧ old.rank ≤ m.rank := by
   induction k, le using Nat.le_induction with
   | base => exact ⟨old, found, UInt64.le_refl _⟩
   | succ k _ ih =>

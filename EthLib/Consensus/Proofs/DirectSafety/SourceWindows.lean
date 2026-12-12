@@ -149,7 +149,7 @@ theorem funding_window_of_stepsWith {x y : ForkedBeaconState preset}
     (events : List (BalanceEvent preset)) (replayed : tail.balanceEvents high = .ok events)
     (stepBound : ∀ {a b : ForkedBeaconState preset}, Run config checks x a →
       ∀ (step : Step config checks a b), (gloas = false → b.fork < .glamsterdam) →
-      ∀ added, step.balanceEvents = .ok added →
+      b.fork ≤ y.fork → ∀ added, step.balanceEvents = .ok added →
       fundedStake b + fundingCarry b ≤ fundedStake a + fundingCarry a +
         ((getCurrentEpoch b.state).toNat - (getCurrentEpoch a.state).toNat) *
           Apriori.depositCapFor config gloas +
@@ -158,7 +158,7 @@ theorem funding_window_of_stepsWith {x y : ForkedBeaconState preset}
       activeStakeWindowWith (config := config) gloas x high events := by
   have bound := funding_run_bound (fun s => fundedStake s + fundingCarry s) (fun _ => 0)
     fundingCredit tail gloas flag high endEpoch events replayed
-    (fun pre step flag added ok => by simpa using stepBound pre step flag added ok)
+    (fun pre step flag reach added ok => by simpa using stepBound pre step flag reach added ok)
   rw [show ∀ l : List (BalanceEvent preset), (l.map fun _ => 0).sum = 0 by simp,
     Nat.add_zero] at bound
   have active := funding_active_le y indexable unique
@@ -187,7 +187,7 @@ theorem funding_window_of_steps {x y : ForkedBeaconState preset}
   funding_window_of_stepsWith tail false (fun _ => early) delay
     (BeaconState.RegistryWithinLimit.indexable (y.state.validators.size_le early)) unique high
     endEpoch events replayed
-    (fun pre step before added ok => stepBound pre step (before rfl) added ok)
+    (fun pre step before _ added ok => stepBound pre step (before rfl) added ok)
 
 end
 

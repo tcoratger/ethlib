@@ -12,7 +12,7 @@ import EthLib.Consensus.Proofs.Transition.ChainRoots
 import EthLib.Consensus.Proofs.Transition.FfgSlotSteps
 
 /-!
-# Proofs: plausible liveness of the beacon chain, from Altair at every fork
+# Proofs: plausible liveness of the beacon chain, from Altair until PQ
 
 Take a state reached from a genesis state, in some epoch.
 
@@ -31,10 +31,13 @@ open Base Cryptography.Bls Models Serialization.Ssz DirectSafety DirectSafety.Ap
 
 variable {preset : Preset} {config : Config}
 
+variable {signing : XmssSigning}
+
 /-- The conditions on a state of the continuation. -/
 structure ContinuationConditions (config : Config) (honest : Finset ValidatorIndex)
-    (payloadVote : Slot → UInt64)
-    (key : ValidatorIndex → Signatures.SecretKey) (proposals : Set Slot) (gap : Nat)
+    (payloadVote : Slot → UInt64) (key : ValidatorIndex → Signatures.SecretKey)
+    (vrfSeed : ValidatorIndex → Bytes32)
+    (proposals : Set Slot) (gap : Nat)
     (w : ForkedBeaconState preset) : Prop where
   /-- The state is before Gloas, since the bounds on the drift of the stake stop before Gloas. -/
   beforeGloas : w.fork < .glamsterdam
@@ -42,26 +45,33 @@ structure ContinuationConditions (config : Config) (honest : Finset ValidatorInd
   slot : ∃ next, advanceSlotAcross config .bls w = .ok next
   /-- The active validators times the committees of the current epoch fit in 64 bits. -/
   shuffleRoom : (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).length *
-    ((getCommitteeCountPerSlot w.state (getCurrentEpoch w.state)).toNat *
+    ((getCommitteeCountPerSlot config w.state (getCurrentEpoch w.state)).toNat *
       preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64
   /-- The committees of each slot of the current epoch have values. -/
   committees : ∀ slot : Slot, computeEpochAtSlot preset slot = getCurrentEpoch w.state →
     ∃ committees : List (Array ValidatorIndex), (List.range
-        (getCommitteeCountPerSlot w.state (getCurrentEpoch w.state)).toNat).mapM
-      (fun position => getBeaconCommittee w.state slot position.toUInt64) = .ok committees
+        (getCommitteeCountPerSlot config w.state (getCurrentEpoch w.state)).toNat).mapM
+      (fun position => getBeaconCommittee config w.state slot position.toUInt64) = .ok committees
   /-- At a slot of a proposal after the latest block header, the proposer is honest.
 
   There the state meets the conditions of its honest proposal, for some budget. -/
   propose : w.state.slot ∈ proposals → w.state.latestBlockHeader.slot < w.state.slot →
     ∃ (budget scoreBound : Nat) (proposer : ValidatorIndex),
       getBeaconProposerIndex w.state = .ok proposer ∧ proposer ∈ honest ∧
-        ProposalConditions config honest payloadVote key budget scoreBound gap w.state proposer
+        ProposalConditions config .bls honest payloadVote key vrfSeed budget scoreBound gap
+          w.state proposer
 
-/-- The conditions on a state of the continuation, at every fork. -/
+/-- The conditions on a state of the continuation, at every fork before PQ. -/
 structure ForkContinuationConditions (config : Config) (honest : Finset ValidatorIndex)
-    (payloadVote : Slot → UInt64)
-    (key : ValidatorIndex → Signatures.SecretKey) (proposals : Set Slot) (gap : Nat)
+    (payloadVote : Slot → UInt64) (key : ValidatorIndex → Signatures.SecretKey)
+    (vrfSeed : ValidatorIndex → Bytes32)
+    (proposals : Set Slot) (gap : Nat)
     (w : ForkedBeaconState preset) : Prop where
+  /-- The state is before PQ.
+
+  At PQ an honest block needs the leanXMSS and STARK assumptions, which the proposal does not state.
+  -/
+  beforePq : w.fork < .pq
   /-- Assume that from Gloas the registry has at most `2^40` keys.
 
   Then no index carries the flag of a builder index. -/
@@ -70,42 +80,48 @@ structure ForkContinuationConditions (config : Config) (honest : Finset Validato
   slot : ∃ next, advanceSlotAcross config .bls w = .ok next
   /-- The active validators times the committees of the current epoch fit in 64 bits. -/
   shuffleRoom : (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).length *
-    ((getCommitteeCountPerSlot w.state (getCurrentEpoch w.state)).toNat *
+    ((getCommitteeCountPerSlot config w.state (getCurrentEpoch w.state)).toNat *
       preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64
   /-- The committees of each slot of the current epoch have values. -/
   committees : ∀ slot : Slot, computeEpochAtSlot preset slot = getCurrentEpoch w.state →
     ∃ committees : List (Array ValidatorIndex), (List.range
-        (getCommitteeCountPerSlot w.state (getCurrentEpoch w.state)).toNat).mapM
-      (fun position => getBeaconCommittee w.state slot position.toUInt64) = .ok committees
+        (getCommitteeCountPerSlot config w.state (getCurrentEpoch w.state)).toNat).mapM
+      (fun position => getBeaconCommittee config w.state slot position.toUInt64) = .ok committees
   /-- At a slot of a proposal after the latest block header, the proposer is honest.
 
   There the state meets the conditions of its honest proposal, for some budget. -/
   propose : w.state.slot ∈ proposals → w.state.latestBlockHeader.slot < w.state.slot →
     ∃ (budget scoreBound : Nat) (proposer : ValidatorIndex),
       getBeaconProposerIndex w.state = .ok proposer ∧ proposer ∈ honest ∧
-        ProposalConditions config honest payloadVote key budget scoreBound gap w.state proposer
+        ProposalConditions config .bls honest payloadVote key vrfSeed budget scoreBound gap
+          w.state proposer
 
 /-- The conditions of a state before Gloas are its conditions at every fork. -/
 theorem ContinuationConditions.toFork {honest : Finset ValidatorIndex}
     {payloadVote : Slot → UInt64} {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     {proposals : Set Slot} {gap : Nat} {w : ForkedBeaconState preset}
-    (conditions : ContinuationConditions config honest payloadVote key proposals gap w) :
-    ForkContinuationConditions config honest payloadVote key proposals gap w :=
-  ⟨fun gloas => absurd gloas (Nat.not_le_of_lt conditions.beforeGloas), conditions.slot,
+    (conditions : ContinuationConditions config honest payloadVote key vrfSeed proposals gap w) :
+    ForkContinuationConditions config honest payloadVote key vrfSeed proposals gap w :=
+  ⟨Nat.lt_trans conditions.beforeGloas (by decide),
+    fun gloas => absurd gloas (Nat.not_le_of_lt conditions.beforeGloas), conditions.slot,
     conditions.shuffleRoom, conditions.committees, conditions.propose⟩
 
 /-- The bounds on the preset that let every committee of a state with at most `2^40` keys read.
 
 Unlike the bounds of the committee windows, they bound the epoch of the latest slot, not time.
 
-The committee bound counts `2^40` keys, not the registry limit, so it serves from Gloas too. -/
+The committee bound counts `2^40` keys and one more, not the registry limit.
+
+So it serves from Gloas too. -/
 structure Preset.ContinuationCommitteesFit (preset : Preset) : Prop where
   /-- The epoch of the latest slot, plus the history of mixes, fits in 64 bits. -/
   seeds : (2 ^ 64 - 1) / preset.SLOTS_PER_EPOCH.toNat +
     preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64
-  /-- `2^40` keys times a bound on the committees of an epoch fit in 64 bits. -/
+  /-- `2^40 + 1` keys times a bound on the committees of an epoch fit in 64 bits. -/
   committeeRoom :
-    2 ^ 40 * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64
+    (2 ^ 40 + 1) * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat <
+      2 ^ 64
   /-- The registry limit is at most `2^40`. -/
   registry : preset.VALIDATOR_REGISTRY_LIMIT.toNat ≤ 2 ^ 40
 
@@ -117,37 +133,54 @@ theorem Preset.continuationCommitteesFit_mainnet : Preset.mainnet.ContinuationCo
 theorem Preset.continuationCommitteesFit_minimal : Preset.minimal.ContinuationCommitteesFit := by
   constructor <;> decide
 
+/-- Before PQ, the registry and one more key times the committees of an epoch fit in 64 bits.
+
+The registry has at most `2^40` keys, and the preset meets the committee bounds. -/
+theorem committeeRoom_of_size_le {fork : Base.Fork} {state : BeaconState preset fork}
+    (before : fork < .pq) (fit : preset.ContinuationCommitteesFit)
+    (few : state.validators.data.size ≤ 2 ^ 40) :
+    (state.validators.data.size + 1) * ((maxCommitteesPerSlot preset fork).toNat + 1) *
+      preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64 := by
+  -- Before PQ a slot has at most `MAX_COMMITTEES_PER_SLOT` committees.
+  have most : maxCommitteesPerSlot preset fork = preset.MAX_COMMITTEES_PER_SLOT := by
+    simp [maxCommitteesPerSlot, show ¬Fork.pq ≤ fork from Nat.not_le.mpr before]
+  rw [most]
+  exact Nat.lt_of_le_of_lt
+    (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (Nat.add_le_add_right few 1)))
+    fit.committeeRoom
+
 /-- With at most `2^40` keys, the active validators times the committees of the epoch fit.
 
-They fit in 64 bits, when `2^40` keys times a bound on the committees of an epoch do. -/
+They fit in 64 bits, when `2^40 + 1` keys times a bound on the committees of an epoch do.
+
+The state is before PQ, whose committee bound differs. -/
 theorem shuffleRoom_of_size_le {fork : Base.Fork} (state : BeaconState preset fork)
+    (valid : config.CommitteeCountsValid preset) (before : fork < .pq)
     -- Assume the preset meets the committee bounds.
     (fit : preset.ContinuationCommitteesFit)
     -- Assume the registry has at most `2^40` keys.
     (few : state.validators.data.size ≤ 2 ^ 40) :
     (getActiveValidatorIndices state (getCurrentEpoch state)).length *
-      ((getCommitteeCountPerSlot state (getCurrentEpoch state)).toNat *
+      ((getCommitteeCountPerSlot config state (getCurrentEpoch state)).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64 :=
-  (committeeCount_fits _
-    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ few))
-      fit.committeeRoom)).2
+  (committeeCount_fits valid _ (committeeRoom_of_size_le before fit few)).2
 
 /-- With at most `2^40` keys, every committee of each slot of the current epoch has a value.
 
-It needs bounds on the preset. -/
+It needs bounds on the preset, and the state is before PQ. -/
 theorem committees_of_size_le {fork : Base.Fork} (state : BeaconState preset fork)
+    (valid : config.CommitteeCountsValid preset) (before : fork < .pq)
     -- Assume the preset meets the parameters of accountable safety and the committee bounds.
     (parameters : DirectSafety.Parameters preset) (fit : preset.ContinuationCommitteesFit)
     -- Assume the registry has at most `2^40` keys.
     (few : state.validators.data.size ≤ 2 ^ 40) :
     ∀ slot : Slot, computeEpochAtSlot preset slot = getCurrentEpoch state →
       ∃ committees : List (Array ValidatorIndex), (List.range
-          (getCommitteeCountPerSlot state (getCurrentEpoch state)).toNat).mapM
-        (fun position => getBeaconCommittee state slot position.toUInt64) = .ok committees := by
+          (getCommitteeCountPerSlot config state (getCurrentEpoch state)).toNat).mapM
+        (fun position => getBeaconCommittee config state slot position.toUInt64) =
+          .ok committees := by
   intro slot epochEq
-  have room : state.validators.data.size * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) *
-      preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64 :=
-    Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ few)) fit.committeeRoom
+  have room := committeeRoom_of_size_le before fit few
   -- The epoch of a slot is at most that of the latest slot, so its seed fits.
   have seedRoom : (computeEpochAtSlot preset slot).toNat +
       preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64 := by
@@ -162,7 +195,7 @@ theorem committees_of_size_le {fork : Base.Fork} (state : BeaconState preset for
     have := parameters.lookahead
     omega
   rw [← epochEq]
-  exact getBeaconCommittees_exists seedRoom lookahead few room parameters.slots
+  exact getBeaconCommittees_exists valid seedRoom lookahead few room parameters.slots
 
 /-- The bounds on the preset that let a count of active validators bound every committee.
 
@@ -183,8 +216,11 @@ theorem Preset.committeeSizesFit_minimal : Preset.minimal.CommitteeSizesFit := b
 
 /-- With few active validators, every committee of the current epoch has at most the largest size.
 
-Few means at most the slots of an epoch times the most committees of a slot times that size. -/
+Few means at most the slots of an epoch times the most committees of a slot times that size.
+
+The state is before PQ. -/
 theorem committeeSizes_of_length_le {fork : Base.Fork} (state : BeaconState preset fork)
+    (before : fork < .pq)
     -- Assume the preset meets the committee size bounds.
     (fit : preset.CommitteeSizesFit)
     -- Assume few validators are active in the current epoch.
@@ -193,17 +229,18 @@ theorem committeeSizes_of_length_le {fork : Base.Fork} (state : BeaconState pres
         preset.MAX_VALIDATORS_PER_COMMITTEE.toNat) :
     ∀ (slot : Slot) (index : CommitteeIndex) committee,
       computeEpochAtSlot preset slot = getCurrentEpoch state →
-      index < getCommitteeCountPerSlot state (getCurrentEpoch state) →
-      getBeaconCommittee state slot index = .ok committee →
+      index < getCommitteeCountPerSlot config state (getCurrentEpoch state) →
+      getBeaconCommittee config state slot index = .ok committee →
         committee.size ≤ preset.MAX_VALIDATORS_PER_COMMITTEE.toNat :=
   fun _ _ _ epochEq _ computed =>
-    size_le_of_getBeaconCommittee_of_length_le
+    size_le_of_getBeaconCommittee_of_length_le before
       fit.target fit.twice (epochEq ▸ few) computed
 
 /-- The conditions on a state of the continuation other than its committees, before Gloas. -/
 structure ContinuationSteps (config : Config) (honest : Finset ValidatorIndex)
     (payloadVote : Slot → UInt64)
-    (key : ValidatorIndex → Signatures.SecretKey) (proposals : Set Slot) (gap : Nat)
+    (key : ValidatorIndex → Signatures.SecretKey) (vrfSeed : ValidatorIndex → Bytes32)
+    (proposals : Set Slot) (gap : Nat)
     (w : ForkedBeaconState preset) : Prop where
   /-- The state is before Gloas, since the bounds on the drift of the stake stop before Gloas. -/
   beforeGloas : w.fork < .glamsterdam
@@ -215,13 +252,17 @@ structure ContinuationSteps (config : Config) (honest : Finset ValidatorIndex)
   propose : w.state.slot ∈ proposals → w.state.latestBlockHeader.slot < w.state.slot →
     ∃ (budget scoreBound : Nat) (proposer : ValidatorIndex),
       getBeaconProposerIndex w.state = .ok proposer ∧ proposer ∈ honest ∧
-        ProposalConditions config honest payloadVote key budget scoreBound gap w.state proposer
+        ProposalConditions config .bls honest payloadVote key vrfSeed budget scoreBound gap
+          w.state proposer
 
-/-- The conditions on a state of the continuation other than its committees, at every fork. -/
+/-- The conditions on a state of the continuation other than its committees, before PQ. -/
 structure ForkContinuationSteps (config : Config) (honest : Finset ValidatorIndex)
     (payloadVote : Slot → UInt64)
-    (key : ValidatorIndex → Signatures.SecretKey) (proposals : Set Slot) (gap : Nat)
+    (key : ValidatorIndex → Signatures.SecretKey) (vrfSeed : ValidatorIndex → Bytes32)
+    (proposals : Set Slot) (gap : Nat)
     (w : ForkedBeaconState preset) : Prop where
+  /-- The state is before PQ, as the conditions of the continuation require. -/
+  beforePq : w.fork < .pq
   /-- Assume that from Gloas the registry has at most `2^40` keys.
 
   Then no index carries the flag of a builder index. -/
@@ -234,40 +275,47 @@ structure ForkContinuationSteps (config : Config) (honest : Finset ValidatorInde
   propose : w.state.slot ∈ proposals → w.state.latestBlockHeader.slot < w.state.slot →
     ∃ (budget scoreBound : Nat) (proposer : ValidatorIndex),
       getBeaconProposerIndex w.state = .ok proposer ∧ proposer ∈ honest ∧
-        ProposalConditions config honest payloadVote key budget scoreBound gap w.state proposer
+        ProposalConditions config .bls honest payloadVote key vrfSeed budget scoreBound gap
+          w.state proposer
 
 /-- Before Gloas, the steps of a state give its conditions.
 
 The registry type bounds its keys by the registry limit, and the preset bounds that by `2^40`. -/
 theorem ContinuationSteps.toConditions {honest : Finset ValidatorIndex}
     {payloadVote : Slot → UInt64} {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     {proposals : Set Slot} {gap : Nat} {w : ForkedBeaconState preset}
+    (valid : config.CommitteeCountsValid preset)
     -- Assume the preset meets the parameters of accountable safety and the committee bounds.
     (parameters : DirectSafety.Parameters preset) (fit : preset.ContinuationCommitteesFit)
-    (steps : ContinuationSteps config honest payloadVote key proposals gap w) :
-    ContinuationConditions config honest payloadVote key proposals gap w :=
+    (steps : ContinuationSteps config honest payloadVote key vrfSeed proposals gap w) :
+    ContinuationConditions config honest payloadVote key vrfSeed proposals gap w :=
   have few := Nat.le_trans (BeaconState.registryWithinLimit_of_lt steps.beforeGloas w.state)
     fit.registry
-  ⟨steps.beforeGloas, steps.slot, shuffleRoom_of_size_le w.state fit few,
-    committees_of_size_le w.state parameters fit few, steps.propose⟩
+  have before : w.fork < .pq := Nat.lt_trans steps.beforeGloas (by decide)
+  ⟨steps.beforeGloas, steps.slot, shuffleRoom_of_size_le w.state valid before fit few,
+    committees_of_size_le w.state valid before parameters fit few, steps.propose⟩
 
-/-- The steps of a state give its conditions at every fork.
+/-- The steps of a state give its conditions at every fork before PQ.
 
 Before Gloas the registry type and the preset bound its keys, and from Gloas the steps assume it. -/
 theorem ForkContinuationSteps.toConditions {honest : Finset ValidatorIndex}
     {payloadVote : Slot → UInt64} {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     {proposals : Set Slot} {gap : Nat} {w : ForkedBeaconState preset}
+    (valid : config.CommitteeCountsValid preset)
     -- Assume the preset meets the parameters of accountable safety and the committee bounds.
     (parameters : DirectSafety.Parameters preset) (fit : preset.ContinuationCommitteesFit)
-    (steps : ForkContinuationSteps config honest payloadVote key proposals gap w) :
-    ForkContinuationConditions config honest payloadVote key proposals gap w := by
+    (steps : ForkContinuationSteps config honest payloadVote key vrfSeed proposals gap w) :
+    ForkContinuationConditions config honest payloadVote key vrfSeed proposals gap w := by
   have few : w.state.validators.data.size ≤ 2 ^ 40 := by
     by_cases gloas : .glamsterdam ≤ w.fork
     · exact steps.room gloas
     · exact Nat.le_trans
         (BeaconState.registryWithinLimit_of_lt (Nat.lt_of_not_le gloas) w.state) fit.registry
-  exact ⟨steps.room, steps.slot, shuffleRoom_of_size_le w.state fit few,
-    committees_of_size_le w.state parameters fit few, steps.propose⟩
+  exact ⟨steps.beforePq, steps.room, steps.slot,
+    shuffleRoom_of_size_le w.state valid steps.beforePq fit few,
+    committees_of_size_le w.state valid steps.beforePq parameters fit few, steps.propose⟩
 
 /-- An honest continuation through a later epoch, from its first state, reaches its last slot.
 
@@ -277,11 +325,13 @@ That epoch is at most two after that of `x`, and the first state has no upgrade 
 
 Its slot is after its latest block header.
 
-The run gathers the votes of all slots of the epoch but the last. -/
+The run gathers the votes of all slots of the epoch but the last.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
 private theorem exists_epochStage
-    [∀ fork, LawfulSszType (BeaconState preset fork)]
+    [∀ fork, LawfulSszProjection (BeaconState preset fork)]
     [∀ fork, LawfulSszType (BeaconBlockBody preset fork)]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] (valid : config.CommitteeCountsValid preset)
     (parameters : DirectSafety.Parameters preset) (roots : preset.RootsReachPreviousEpoch)
     (periodFits :
       preset.EPOCHS_PER_ETH1_VOTING_PERIOD.toNat * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
@@ -293,6 +343,7 @@ private theorem exists_epochStage
     {x s : ForkedBeaconState preset} (altair : .altair ≤ x.fork)
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     {proposals : Set Slot} {gap : Nat}
     (covered : ∀ slot : Slot,
       (getCurrentEpoch x.state).toNat < (computeEpochAtSlot preset slot).toNat →
@@ -302,16 +353,17 @@ private theorem exists_epochStage
         computeEpochAtSlot preset proposal = computeEpochAtSlot preset slot ∧
         proposal.toNat ≤ slot.toNat + gap)
     (continuation : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
-        ForkContinuationConditions config honest payloadVote key proposals gap w)
+        ForkContinuationConditions config honest payloadVote key vrfSeed proposals gap w)
     -- A state of the continuation from Gloas has the block roots of two epochs.
     (gloasRoots : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
       .glamsterdam ≤ w.fork →
         2 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat)
-    (pre : Run config .bls x s) (honestPre : pre.Honest config honest payloadVote key)
+    (pre : Run config .bls x s) (honestPre : pre.Honest config honest payloadVote key vrfSeed
+        signing)
     (blocksPre : pre.BlocksAt proposals)
     (low : (getCurrentEpoch x.state).toNat < (getCurrentEpoch s.state).toNat)
     (high : (getCurrentEpoch s.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2)
@@ -319,13 +371,14 @@ private theorem exists_epochStage
     (fresh : s.state.latestBlockHeader.slot < s.state.slot)
     (notDue : upgradeDue config s = false) :
     ∃ (z : ForkedBeaconState preset) (run : Run config .bls s z),
-      run.Honest config honest payloadVote key ∧ run.BlocksAt proposals ∧ z.fork = s.fork ∧
+      run.Honest config honest payloadVote key vrfSeed signing ∧ run.BlocksAt proposals ∧
+      z.fork = s.fork ∧
       getCurrentEpoch z.state = getCurrentEpoch s.state ∧
       (z.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 ∧
       z.state.latestBlockHeader.slot ≤ z.state.slot ∧
       z.state.currentJustifiedCheckpoint = s.state.currentJustifiedCheckpoint ∧
       z.state.justificationBits = s.state.justificationBits ∧
-      VotesGathered honest z.state := by
+      VotesGathered config honest z.state := by
   have positive : 0 < preset.SLOTS_PER_EPOCH.toNat := by
     have := roots.twoSlots
     omega
@@ -353,7 +406,9 @@ private theorem exists_epochStage
       conditions.propose proposed fresh'
     have altairW : .altair ≤ fork :=
       Nat.le_trans altair (fork_le_of_chainSteps (pre.append run).chainSteps)
-    exact exists_honestBlock_gathersVotes altairW parameters.lookahead periodFits roots
+    exact exists_honestBlock_gathersVotes valid (checks := .bls)
+      (blsChecked := fun _ => ⟨rfl, rfl⟩) altairW conditions.beforePq parameters.lookahead
+      periodFits roots
       (gloasRoots ⟨fork, w⟩ (pre.append run) (honestPre.append honestRun)
         (blocksPre.append blocksRun) within) increment scaled
       incrementLe inclusion committeesPositive
@@ -361,11 +416,15 @@ private theorem exists_epochStage
 
 /-- Plausible liveness of the beacon chain, from Altair, with the Gloas flag.
 
-With the flag off, every state of the continuation must be before Gloas. -/
+With the flag off, every state of the continuation must be before Gloas.
+
+Every state of the continuation must be before PQ, as its conditions say.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
 theorem plausible_liveness_beaconWith
-    [∀ fork, LawfulSszType (BeaconState preset fork)]
+    [∀ fork, LawfulSszProjection (BeaconState preset fork)]
     [∀ fork, LawfulSszType (BeaconBlockBody preset fork)]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] (valid : config.CommitteeCountsValid preset)
     -- The preset meets the parameters of accountable safety and of the honest block.
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
     (aligned : MaxEffectiveBalancesAligned preset) (roots : preset.RootsReachPreviousEpoch)
@@ -389,6 +448,7 @@ theorem plausible_liveness_beaconWith
     (guard : aprioriGuardAtWith config gloas x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     -- The honest validators are active at `x` in `e`, `e + 1` and `e + 2`, and not slashed.
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
@@ -433,19 +493,20 @@ theorem plausible_liveness_beaconWith
     --
     -- Its honest votes take the payload vote of their slot.
     (continuation : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
-        ForkContinuationConditions config honest payloadVote key proposals gap w)
+        ForkContinuationConditions config honest payloadVote key vrfSeed proposals gap w)
     -- With the flag off, each state of the continuation up to `e + 2` is before Gloas.
     (flag : gloas = false → ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
         w.fork < .glamsterdam) :
     -- Then a run from `x` by honest steps finalizes `e + 1`, above the justified epoch at `x`.
     --
     -- Its votes are votes of honest validators, and no honest validator becomes slashable.
     ∃ (y : ForkedBeaconState preset) (run : Run config .bls x y),
-      run.Honest config honest payloadVote key ∧ (∀ vote ∈ run.votes, vote.1 ∈ honest) ∧
+      run.Honest config honest payloadVote key vrfSeed signing ∧ (∀ vote ∈ run.votes, vote.1 ∈
+        honest) ∧
       y.state.finalizedCheckpoint.epoch.toNat = (getCurrentEpoch x.state).toNat + 1 ∧
       x.state.currentJustifiedCheckpoint.epoch < y.state.finalizedCheckpoint.epoch ∧
       ∀ i ∈ honest, ¬SlashableIn (old ∪ run.votes) i := by
@@ -455,7 +516,7 @@ theorem plausible_liveness_beaconWith
   have invariantX := Run.invariant (Genesis.invariant genesis) shared
   -- A state of the continuation from Gloas has the flag on, so the block roots reach far enough.
   have rootsOf : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
       .glamsterdam ≤ w.fork →
         2 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat := by
@@ -467,7 +528,7 @@ theorem plausible_liveness_beaconWith
   --
   -- Empty slots lead from `x` to the first slot of the next epoch.
   obtain ⟨s1, r1, honest1, none1, epoch1, first1, fresh1⟩ :=
-    exists_slotsContinuation (honest := honest) (key := key) positive
+    exists_slotsContinuation (honest := honest) (key := key) (vrfSeed := vrfSeed) positive
       (headerSlot_le_of_run genesis shared) fun w run none same =>
         (continuation w run (run.honest_of_blockCount none) (run.blocksAt_of_blockCount none)
           (by rw [same]; omega)).slot
@@ -481,7 +542,7 @@ theorem plausible_liveness_beaconWith
   -- The first epoch of the continuation gathers its votes.
   obtain ⟨z1, q1, honestQ1, blocksQ1, forkZ1, epochZ1, lastZ1, behindZ1, justifiedZ1, bitsZ1,
       gatheredZ1⟩ :=
-    exists_epochStage parameters roots periodFits increment scaled incrementLe inclusion
+    exists_epochStage valid parameters roots periodFits increment scaled incrementLe inclusion
       committeesPositive altair covered continuation rootsOf r1 honest1 blocks1 (by omega)
       (by omega) first1 fresh1 notDue1
   have epochZ1Nat : (getCurrentEpoch z1.state).toNat = (getCurrentEpoch x.state).toNat + 1 := by
@@ -501,22 +562,24 @@ theorem plausible_liveness_beaconWith
   have epoch2 : (getCurrentEpoch s2.state).toNat = (getCurrentEpoch x.state).toNat + 2 := by
     rw [getCurrentEpoch_toNat, moved2, Nat.succ_div_of_dvd (Nat.dvd_of_mod_eq_zero lastZ1),
       ← getCurrentEpoch_toNat, epochZ1Nat]
-  have honest2 : (r1.append (q1.snoc (.slot ok1))).Honest config honest payloadVote key :=
+  have honest2 : (r1.append (q1.snoc (.slot ok1))).Honest config honest payloadVote key vrfSeed
+      signing :=
     honest1.append (Run.Honest.snoc (step := .slot ok1) honestQ1 trivial)
   have blocks2 : (r1.append (q1.snoc (.slot ok1))).BlocksAt proposals :=
     blocks1.append (blocksQ1.snoc (step := .slot ok1) trivial)
   -- The second epoch of the continuation gathers its votes.
   obtain ⟨z2, q2, honestQ2, blocksQ2, forkZ2, epochZ2, lastZ2, behindZ2, justifiedZ2, bitsZ2,
       gatheredZ2⟩ :=
-    exists_epochStage parameters roots periodFits increment scaled incrementLe inclusion
+    exists_epochStage valid parameters roots periodFits increment scaled incrementLe inclusion
       committeesPositive altair covered continuation rootsOf (r1.append (q1.snoc (.slot ok1)))
       honest2 blocks2 (by omega) (by omega) first2 fresh2 ((Step.slot ok1).notDue_of_fresh fresh2)
   have epochZ2Nat : (getCurrentEpoch z2.state).toNat = (getCurrentEpoch x.state).toNat + 2 := by
     rw [epochZ2, epoch2]
   let tail := (q1.snoc (.slot ok1)).append q2
-  have honestTail : tail.Honest config honest payloadVote key :=
+  have honestTail : tail.Honest config honest payloadVote key vrfSeed signing :=
     Run.Honest.append (Run.Honest.snoc (step := .slot ok1) honestQ1 trivial) honestQ2
-  have honest3 : (r1.append tail).Honest config honest payloadVote key := honest1.append honestTail
+  have honest3 : (r1.append tail).Honest config honest payloadVote key vrfSeed signing :=
+    honest1.append honestTail
   have blocks3 : (r1.append tail).BlocksAt proposals :=
     blocks1.append (Run.BlocksAt.append (blocksQ1.snoc (step := .slot ok1) trivial) blocksQ2)
   have conditions2 := continuation z2 (r1.append tail) honest3 blocks3 (by omega)
@@ -528,16 +591,16 @@ theorem plausible_liveness_beaconWith
     Nat.le_trans altair (fork_le_of_chainSteps (r1.append tail).chainSteps)
   -- The margin keeps their stake at two thirds of the active stake at both ends.
   obtain ⟨counted1, counted1Ok, quorum1⟩ :=
-    exists_counted_quorumWith shared (r1.append q1) genesis parameters caps aligned roots lookahead
-      gloas (fun off => flag off z1 (r1.append q1) (honest1.append honestQ1)
-        (blocks1.append blocksQ1) (by omega)) conditions1.room
+    exists_counted_quorumWith valid shared (r1.append q1) genesis parameters caps aligned roots
+      lookahead gloas (fun off => flag off z1 (r1.append q1) (honest1.append honestQ1)
+        (blocks1.append blocksQ1) (by omega)) conditions1.beforePq conditions1.room
       guard (honest1.append honestQ1) active unslashed margin altairZ1
       (by omega) (by omega) lastZ1 conditions1.shuffleRoom
       (conditions1.committees z1.state.slot rfl) gatheredZ1
   obtain ⟨counted2, counted2Ok, quorum2⟩ :=
-    exists_counted_quorumWith shared (r1.append tail) genesis parameters caps aligned roots
+    exists_counted_quorumWith valid shared (r1.append tail) genesis parameters caps aligned roots
       lookahead gloas (fun off => flag off z2 (r1.append tail) honest3 blocks3 (by omega))
-      conditions2.room guard honest3 active unslashed margin altairZ2
+      conditions2.beforePq conditions2.room guard honest3 active unslashed margin altairZ2
       (by omega) (by omega) lastZ2 conditions2.shuffleRoom
       (conditions2.committees z2.state.slot rfl) gatheredZ2
   have lateZ1 : GENESIS_EPOCH + 1 < getCurrentEpoch z1.state := by
@@ -558,7 +621,7 @@ theorem plausible_liveness_beaconWith
   have room : ∀ (before after : ForkedBeaconState preset)
       (step : Step config .bls before after), (r1.append tail).Contains step →
       (getActiveValidatorIndices before.state (getCurrentEpoch before.state)).length *
-        ((getCommitteeCountPerSlot before.state (getCurrentEpoch before.state)).toNat *
+        ((getCommitteeCountPerSlot config before.state (getCurrentEpoch before.state)).toNat *
           preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64 := by
     intro before after step member
     obtain ⟨pre, post, split⟩ := (r1.append tail).contains_split step member
@@ -636,11 +699,13 @@ These conditions include that the state is before Gloas.
 
 Then a run from `x` by honest steps finalizes `e + 1`, above the current justified epoch at `x`.
 
-Its votes are votes of honest validators, and no honest validator becomes slashable. -/
+Its votes are votes of honest validators, and no honest validator becomes slashable.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
 theorem plausible_liveness_beacon
-    [∀ fork, LawfulSszType (BeaconState preset fork)]
+    [∀ fork, LawfulSszProjection (BeaconState preset fork)]
     [∀ fork, LawfulSszType (BeaconBlockBody preset fork)]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] (valid : config.CommitteeCountsValid preset)
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
     (aligned : MaxEffectiveBalancesAligned preset) (roots : preset.RootsReachPreviousEpoch)
     (periodFits :
@@ -658,6 +723,7 @@ theorem plausible_liveness_beacon
     (guard : aprioriGuardAt config x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
       (getCurrentEpoch x.state).toNat ≤ epoch.toNat →
@@ -687,28 +753,33 @@ theorem plausible_liveness_beacon
         computeEpochAtSlot preset proposal = computeEpochAtSlot preset slot ∧
         proposal.toNat ≤ slot.toNat + gap)
     (continuation : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
-        ContinuationConditions config honest payloadVote key proposals gap w) :
+        ContinuationConditions config honest payloadVote key vrfSeed proposals gap w) :
     ∃ (y : ForkedBeaconState preset) (run : Run config .bls x y),
-      run.Honest config honest payloadVote key ∧ (∀ vote ∈ run.votes, vote.1 ∈ honest) ∧
+      run.Honest config honest payloadVote key vrfSeed signing ∧ (∀ vote ∈ run.votes, vote.1 ∈
+        honest) ∧
       y.state.finalizedCheckpoint.epoch.toNat = (getCurrentEpoch x.state).toNat + 1 ∧
       x.state.currentJustifiedCheckpoint.epoch < y.state.finalizedCheckpoint.epoch ∧
       ∀ i ∈ honest, ¬SlashableIn (old ∪ run.votes) i :=
-  plausible_liveness_beaconWith parameters caps aligned roots periodFits increment scaled
+  plausible_liveness_beaconWith valid parameters caps aligned roots periodFits increment scaled
     incrementLe inclusion committeesPositive lookahead shared genesis altair late false
     (fun on => absurd on Bool.false_ne_true) guard active unslashed margin safe fresh covered
     (fun w run honestRun blocksRun within => (continuation w run honestRun blocksRun within).toFork)
     (fun _ w run honestRun blocksRun within =>
       (continuation w run honestRun blocksRun within).beforeGloas)
 
-/-- Plausible liveness of the beacon chain, from Altair, at every fork.
+/-- Plausible liveness of the beacon chain, from Altair, at every fork before PQ.
 
-The window through `e + 2` sets the Gloas flag of the guard and the margin. -/
+The window through `e + 2` sets the Gloas flag of the guard and the margin.
+
+Every state of the continuation must be before PQ, as its conditions say.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
 theorem plausible_liveness_beacon_fork
-    [∀ fork, LawfulSszType (BeaconState preset fork)]
+    [∀ fork, LawfulSszProjection (BeaconState preset fork)]
     [∀ fork, LawfulSszType (BeaconBlockBody preset fork)]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] (valid : config.CommitteeCountsValid preset)
     -- The preset meets the parameters of accountable safety and of the honest block.
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
     (aligned : MaxEffectiveBalancesAligned preset) (roots : preset.RootsReachPreviousEpoch)
@@ -732,6 +803,7 @@ theorem plausible_liveness_beacon_fork
     (guard : forkGuardAt config x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     -- The honest validators are active at `x` in `e`, `e + 1` and `e + 2`, and not slashed.
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
@@ -776,18 +848,19 @@ theorem plausible_liveness_beacon_fork
     --
     -- Its honest votes take the payload vote of their slot.
     (continuation : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
-        ForkContinuationConditions config honest payloadVote key proposals gap w) :
+        ForkContinuationConditions config honest payloadVote key vrfSeed proposals gap w) :
     -- Then a run from `x` by honest steps finalizes `e + 1`, above the justified epoch at `x`.
     --
     -- Its votes are votes of honest validators, and no honest validator becomes slashable.
     ∃ (y : ForkedBeaconState preset) (run : Run config .bls x y),
-      run.Honest config honest payloadVote key ∧ (∀ vote ∈ run.votes, vote.1 ∈ honest) ∧
+      run.Honest config honest payloadVote key vrfSeed signing ∧ (∀ vote ∈ run.votes, vote.1 ∈
+        honest) ∧
       y.state.finalizedCheckpoint.epoch.toNat = (getCurrentEpoch x.state).toNat + 1 ∧
       x.state.currentJustifiedCheckpoint.epoch < y.state.finalizedCheckpoint.epoch ∧
       ∀ i ∈ honest, ¬SlashableIn (old ∪ run.votes) i :=
-  plausible_liveness_beaconWith parameters caps aligned roots periodFits increment scaled
+  plausible_liveness_beaconWith valid parameters caps aligned roots periodFits increment scaled
     incrementLe inclusion committeesPositive lookahead shared genesis altair late _ gloasRoots
     guard active unslashed margin safe fresh covered continuation
     (fun off _ run _ _ within => fork_lt_glamsterdam_of_not_reachesGloas run within off)
@@ -796,9 +869,9 @@ theorem plausible_liveness_beacon_fork
 
 The registry type and the preset bound the keys of each state by `2^40`, so its committees read. -/
 theorem plausible_liveness_beacon_of_steps
-    [∀ fork, LawfulSszType (BeaconState preset fork)]
+    [∀ fork, LawfulSszProjection (BeaconState preset fork)]
     [∀ fork, LawfulSszType (BeaconBlockBody preset fork)]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] (valid : config.CommitteeCountsValid preset)
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
     (aligned : MaxEffectiveBalancesAligned preset) (roots : preset.RootsReachPreviousEpoch)
     (periodFits :
@@ -816,6 +889,7 @@ theorem plausible_liveness_beacon_of_steps
     (guard : aprioriGuardAt config x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
       (getCurrentEpoch x.state).toNat ≤ epoch.toNat →
@@ -852,28 +926,29 @@ theorem plausible_liveness_beacon_of_steps
     --
     -- Its honest votes take the payload vote of their slot.
     (continuation : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
-        ContinuationSteps config honest payloadVote key proposals gap w) :
+        ContinuationSteps config honest payloadVote key vrfSeed proposals gap w) :
     ∃ (y : ForkedBeaconState preset) (run : Run config .bls x y),
-      run.Honest config honest payloadVote key ∧ (∀ vote ∈ run.votes, vote.1 ∈ honest) ∧
+      run.Honest config honest payloadVote key vrfSeed signing ∧
+        (∀ vote ∈ run.votes, vote.1 ∈ honest) ∧
       y.state.finalizedCheckpoint.epoch.toNat = (getCurrentEpoch x.state).toNat + 1 ∧
       x.state.currentJustifiedCheckpoint.epoch < y.state.finalizedCheckpoint.epoch ∧
       ∀ i ∈ honest, ¬SlashableIn (old ∪ run.votes) i :=
-  plausible_liveness_beacon parameters caps aligned roots periodFits increment scaled
+  plausible_liveness_beacon valid parameters caps aligned roots periodFits increment scaled
     incrementLe inclusion committeesPositive lookahead shared genesis altair late
     guard active unslashed margin safe fresh covered
     (fun w run honestRun blocksRun within =>
-      (continuation w run honestRun blocksRun within).toConditions parameters fit)
+      (continuation w run honestRun blocksRun within).toConditions valid parameters fit)
 
-/-- Plausible liveness from Altair at every fork, with the committee conditions from the preset.
+/-- Plausible liveness from Altair before PQ, with the committee conditions from the preset.
 
 Each state has at most `2^40` keys, from the registry type before Gloas and by assumption from it.
 -/
 theorem plausible_liveness_beacon_fork_of_steps
-    [∀ fork, LawfulSszType (BeaconState preset fork)]
+    [∀ fork, LawfulSszProjection (BeaconState preset fork)]
     [∀ fork, LawfulSszType (BeaconBlockBody preset fork)]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] (valid : config.CommitteeCountsValid preset)
     -- The preset meets the parameters of accountable safety and of the honest block.
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
     (aligned : MaxEffectiveBalancesAligned preset) (roots : preset.RootsReachPreviousEpoch)
@@ -897,6 +972,7 @@ theorem plausible_liveness_beacon_fork_of_steps
     (guard : forkGuardAt config x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     -- The honest validators are active at `x` in `e`, `e + 1` and `e + 2`, and not slashed.
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
@@ -943,21 +1019,22 @@ theorem plausible_liveness_beacon_fork_of_steps
     --
     -- Its honest votes take the payload vote of their slot.
     (continuation : ∀ (w : ForkedBeaconState preset) (run : Run config .bls x w),
-      run.Honest config honest payloadVote key → run.BlocksAt proposals →
+      run.Honest config honest payloadVote key vrfSeed signing → run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
-        ForkContinuationSteps config honest payloadVote key proposals gap w) :
+        ForkContinuationSteps config honest payloadVote key vrfSeed proposals gap w) :
     -- Then a run from `x` by honest steps finalizes `e + 1`, above the justified epoch at `x`.
     --
     -- Its votes are votes of honest validators, and no honest validator becomes slashable.
     ∃ (y : ForkedBeaconState preset) (run : Run config .bls x y),
-      run.Honest config honest payloadVote key ∧ (∀ vote ∈ run.votes, vote.1 ∈ honest) ∧
+      run.Honest config honest payloadVote key vrfSeed signing ∧
+        (∀ vote ∈ run.votes, vote.1 ∈ honest) ∧
       y.state.finalizedCheckpoint.epoch.toNat = (getCurrentEpoch x.state).toNat + 1 ∧
       x.state.currentJustifiedCheckpoint.epoch < y.state.finalizedCheckpoint.epoch ∧
       ∀ i ∈ honest, ¬SlashableIn (old ∪ run.votes) i :=
-  plausible_liveness_beacon_fork parameters caps aligned roots periodFits increment scaled
+  plausible_liveness_beacon_fork valid parameters caps aligned roots periodFits increment scaled
     incrementLe inclusion committeesPositive lookahead shared genesis altair late gloasRoots
     guard active unslashed margin safe fresh covered
     (fun w run honestRun blocksRun within =>
-      (continuation w run honestRun blocksRun within).toConditions parameters fit)
+      (continuation w run honestRun blocksRun within).toConditions valid parameters fit)
 
 end EthLib.Consensus

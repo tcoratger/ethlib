@@ -1,6 +1,8 @@
 module
 
 public import EthLib.Consensus.Gossip.Payload
+public import EthLib.Consensus.Proofs.Containers.Forked
+public import EthLib.Consensus.Proofs.ForkChoice.Store
 public import EthLib.Networking.Proofs.Gossip.Validation
 
 /-!
@@ -22,7 +24,7 @@ namespace EthLib.Consensus
 open Base Uint64 Networking.Gossip Networking.Gossip.ValidationResult Serialization.Ssz
 
 variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureChecks}
-  {blockHashOf : BlockHashOf preset fork} {seen : Seen} {store : Store preset fork}
+  {blockHashOf : BlockHashOf preset fork} {seen : Seen} {store : Store preset}
   {gloas : .glamsterdam ≤ fork}
 
 /-! ## Envelopes -/
@@ -59,8 +61,8 @@ It holds once its block, state, finalized slot, slot time, roots and signature a
 It also needs the highest gas limit of the payload and the most transactions it allows.
 -/
 theorem validateExecutionPayloadEnvelope_eq
-    (known : store.blocks[signed.message.beaconBlockRoot]? = some block)
-    (held : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (known : store.blocks[signed.message.beaconBlockRoot]? = some ⟨fork, block⟩)
+    (held : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (finalized : computeStartSlotAtEpoch preset store.finalizedCheckpoint.epoch = .ok finalizedSlot)
     (rooted : SszType.hashTreeRoot signed.message.executionRequests = .ok requestsRoot)
     (timed : computeTimeAtSlot config state.genesisTime block.slot = .ok time)
@@ -110,9 +112,10 @@ theorem validateExecutionPayloadEnvelope_eq
           "payload's block hash is not computed correctly").andThen fun _ =>
         rejectUnless valid "invalid envelope signature") := by
   unfold validateExecutionPayloadEnvelope
-  simp only [known, held, finalized, rooted, timed, withdrawn, bounded, counted, expected,
-    signature, bind, Except.bind, pure, Except.pure, Except.mapError, ignoreUnless_andThenM,
-    ignoreUnless_andThen, rejectUnless_andThenM, rejectUnless_andThen,
+  have heldRead := Store.blockState_ok_iff.mpr held
+  simp only [known, Forked.get?_self, held, heldRead, finalized, rooted, timed, withdrawn, bounded,
+    counted, expected, signature, bind, Except.bind, pure, Except.pure, Except.mapError,
+    ignoreUnless_andThenM, ignoreUnless_andThen, rejectUnless_andThenM, rejectUnless_andThen,
     apply_ite (Except.ok (ε := ForkChoiceError))]
 
 /-- Once its inputs are computed, an envelope is ignored exactly in two cases.
@@ -120,8 +123,8 @@ theorem validateExecutionPayloadEnvelope_eq
 Its builder has a valid envelope for its block already, or its slot is before the finalized slot.
 -/
 theorem validateExecutionPayloadEnvelope_ignored
-    (known : store.blocks[signed.message.beaconBlockRoot]? = some block)
-    (held : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (known : store.blocks[signed.message.beaconBlockRoot]? = some ⟨fork, block⟩)
+    (held : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (finalized : computeStartSlotAtEpoch preset store.finalizedCheckpoint.epoch = .ok finalizedSlot)
     (rooted : SszType.hashTreeRoot signed.message.executionRequests = .ok requestsRoot)
     (timed : computeTimeAtSlot config state.genesisTime block.slot = .ok time)
@@ -149,8 +152,8 @@ theorem validateExecutionPayloadEnvelope_ignored
 
 /-- Once its inputs are computed, an envelope is valid exactly when every check passes. -/
 theorem validateExecutionPayloadEnvelope_eq_accept
-    (known : store.blocks[signed.message.beaconBlockRoot]? = some block)
-    (held : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (known : store.blocks[signed.message.beaconBlockRoot]? = some ⟨fork, block⟩)
+    (held : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (finalized : computeStartSlotAtEpoch preset store.finalizedCheckpoint.epoch = .ok finalizedSlot)
     (rooted : SszType.hashTreeRoot signed.message.executionRequests = .ok requestsRoot)
     (timed : computeTimeAtSlot config state.genesisTime block.slot = .ok time)
@@ -203,11 +206,26 @@ theorem validateExecutionPayloadEnvelope_of_unknown
 theorem validateExecutionPayloadEnvelope_of_failed
     (fresh : (signed.message.beaconBlockRoot, signed.message.builderIndex) ∉
       seen.executionPayloadEnvelopes)
-    (known : store.blocks[signed.message.beaconBlockRoot]? = some block)
+    (known : store.blocks[signed.message.beaconBlockRoot]? = some ⟨fork, block⟩)
     (failed : store.blockStates[signed.message.beaconBlockRoot]? = none) :
     validateExecutionPayloadEnvelope config checks blockHashOf seen store gloas signed =
       .ok (.reject "envelope's block failed validation") := by
-  simp [validateExecutionPayloadEnvelope, fresh, known, failed, pure, Except.pure]
+  simp [validateExecutionPayloadEnvelope, fresh, known, failed, pure,
+    Except.pure]
+
+/-- EthLib's choice: an envelope whose block is held at another fork is rejected.
+
+The seen keys are checked first. -/
+theorem validateExecutionPayloadEnvelope_of_otherFork
+    (fresh : (signed.message.beaconBlockRoot, signed.message.builderIndex) ∉
+      seen.executionPayloadEnvelopes)
+    {held : ForkedBeaconBlock preset}
+    (known : store.blocks[signed.message.beaconBlockRoot]? = some held)
+    (other : held.fork ≠ fork) :
+    validateExecutionPayloadEnvelope config checks blockHashOf seen store gloas signed =
+      .ok (.reject "envelope's block is of another fork") := by
+  simp [validateExecutionPayloadEnvelope, fresh, known, Forked.get?_eq_none held other, pure,
+    Except.pure]
 
 end Envelope
 
@@ -215,9 +233,10 @@ end Envelope
 
 section PayloadAttestation
 
-variable {message : PayloadAttestationMessage} {currentTimeMs : UInt64} {current : Bool}
-  {block : BeaconBlock preset fork} {blockState state : BeaconState preset fork}
-  {validator : Validator} {committee : PayloadTimelinessCommittee preset} {valid : Bool}
+variable {message : PayloadAttestationMessage fork} {currentTimeMs : UInt64} {current : Bool}
+  {block : ForkedBeaconBlock preset} {blockState : ForkedBeaconState preset}
+  {state : BeaconState preset fork}
+  {validator : Validator} {committee : PayloadTimelinessCommittee preset fork} {valid : Bool}
 
 /-- From Gloas, a vote whose member has a valid vote at its slot already is ignored. -/
 theorem validatePayloadAttestationMessage_of_seen
@@ -230,7 +249,7 @@ theorem validatePayloadAttestationMessage_of_seen
 /-- A valid vote records its key, so a vote of the same member at the same slot is then ignored.
 -/
 theorem validatePayloadAttestationMessage_recordPayloadAttestationMessage
-    {other : PayloadAttestationMessage}
+    {other : PayloadAttestationMessage fork}
     (gloasSlot : config.GLOAS_FORK_EPOCH ≤ computeEpochAtSlot preset other.data.slot)
     (sameSlot : other.data.slot = message.data.slot)
     (sameValidator : other.validatorIndex = message.validatorIndex) :
@@ -247,11 +266,12 @@ theorem validatePayloadAttestationMessage_eq
     (clock : store.isCurrentSlot config message.data.slot currentTimeMs = .ok current)
     (known : store.blocks[message.data.beaconBlockRoot]? = some block)
     (held : store.blockStates[message.data.beaconBlockRoot]? = some blockState)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[message.validatorIndex.toNat]? = some validator)
     (seated : getPtc config state gloas message.data.slot = .ok committee)
-    (signature : isValidSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER message.data.slot
-      message.data validator.pubkey message.signature = .ok valid) :
+    (signature : isValidForkSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER
+      message.data.slot message.data validator.pubkey validator.xmssPubkey message.signature
+      message.xmssSignature = .ok valid) :
     validatePayloadAttestationMessage config checks seen store gloas message currentTimeMs =
       .ok ((rejectUnless (config.GLOAS_FORK_EPOCH ≤ computeEpochAtSlot preset message.data.slot)
           "payload attestation's slot is pre-gloas").andThen fun _ =>
@@ -278,11 +298,12 @@ theorem validatePayloadAttestationMessage_ignored
     (clock : store.isCurrentSlot config message.data.slot currentTimeMs = .ok current)
     (known : store.blocks[message.data.beaconBlockRoot]? = some block)
     (held : store.blockStates[message.data.beaconBlockRoot]? = some blockState)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[message.validatorIndex.toNat]? = some validator)
     (seated : getPtc config state gloas message.data.slot = .ok committee)
-    (signature : isValidSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER message.data.slot
-      message.data validator.pubkey message.signature = .ok valid) :
+    (signature : isValidForkSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER
+      message.data.slot message.data validator.pubkey validator.xmssPubkey message.signature
+      message.xmssSignature = .ok valid) :
     (∃ reason, validatePayloadAttestationMessage config checks seen store gloas message
         currentTimeMs = .ok (.ignore reason)) ↔
       config.GLOAS_FORK_EPOCH ≤ computeEpochAtSlot preset message.data.slot ∧
@@ -301,11 +322,12 @@ theorem validatePayloadAttestationMessage_eq_accept
     (clock : store.isCurrentSlot config message.data.slot currentTimeMs = .ok current)
     (known : store.blocks[message.data.beaconBlockRoot]? = some block)
     (held : store.blockStates[message.data.beaconBlockRoot]? = some blockState)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[message.validatorIndex.toNat]? = some validator)
     (seated : getPtc config state gloas message.data.slot = .ok committee)
-    (signature : isValidSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER message.data.slot
-      message.data validator.pubkey message.signature = .ok valid) :
+    (signature : isValidForkSignatureAtSlot config checks state DOMAIN_PTC_ATTESTER
+      message.data.slot message.data validator.pubkey validator.xmssPubkey message.signature
+      message.xmssSignature = .ok valid) :
     validatePayloadAttestationMessage config checks seen store gloas message currentTimeMs =
         .ok accept ↔
       config.GLOAS_FORK_EPOCH ≤ computeEpochAtSlot preset message.data.slot ∧

@@ -587,6 +587,8 @@ inductive SilentStage : EpochStage → Prop where
   | syncCommittees : SilentStage .syncCommittees
   | proposerLookahead : SilentStage .proposerLookahead
   | ptcWindow : SilentStage .ptcWindow
+  | aggregationWindow : SilentStage .aggregationWindow
+  | preregistrationExpiry : SilentStage .preregistrationExpiry
 inductive FrameStep (config : Config) (checks : SignatureChecks) :
     ForkedBeaconState preset → ForkedBeaconState preset → Prop where
   | cache {fork : Fork} {s t : BeaconState preset fork}
@@ -629,6 +631,17 @@ inductive FrameStep (config : Config) (checks : SignatureChecks) :
       (gloas : .glamsterdam ≤ fork)
       (ok : processBuilderExitRequest config s gloas request = .ok t) :
       FrameStep config checks ⟨fork, s⟩ ⟨fork, t⟩
+  | preregistrations {fork : Fork} {s t : BeaconState preset fork}
+      {requests : ExecutionRequests preset fork}
+      (ok : processParentPreregistrations s requests = .ok t) :
+      FrameStep config checks ⟨fork, s⟩ ⟨fork, t⟩
+  | pqRegistrations {fork : Fork} {s t : BeaconState preset fork}
+      {requests : ExecutionRequests preset fork}
+      (ok : processParentPqRegistrations s requests = .ok t) :
+      FrameStep config checks ⟨fork, s⟩ ⟨fork, t⟩
+  | exitRequest {fork : Fork} {s t : BeaconState preset fork} {request : VoluntaryExitRequest}
+      (pq : .pq ≤ fork) (ok : processVoluntaryExitRequest config s pq request = .ok t) :
+      FrameStep config checks ⟨fork, s⟩ ⟨fork, t⟩
   | payloadRecord {fork : Fork} {s : BeaconState preset fork} (gloas : .glamsterdam ≤ fork)
       {bits : Vector Bool preset.SLOTS_PER_HISTORICAL_ROOT.toNat}
       (written : writeCircular (s.executionPayloadAvailability gloas).bits
@@ -663,7 +676,7 @@ private theorem epochSuffix_framePath {fork : Fork} {s t : BeaconState preset fo
   intro stage member
   simp only [EpochStage.middleStages, EpochStage.tailStages, List.mem_append,
     List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with (h | h | h | h | h) | (h | h | h | h) <;> subst stage
+  rcases member with (h | h | h | h | h) | (h | h | h | h | h | h) <;> subst stage
   · exact .payments
   · exact .effectiveBalances
   · exact .slashingsReset
@@ -673,6 +686,8 @@ private theorem epochSuffix_framePath {fork : Fork} {s t : BeaconState preset fo
   · exact .syncCommittees
   · exact .proposerLookahead
   · exact .ptcWindow
+  · exact .aggregationWindow
+  · exact .preregistrationExpiry
 theorem foldlM_framePath {α : Type} {fork : Fork}
     (action : BeaconState preset fork → α → Except TransitionError (BeaconState preset fork))
     (items : List α) {s t : BeaconState preset fork}
@@ -754,7 +769,7 @@ private theorem reserveCut_cache {fork : Fork} {s t : BeaconState preset fork}
   simpa only [ReserveCut, potential, FundingRelevant, effectiveAt, actualBalanceAt,
     getCurrentEpoch, pendingQueue, fundingSources] using reserve
 private theorem reserveCut_justification {fork : Fork} {s t : BeaconState preset fork}
-    (ok : processJustificationAndFinalization s = .ok t)
+    (ok : processJustificationAndFinalization config s = .ok t)
     (reserve : ReserveCut x high ⟨fork, s⟩ epoch suffix owned) :
     ReserveCut x high ⟨fork, t⟩ epoch suffix owned := by
   obtain rfl | ⟨_, _, _, weighed⟩ := processJustificationAndFinalization_ok ok
@@ -829,7 +844,7 @@ theorem reservedFrame_advanceSlot_inside {fork : Fork} {s t : BeaconState preset
   rw [sameEpoch]
   exact reservedFrame_advanceSlot_nonlast ok nonlast reserve assignment erasure
 theorem reservedFrame_justification {fork : Fork} {s t : BeaconState preset fork}
-    (ok : processJustificationAndFinalization s = .ok t)
+    (ok : processJustificationAndFinalization config s = .ok t)
     (reserve : ReserveCut x high ⟨fork, s⟩ epoch (queue.map (·.entry)) owned)
     (assignment : AssignmentCut rounding queue owned)
     (erasure : QueueErasure queue (pendingQueue ⟨fork, s⟩)) :
@@ -1203,35 +1218,44 @@ structure Stop {x y : ForkedBeaconState preset} (tail : Run config checks x y) (
 private theorem Stop.selected_prefix_exit_unset {x y m : ForkedBeaconState preset}
     {tail : Run config checks x y} (stop : Stop tail i)
     (chosen : stop.charge = some c) (rest : Run config checks m stop.state)
+    (caps : CapOrder preset)
     (v : Validator) (found : m.state.validators.data[i]? = some v) :
     v.exitEpoch = FAR_FUTURE_EPOCH := by
   have actual := stop.selected
   rw [chosen] at actual
   obtain ⟨next, step, remaining, fullSplit, occurs, before, after,
     atStop, atNext, unset, assigned, epoch⟩ := actual.2.2.2
-  obtain ⟨last, located, kept⟩ := rest.registryLifecycle.validators i v found
-  have same := Option.some.inj (located.symm.trans atStop)
-  subst last
+  -- A set exit epoch stays set along the run to the stop, where it is unset.
   by_contra set
-  have fixed := kept.exitEpoch set
-  exact set (fixed.symm.trans unset)
+  exact (((rest.exitStep caps).exits i v before found atStop set).1 unset).elim
+/-- A key charged at a stop has an exit above any finite cutoff at each earlier state.
+
+The run to the stop keeps a set exit epoch set. -/
 theorem Stop.selected_prefix_exit_gt {x y m : ForkedBeaconState preset}
     {tail : Run config checks x y} (stop : Stop tail i)
     (chosen : stop.charge = some c) (rest : Run config checks m stop.state)
-    (v : Validator) (found : m.state.validators.data[i]? = some v)
+    (caps : CapOrder preset) (v : Validator) (found : m.state.validators.data[i]? = some v)
     (finite : cutoff < FAR_FUTURE_EPOCH.toNat) : cutoff < v.exitEpoch.toNat := by
-  rw [stop.selected_prefix_exit_unset chosen rest v found]
+  rw [stop.selected_prefix_exit_unset chosen rest caps v found]
   exact finite
+/-- An exit above a cutoff at the end of a run is above it at the start.
+
+The run never raises an exit epoch. -/
 theorem prefix_exit_gt_of_endpoint
-    {i cutoff : Nat}
-    (rest : Run config checks m y) (v w : Validator)
+    {m y : ForkedBeaconState preset} {i cutoff : Nat}
+    (rest : Run config checks m y) (caps : CapOrder preset) (v w : Validator)
     (before : m.state.validators.data[i]? = some v)
     (after : y.state.validators.data[i]? = some w)
     (retained : cutoff < w.exitEpoch.toNat) : cutoff < v.exitEpoch.toNat := by
-  obtain ⟨last, found, life⟩ := rest.registryLifecycle.validators i v before
-  have same := Option.some.inj (found.symm.trans after)
-  subst last
-  exact retained.trans_le (floor_exit_le life)
+  by_cases set : v.exitEpoch = FAR_FUTURE_EPOCH
+  · -- An unset exit epoch is the largest epoch.
+    rw [set]
+    have bound := w.exitEpoch.toNat_lt_size
+    have far : FAR_FUTURE_EPOCH.toNat = 2 ^ 64 - 1 := rfl
+    simp only [UInt64.size] at bound
+    omega
+  · obtain ⟨-, lower, -⟩ := (rest.exitStep caps).exits i v w before after set
+    exact Nat.lt_of_lt_of_le retained (UInt64.le_iff_toNat_le.mp lower)
 theorem Stop.exists {x y : ForkedBeaconState preset}
     (tail : Run config checks x y) (i : Nat) : Nonempty (Stop tail i) := by
   induction tail with

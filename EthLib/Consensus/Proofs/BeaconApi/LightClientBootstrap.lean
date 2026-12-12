@@ -8,7 +8,9 @@ public import EthLib.Consensus.Proofs.LightClient.Execution
 public import EthLib.Consensus.Proofs.LightClient.FullNode
 public import EthLib.Consensus.Proofs.BeaconApi.Responses
 public import EthLib.Consensus.Proofs.LightClient.Upgrade
+import EthLib.Consensus.Proofs.ForkChoice.Store
 import EthLib.Consensus.Proofs.BeaconApi.Encoding
+import EthLib.Consensus.Proofs.Containers.Forked
 import EthLib.Serialization.Proofs.Ssz.Typed.Bounds
 
 /-!
@@ -40,7 +42,8 @@ theorem consensusForkAtEpoch_started {config : Config} {epoch : Epoch}
       config.DENEB_FORK_EPOCH ≤ config.ELECTRA_FORK_EPOCH ∧
       config.ELECTRA_FORK_EPOCH ≤ config.FULU_FORK_EPOCH ∧
       config.FULU_FORK_EPOCH ≤ config.GLOAS_FORK_EPOCH ∧
-      config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH) :
+      config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH ∧
+      config.HEZE_FORK_EPOCH ≤ config.PQ_FORK_EPOCH) :
     (.glamsterdam ≤ fork → config.GLOAS_FORK_EPOCH ≤ epoch) ∧
       (.dencun ≤ fork → config.DENEB_FORK_EPOCH ≤ epoch) ∧
       (.shapella ≤ fork → config.CAPELLA_FORK_EPOCH ≤ epoch) := by
@@ -61,7 +64,8 @@ theorem hashTreeRoot_rooted {α : Type} [SszType α] (rooted : Rooted α) :
 The fork must be from Altair, and the schedule must put the forks from Capella to Heze in order. -/
 theorem blockToLightClientHeader_valid [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
     [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat]
-    [NeZero preset.PTC_SIZE.toNat] [NeZero preset.INCLUSION_LIST_COMMITTEE_SIZE.toNat]
+    [NeZero preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat]
+    [NeZero preset.PTC_SIZE.toNat]
     {config : Config} {block : SignedBeaconBlock preset fork}
     {header : LightClientHeader preset fork} (altair : .altair ≤ fork)
     (made : blockToLightClientHeader config block = .ok header)
@@ -70,7 +74,8 @@ theorem blockToLightClientHeader_valid [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat
       config.DENEB_FORK_EPOCH ≤ config.ELECTRA_FORK_EPOCH ∧
       config.ELECTRA_FORK_EPOCH ≤ config.FULU_FORK_EPOCH ∧
       config.FULU_FORK_EPOCH ≤ config.GLOAS_FORK_EPOCH ∧
-      config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH) :
+      config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH ∧
+      config.HEZE_FORK_EPOCH ≤ config.PQ_FORK_EPOCH) :
     isValidLightClientHeader config header = .ok true := by
   obtain ⟨gloasStarted, denebStarted, capellaStarted⟩ := consensusForkAtEpoch_started
     scheduled ordered
@@ -190,7 +195,8 @@ It needs the sizes of the preset in the block to be nonzero.
 From Gloas the body must be sized, so that it has a root. -/
 theorem blockToLightClientHeader_exists [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
     [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat]
-    [NeZero preset.PTC_SIZE.toNat] [NeZero preset.INCLUSION_LIST_COMMITTEE_SIZE.toNat]
+    [NeZero preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat]
+    [NeZero preset.PTC_SIZE.toNat]
     {config : Config} (block : SignedBeaconBlock preset fork)
     (sized : .glamsterdam ≤ fork → SszType.Sized block.message.body) :
     ∃ header, blockToLightClientHeader config block = .ok header := by
@@ -235,14 +241,18 @@ theorem blockToLightClientHeader_exists [NeZero preset.BYTES_PER_LOGS_BLOOM.toNa
 
 /-- A state gives the bootstrap of a block when it passes the checks of the bootstrap on that block.
 
-It needs the state type to be lawful, and the sizes of the preset in the block to be nonzero. -/
+It needs the state type to be a lawful projection.
+
+It needs the sizes of the preset in the block to be nonzero. -/
 theorem createLightClientBootstrap_exists [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
     [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat]
-    [NeZero preset.PTC_SIZE.toNat] [NeZero preset.INCLUSION_LIST_COMMITTEE_SIZE.toNat]
-    [LawfulSszType (BeaconState preset fork)] {config : Config} {state : BeaconState preset fork}
+    [NeZero preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat]
+    [NeZero preset.PTC_SIZE.toNat]
+    [LawfulSszProjection (BeaconState preset fork)] {config : Config}
+    {state : BeaconState preset fork}
     {block : SignedBeaconBlock preset fork} {header : BeaconBlockHeader}
-    -- It needs the fork to be from Altair.
-    (altair : .altair ≤ fork)
+    -- It needs the fork to be from Altair to Heze, since PQ has no sync committee.
+    (altair : .altair ≤ fork) (early : fork < .pq)
     -- It needs the state to be from the Altair fork epoch on.
     (fromAltair : config.ALTAIR_FORK_EPOCH ≤ computeEpochAtSlot preset state.slot)
     -- It needs the state to sit at the slot of its latest block header.
@@ -263,7 +273,7 @@ theorem createLightClientBootstrap_exists [NeZero preset.BYTES_PER_LOGS_BLOOM.to
       (fun _ => BeaconBlock.sized_body (SszType.sized_of_hashTreeRoot blockRooted))
   -- A committee is a fixed number of keys, so it has a root.
   obtain ⟨node, nodeRooted⟩ := SszType.hashTreeRoot_total
-    (SszType.sized_of_countsBounded rfl (state.currentSyncCommittee altair))
+    (SszType.sized_of_countsBounded rfl (state.currentSyncCommittee ⟨altair, early⟩))
   -- The header of the state holds the root of the state, so the state is sized.
   have stateSized : SszType.Sized state := by
     unfold BeaconState.blockHeader at headed
@@ -274,10 +284,12 @@ theorem createLightClientBootstrap_exists [NeZero preset.BYTES_PER_LOGS_BLOOM.to
   have named := currentSyncCommitteeGindexAtSlot_named layout
   obtain ⟨-, proof, -, proved, -⟩ :=
     computeMerkleProof_isValidNormalizedMerkleBranch state stateSized named
-      (BeaconState.nodeRoot_currentSyncCommittee altair state (fun _ => stateSized) nodeRooted)
+      (BeaconState.nodeRoot_currentSyncCommittee ⟨altair, early⟩ state (fun _ => stateSized)
+        nodeRooted)
   have long := computeMerkleProof_length state named proved
   unfold createLightClientBootstrap
-  simp [LightClientError.specifiedFork, altair, Base.ensure, eq_true fromAltair,
+  simp [LightClientError.specifiedFork, LightClientError.beforePq, altair, early, Base.ensure,
+    eq_true fromAltair,
     eq_true atBlock, headed, headerRooted, blockRooted, layout, madeHeader, proved, branchVector,
     Base.exactArray, Base.exactArray?, long, LightClientError.liftRoot, Except.mapError, bind,
     Except.bind, pure, Except.pure]
@@ -300,14 +312,18 @@ The store holds the block under its root, and the post state under the same root
 
 The block gives the root of that state, as the store checks when it takes the block.
 
-The state type is lawful, and the sizes of the preset that the block and state hold are nonzero. -/
+The state type is a lawful projection.
+
+The sizes of the preset in the block and state are nonzero. -/
 theorem bootstrapFor_valid [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
     [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat]
-    [NeZero preset.PTC_SIZE.toNat] [NeZero preset.INCLUSION_LIST_COMMITTEE_SIZE.toNat]
-    [LawfulSszType (BeaconState preset fork)] {config : Config}
-    {store : Store preset fork} {root : Root} {block : BeaconBlock preset fork}
+    [NeZero preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat]
+    [NeZero preset.PTC_SIZE.toNat]
+    [LawfulSszProjection (BeaconState preset fork)] {config : Config}
+    {store : Store preset} {root : Root} {block : BeaconBlock preset fork}
     {state : BeaconState preset fork} {bootstrap : LightClientBootstrap preset fork}
-    (held : store.blocks[root]? = some block) (heldState : store.blockStates[root]? = some state)
+    (held : store.blocks[root]? = some ⟨fork, block⟩)
+    (heldState : store.blockStates[root]? = some ⟨fork, state⟩)
     (rooted : SszType.hashTreeRoot block = .ok root)
     (stated : SszType.hashTreeRoot state = .ok block.stateRoot)
     -- The schedule puts the forks from Capella to Heze in order.
@@ -315,25 +331,29 @@ theorem bootstrapFor_valid [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
       config.DENEB_FORK_EPOCH ≤ config.ELECTRA_FORK_EPOCH ∧
       config.ELECTRA_FORK_EPOCH ≤ config.FULU_FORK_EPOCH ∧
       config.FULU_FORK_EPOCH ≤ config.GLOAS_FORK_EPOCH ∧
-      config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH)
-    (served : bootstrapFor config store root = .ok bootstrap) :
+      config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH ∧
+      config.HEZE_FORK_EPOCH ≤ config.PQ_FORK_EPOCH)
+    (served : bootstrapFor config fork store root = .ok bootstrap) :
     ∃ lightClient, initializeLightClientStore config root bootstrap = .ok lightClient := by
   unfold bootstrapFor at served
-  simp only [held, heldState] at served
+  have heldState' := Store.blockState?_eq_some_iff.mpr heldState
+  simp only [held, heldState', ForkedBeaconBlock.slot_mk, Forked.get?_self] at served
   -- The node serves only a block of the fork that the schedule gives at its slot.
   have scheduled : config.consensusForkAtEpoch (computeEpochAtSlot preset block.slot) = fork := by
     by_contra other
     simp [other] at served
   rw [ite_eq_right (not_not.mpr scheduled)] at served
-  have created : createLightClientBootstrap config state ⟨block, Vector.replicate 96 0⟩ =
-      .ok bootstrap := by
+  have created : createLightClientBootstrap config state
+      ⟨block, fun _ => Vector.replicate 96 0, fun _ => Vector.replicate _ 0⟩ = .ok bootstrap := by
     revert served
-    cases createLightClientBootstrap config state ⟨block, Vector.replicate 96 0⟩ <;>
+    cases createLightClientBootstrap config state
+        ⟨block, fun _ => Vector.replicate 96 0, fun _ => Vector.replicate _ 0⟩ <;>
       simp [Except.mapError]
   clear served
   unfold createLightClientBootstrap at created
   simp only [bind_ok_iff] at created
-  obtain ⟨⟨altair⟩, -, -, -, -, -, -, -, -, -, -, -, -, -, gindex, indexed, header, madeHeader,
+  obtain ⟨⟨altair⟩, -, ⟨early⟩, -, -, -, -, -, -, -, -, -, -, -, -, -, gindex, indexed, header,
+    madeHeader,
     proof, proved, branch, fits, built⟩ := created
   cases built
   replace proved := LightClientError.liftRoot_ok.mp proved
@@ -348,7 +368,7 @@ theorem bootstrapFor_valid [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
       header.beacon.slot = .ok (currentSyncCommitteeGindex fork) := by
     rw [beacon]
     exact (stateForkAtSlot_gindices altair (Nat.le_refl _) scheduled ordered.2.2.1
-      ordered.2.2.2.2).2.1
+      ordered.2.2.2.2.1 ordered.2.2.2.2.2).2.1
   -- The node built the branch at an index of the same depth, so at that same index.
   have sameIndex : gindex = currentSyncCommitteeGindex fork := by
     have long := computeMerkleProof_length state (currentSyncCommitteeGindexAtSlot_named indexed)
@@ -364,11 +384,11 @@ theorem bootstrapFor_valid [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
   subst sameIndex
   -- A committee is a fixed number of keys, so it has a root.
   obtain ⟨node, nodeRooted⟩ := SszType.hashTreeRoot_total
-    (SszType.sized_of_countsBounded rfl (state.currentSyncCommittee altair))
+    (SszType.sized_of_countsBounded rfl (state.currentSyncCommittee ⟨altair, early⟩))
   obtain ⟨stateRoot, proof', stateRooted, proved', climbs⟩ :=
     computeMerkleProof_isValidNormalizedMerkleBranch state (SszType.sized_of_hashTreeRoot stated)
       (currentSyncCommitteeGindexAtSlot_named layout)
-      (BeaconState.nodeRoot_currentSyncCommittee altair state
+      (BeaconState.nodeRoot_currentSyncCommittee ⟨altair, early⟩ state
         (fun _ => SszType.sized_of_hashTreeRoot stated) nodeRooted)
   rw [stated, Except.ok.injEq] at stateRooted
   rw [proved, Except.ok.injEq] at proved'
@@ -382,8 +402,8 @@ theorem bootstrapFor_valid [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
   exact ⟨_, rfl⟩
 
 /-- Each refusal of the bootstrap is the error that names the root. -/
-theorem bootstrapFor_error {config : Config} {store : Store preset fork} {root : Root}
-    {error : ErrorMessage} (refused : bootstrapFor config store root = .error error) :
+theorem bootstrapFor_error {config : Config} {store : Store preset} {root : Root}
+    {error : ErrorMessage} (refused : bootstrapFor config fork store root = .error error) :
     error = noBootstrap root := by
   unfold bootstrapFor at refused
   split at refused
@@ -391,23 +411,27 @@ theorem bootstrapFor_error {config : Config} {store : Store preset fork} {root :
     -- The answer refuses a block of another fork than the fork of its slot.
     · cases refused
       rfl
-    · simp only [Except.mapError] at refused
-      split at refused <;> cases refused
-      rfl
+    -- So does one held at another fork.
+    · split at refused
+      · cases refused
+        rfl
+      · simp only [Except.mapError] at refused
+        split at refused <;> cases refused
+        rfl
   · cases refused
     rfl
 
 /-- The bootstrap fails only with code 404. -/
-theorem bootstrapFor_error_code {config : Config} {store : Store preset fork} {root : Root}
-    {error : ErrorMessage} (refused : bootstrapFor config store root = .error error) :
+theorem bootstrapFor_error_code {config : Config} {store : Store preset} {root : Root}
+    {error : ErrorMessage} (refused : bootstrapFor config fork store root = .error error) :
     error.code = 404 := by
   rw [bootstrapFor_error refused]
   rfl
 
 /-- The JSON answer of the bootstrap passes each refusal on unchanged. -/
-theorem bootstrapResponse_of_error {config : Config} {store : Store preset fork} {root : Root}
-    {error : ErrorMessage} (refused : bootstrapFor config store root = .error error) :
-    bootstrapResponse config store root = .error error :=
+theorem bootstrapResponse_of_error {config : Config} {store : Store preset} {root : Root}
+    {error : ErrorMessage} (refused : bootstrapFor config fork store root = .error error) :
+    bootstrapResponse config fork store root = .error error :=
   versioned_of_error refused
 
 /-- The JSON answer of the bootstrap refuses exactly when the bootstrap does, with the same error.
@@ -416,28 +440,31 @@ So in JSON a bootstrap that the node serves never gets code 500.
 
 It needs a preset with a nonempty logs bloom and sync committee. -/
 theorem bootstrapResponse_eq_error_iff [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] {config : Config} {store : Store preset fork}
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] {config : Config} {store : Store preset}
     {root : Root} {error : ErrorMessage} :
-    bootstrapResponse config store root = .error error ↔
-      bootstrapFor config store root = .error error :=
+    bootstrapResponse config fork store root = .error error ↔
+      bootstrapFor config fork store root = .error error :=
   versioned_eq_error_iff fun bootstrap _ => toApiJson_total bootstrap
 
 /-- Each refusal of the JSON answer of the bootstrap is the error with code 404 that names the root.
 
 It needs a preset with a nonempty logs bloom and sync committee. -/
 theorem bootstrapResponse_error [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] {config : Config} {store : Store preset fork}
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] {config : Config} {store : Store preset}
     {root : Root} {error : ErrorMessage}
-    (refused : bootstrapResponse config store root = .error error) : error = noBootstrap root :=
+    (refused : bootstrapResponse config fork store root = .error error) :
+    error = noBootstrap root :=
   bootstrapFor_error (bootstrapResponse_eq_error_iff.mp refused)
 
 /-- A root whose block or post state the store lacks gets the error with code 404 that names it. -/
-theorem bootstrapFor_of_missing {config : Config} {store : Store preset fork} {root : Root}
+theorem bootstrapFor_of_missing {config : Config} {store : Store preset} {root : Root}
     (missing : store.blocks[root]? = none ∨ store.blockStates[root]? = none) :
-    bootstrapFor config store root = .error (noBootstrap root) := by
+    bootstrapFor config fork store root = .error (noBootstrap root) := by
   unfold bootstrapFor
   split
-  · simp_all
+  · rcases missing with absent | absent
+    · simp_all
+    · simp_all [Store.blockState?_of_none]
   · rfl
 
 /-- A root whose post state is before Altair gets the error with code 404 that names it.
@@ -446,25 +473,35 @@ It needs the store to hold that state under the root.
 
 It needs the epoch of that state to be before the Altair fork epoch.
 
-It holds for a store of any fork and under any schedule. -/
-theorem bootstrapFor_of_lt_altair {config : Config} {store : Store preset fork}
+It holds whatever the fork of the rule, and under any schedule. -/
+theorem bootstrapFor_of_lt_altair {config : Config} {store : Store preset}
     {root : Root} {state : BeaconState preset fork}
-    (heldState : store.blockStates[root]? = some state)
+    (heldState : store.blockStates[root]? = some ⟨fork, state⟩)
     (early : computeEpochAtSlot preset state.slot < config.ALTAIR_FORK_EPOCH) :
-    bootstrapFor config store root = .error (noBootstrap root) := by
+    bootstrapFor config fork store root = .error (noBootstrap root) := by
+  have heldState' := Store.blockState?_eq_some_iff.mpr heldState
   cases held : store.blocks[root]? with
   | none => exact bootstrapFor_of_missing (.inl held)
-  | some block =>
+  | some forked =>
     have notStarted : ¬config.ALTAIR_FORK_EPOCH ≤ computeEpochAtSlot preset state.slot :=
       UInt64.not_le.mpr early
+    -- A block of another fork gets the error whatever the schedule says.
+    cases fetched : forked.get? fork with
+    | none => simp [bootstrapFor, held, heldState', fetched]
+    | some block =>
+    obtain rfl := Forked.get?_eq_some_iff.mp fetched
     by_cases scheduled : config.consensusForkAtEpoch (computeEpochAtSlot preset block.slot) = fork
     · by_cases altair : .altair ≤ fork
-      · simp [bootstrapFor, held, heldState, scheduled, createLightClientBootstrap,
-          LightClientError.specifiedFork, altair, Base.ensure, notStarted, bind,
-          Except.bind, Except.mapError]
-      · simp [bootstrapFor, held, heldState, scheduled, createLightClientBootstrap,
+      · by_cases early : fork < .pq
+        · simp [bootstrapFor, held, heldState', scheduled, createLightClientBootstrap,
+            LightClientError.specifiedFork, LightClientError.beforePq, altair, early,
+            Base.ensure, notStarted, bind, Except.bind, Except.mapError]
+        · simp [bootstrapFor, held, heldState', scheduled, createLightClientBootstrap,
+            LightClientError.specifiedFork, LightClientError.beforePq, altair, early, bind,
+            Except.bind, Except.mapError]
+      · simp [bootstrapFor, held, heldState', scheduled, createLightClientBootstrap,
           LightClientError.specifiedFork, altair, bind, Except.bind, Except.mapError]
-    · simp [bootstrapFor, held, heldState, scheduled]
+    · simp [bootstrapFor, held, heldState', scheduled]
 
 /-- On the mainnet and minimal presets, every encoding of a bootstrap stays below `2^32` bytes. -/
 theorem lightClientBootstrap_maxSize_lt (presets : preset = .mainnet ∨ preset = .minimal) :
@@ -477,9 +514,9 @@ theorem lightClientBootstrap_maxSize_lt (presets : preset = .mainnet ∨ preset 
 
 It refuses with the same error. -/
 theorem apiSszOr500_bootstrapFor_eq_error_iff (presets : preset = .mainnet ∨ preset = .minimal)
-    {config : Config} {store : Store preset fork} {root : Root} {error : ErrorMessage} :
-    (bootstrapFor config store root >>= apiSszOr500) = .error error ↔
-      bootstrapFor config store root = .error error := by
+    {config : Config} {store : Store preset} {root : Root} {error : ErrorMessage} :
+    (bootstrapFor config fork store root >>= apiSszOr500) = .error error ↔
+      bootstrapFor config fork store root = .error error := by
   obtain ⟨bound, largest, small⟩ := lightClientBootstrap_maxSize_lt (fork := fork) presets
   -- The two presets have nonempty sizes, so the bootstrap type is lawful under each.
   rcases presets with rfl | rfl <;>

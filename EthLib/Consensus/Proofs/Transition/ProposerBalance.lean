@@ -12,7 +12,7 @@ The slashings and the attestations of a block never lower the balance of a valid
 
 The later operations keep that balance exactly, unless they pay it a deposit or switch it.
 
-From Altair the sync aggregate pays the proposer one share for each member that signs.
+From Altair to Heze the sync aggregate pays the proposer one share for each member that signs.
 
 That holds when the proposer has no seat in the committee.
 -/
@@ -296,11 +296,8 @@ theorem processOperations_balance {body : BeaconBlockBody preset fork} {parentSl
     depositedOk
   have changed : Stay index attested changed := by
     unfold processBlsToExecutionChanges at changesOk
-    split at changesOk
-    · rw [← Array.foldlM_toList] at changesOk
-      exact changes (exits deposited exitsOk) changesOk
-    · simp only [pure, Except.pure, Except.ok.injEq] at changesOk
-      exact changesOk ▸ exits deposited exitsOk
+    rw [← Array.foldlM_toList] at changesOk
+    exact changes (exits deposited exitsOk) changesOk
   split at requestsOk
   · refine (stay_processExecutionRequests requestsOk changed atNow fun request member => ?_).1
     rw [same]
@@ -352,7 +349,7 @@ private theorem syncRewards_proposer {reward proposerReward index : Nat}
 That share is the participant reward times the proposer weight, over the denominator less it.
 
 It rounds down. -/
-theorem processSyncAggregate_proposer {altair : .altair ≤ fork}
+theorem processSyncAggregate_proposer {altair : .altair ≤ fork ∧ fork < .pq}
     {aggregate : SyncAggregate preset} {proposer : ValidatorIndex} {validator : Validator}
     {balance : Gwei}
     (computed : processSyncAggregate config checks state altair aggregate = .ok after)

@@ -23,33 +23,37 @@ variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 /-! ## An honest run -/
 
 variable {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
-  {key : ValidatorIndex → Signatures.SecretKey} {first last : ForkedBeaconState preset}
+  {key : ValidatorIndex → Signatures.SecretKey} {vrfSeed : ValidatorIndex → Bytes32}
+  {signing : XmssSigning} {first last : ForkedBeaconState preset}
 
-/-- From Fulu, a step of an honest continuation is within any limits. -/
+/-- From Fulu and before PQ, a step of an honest continuation is within any limits. -/
 theorem Step.Honest.blockBounded_of_fusaka {before after : ForkedBeaconState preset}
     {step : Step config checks before after}
-    (honestStep : step.Honest config honest payloadVote key) (fulu : .fusaka ≤ before.fork)
+    (honestStep : step.Honest config honest payloadVote key vrfSeed signing)
+    (fulu : .fusaka ≤ before.fork) (beforePq : before.fork < .pq)
     (limits : BlockLimits) : step.BlockBounded limits := by
   cases step with
   | slot ok => trivial
-  | block engine signed due ok => exact honestStep.2.1.blockBounded_of_fusaka fulu limits
+  | block engine signed due ok =>
+    exact honestStep.2.1.blockBounded_of_fusaka fulu beforePq limits
 
-/-- From Fulu, a step of an honest continuation spends nothing. -/
+/-- From Fulu and before PQ, a step of an honest continuation spends nothing. -/
 theorem Step.Honest.spent_eq_zero_of_fusaka {before after : ForkedBeaconState preset}
     {step : Step config checks before after}
-    (honestStep : step.Honest config honest payloadVote key) (fulu : .fusaka ≤ before.fork) :
-    step.spent = 0 := by
+    (honestStep : step.Honest config honest payloadVote key vrfSeed signing)
+    (fulu : .fusaka ≤ before.fork) (beforePq : before.fork < .pq) : step.spent = 0 := by
   cases step with
   | slot ok => rfl
-  | block engine signed due ok => exact honestStep.2.1.blockSpend_eq_zero_of_fusaka fulu
+  | block engine signed due ok => exact honestStep.2.1.blockSpend_eq_zero_of_fusaka fulu beforePq
 
-/-- The blocks of an honest run are within limits that leave room for the deposits of a block.
+/-- Before PQ, the blocks of an honest run are within limits with room for the deposits of a block.
 
 It assumes that the limits bound the Gwei of the deposits that each step of the run spends.
 
 It assumes that they allow `MAX_DEPOSITS` deposits, and a load of twice that. -/
 theorem Run.Honest.blocksBounded {run : Run config checks first last}
-    (honestRun : run.Honest config honest payloadVote key) {limits : BlockLimits}
+    (honestRun : run.Honest config honest payloadVote key vrfSeed signing)
+    (beforePq : last.fork < .pq) {limits : BlockLimits}
     (gwei : ∀ {before after : ForkedBeaconState preset} (step : Step config checks before after),
       run.Contains step → step.spent.deposits ≤ limits.deposits)
     (joins : preset.MAX_DEPOSITS.toNat ≤ limits.joins)
@@ -59,41 +63,49 @@ theorem Run.Honest.blocksBounded {run : Run config checks first last}
   have spends := gwei step member
   cases step with
   | slot ok => trivial
-  | block engine signed due ok => exact (honestRun _ member).2.1.blockBounded spends joins load
+  | block engine signed due ok =>
+    exact (honestRun _ member).2.1.blockBounded
+      (Nat.lt_of_le_of_lt (run.fork_le_last_of_contains member) beforePq) spends joins load
 
-/-- From Fulu, the blocks of an honest run are within any limits. -/
+/-- From Fulu and before PQ, the blocks of an honest run are within any limits. -/
 theorem Run.Honest.blocksBounded_of_fusaka {run : Run config checks first last}
-    (honestRun : run.Honest config honest payloadVote key) (fulu : .fusaka ≤ first.fork)
-    (limits : BlockLimits) : run.BlocksBounded limits := fun step member =>
-  (honestRun step member).blockBounded_of_fusaka
-    (Nat.le_trans fulu (run.fork_le_of_contains member)) limits
+    (honestRun : run.Honest config honest payloadVote key vrfSeed signing)
+    (fulu : .fusaka ≤ first.fork)
+    (beforePq : last.fork < .pq) (limits : BlockLimits) : run.BlocksBounded limits :=
+  fun step member => (honestRun step member).blockBounded_of_fusaka
+    (Nat.le_trans fulu (run.fork_le_of_contains member))
+    (Nat.lt_of_le_of_lt (run.fork_le_last_of_contains member) beforePq) limits
 
-/-- From Fulu, the blocks of an honest run spend nothing. -/
+/-- From Fulu and before PQ, the blocks of an honest run spend nothing. -/
 theorem Run.Honest.spent_eq_zero_of_fusaka {run : Run config checks first last}
-    (honestRun : run.Honest config honest payloadVote key) (fulu : .fusaka ≤ first.fork) :
-    run.spent = 0 :=
+    (honestRun : run.Honest config honest payloadVote key vrfSeed signing)
+    (fulu : .fusaka ≤ first.fork)
+    (beforePq : last.fork < .pq) : run.spent = 0 :=
   run.spent_eq_zero fun step member =>
     (honestRun step member).spent_eq_zero_of_fusaka
       (Nat.le_trans fulu (run.fork_le_of_contains member))
+      (Nat.lt_of_le_of_lt (run.fork_le_last_of_contains member) beforePq)
 
 /-! ## The slot step after an honest run -/
 
 /-- From Fulu, the slot step from the last state of an honest run succeeds, with the upgrades due.
 
+The run ends before PQ.
+
 The blocks are those of the model's honest proposer, so the run takes no limit and no allowance.
 
 It keeps every other hypothesis of the slot step after any run, such as the facts of a chain. -/
 theorem Run.Honest.advanceSlotAcross_exists_ok
-    [∀ fork, Serialization.Ssz.LawfulSszType (BeaconState preset fork)]
+    [∀ fork, Serialization.Ssz.LawfulSszProjection (BeaconState preset fork)]
     [NeZero preset.SLOTS_PER_HISTORICAL_ROOT.toNat]
     [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat]
     [NeZero preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat]
     {start : RunStart} {step : BlockStep}
     {limits : BlockLimits} {budget epochs lastEpoch startEpoch blocks : Nat}
     {run : Run config checks first last}
-    (honestRun : run.Honest config honest payloadVote key)
-    -- The run starts at a fork from Fulu on.
-    (fulu : .fusaka ≤ first.fork)
+    (honestRun : run.Honest config honest payloadVote key vrfSeed signing)
+    -- The run starts at a fork from Fulu on, and ends before PQ.
+    (fulu : .fusaka ≤ first.fork) (beforePq : last.fork < .pq)
     (conditions : ChainConditions preset config start step budget epochs lastEpoch)
     (fits : startEpoch + epochs ≤ lastEpoch)
     -- The step covers some limits, which may all be zero.
@@ -117,36 +129,52 @@ theorem Run.Honest.advanceSlotAcross_exists_ok
     (within : (last.state.slot.toNat + 1) / preset.SLOTS_PER_EPOCH.toNat ≤ startEpoch + epochs)
     -- If the next slot ends an epoch, the signers hold at most the active balance.
     (signersLast : (last.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-      ∀ cached, processSlot last.state = .ok cached → SignersWithinActive cached)
+      ∀ cached, processSlot last.state = .ok cached → SignersWithinActive config cached)
     -- If the next slot ends an epoch, the draws of the epoch transition end.
     (draws : (last.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
       ∀ cached, processSlot last.state = .ok cached → EpochDrawsEnd config checks cached)
     -- The draws of the upgrades due at the next slot end.
     (upgradeDraws : ∀ advanced, advanceSlot config checks last.state = .ok advanced →
       ∀ upgrading, UpgradesPass config checks ⟨last.fork, advanced⟩ upgrading →
-        upgradeDue config upgrading = true → UpgradeDrawsEnd upgrading) :
+        upgradeDue config upgrading = true → UpgradeDrawsEnd config upgrading)
+    -- At Heze, a state that the upgrades pass has each valued pending payment name a builder.
+    (paid : ∀ advanced, advanceSlot config checks last.state = .ok advanced →
+      ∀ upgrading, UpgradesPass config checks ⟨last.fork, advanced⟩ upgrading →
+        upgradeDue config upgrading = true → ForkedPaymentsInside upgrading) :
     ∃ next, advanceSlotAcross config checks last = .ok next :=
   advanceSlotAcross_exists_ok_of_run conditions fits covers inclusion withdrawable
-    activationIncrement holds room run (honestRun.blocksBounded_of_fusaka fulu limits)
-    (by rw [honestRun.spent_eq_zero_of_fusaka fulu]; exact ⟨Nat.zero_le _, Nat.zero_le _⟩)
-    signers sized within signersLast draws upgradeDraws
+    activationIncrement holds room run (honestRun.blocksBounded_of_fusaka fulu beforePq limits)
+    (by
+      rw [honestRun.spent_eq_zero_of_fusaka fulu beforePq]
+      exact ⟨Nat.zero_le _, Nat.zero_le _⟩)
+    signers
+    -- No slot step of the run reaches PQ, since the run ends before it.
+    (fun {_ after} ok member reach => by
+      obtain ⟨-, post, -⟩ := run.contains_split (.slot ok) member
+      exact absurd (Nat.lt_of_le_of_lt (fork_le_of_chainSteps post.chainSteps) beforePq)
+        (Nat.not_lt_of_le reach))
+    sized within signersLast draws upgradeDraws paid
     -- A state from Fulu is not before Altair.
     (fun early => absurd (Nat.le_trans fulu (fork_le_of_chainSteps run.chainSteps))
       (Nat.not_le_of_lt (Nat.lt_trans early (by decide))))
 
 /-- On mainnet, from Fulu, the slot step from the last state of an honest run succeeds.
 
+The run ends before PQ.
+
 It assumes the facts of a chain at the first state, with the mainnet start and step.
 
 The budget of effective balances is `2^57` Gwei, and the chain has 6500 epochs.
 
-It also assumes the room for a block, the signers, the draws and the sized state from Gloas. -/
+It also assumes the room for a block, the signers, the draws and the sized state from Gloas.
+
+It also assumes that the payments are named at Heze. -/
 theorem Run.Honest.advanceSlotAcross_exists_ok_mainnet
     {startEpoch blocks : Nat} {first last : ForkedBeaconState Preset.mainnet}
     {run : Run Config.mainnet checks first last}
-    (honestRun : run.Honest Config.mainnet honest payloadVote key)
-    -- The run starts at a fork from Fulu on.
-    (fulu : .fusaka ≤ first.fork)
+    (honestRun : run.Honest Config.mainnet honest payloadVote key vrfSeed signing)
+    -- The run starts at a fork from Fulu on, and ends before PQ.
+    (fulu : .fusaka ≤ first.fork) (beforePq : last.fork < .pq)
     -- The first epoch of the chain is at most `2^40`.
     (early : startEpoch ≤ 2 ^ 40)
     (holds : ChainHolds Config.mainnet (RunStart.mainnet startEpoch) BlockStep.mainnet (2 ^ 57)
@@ -164,7 +192,7 @@ theorem Run.Honest.advanceSlotAcross_exists_ok_mainnet
       startEpoch + 6500)
     -- If the next slot ends an epoch, the signers hold at most the active balance.
     (signersLast : (last.state.slot.toNat + 1) % Preset.mainnet.SLOTS_PER_EPOCH.toNat = 0 →
-      ∀ cached, processSlot last.state = .ok cached → SignersWithinActive cached)
+      ∀ cached, processSlot last.state = .ok cached → SignersWithinActive Config.mainnet cached)
     -- If the next slot ends an epoch, the draws of the epoch transition end.
     (draws : (last.state.slot.toNat + 1) % Preset.mainnet.SLOTS_PER_EPOCH.toNat = 0 →
       ∀ cached, processSlot last.state = .ok cached →
@@ -172,11 +200,16 @@ theorem Run.Honest.advanceSlotAcross_exists_ok_mainnet
     -- The draws of the upgrades due at the next slot end.
     (upgradeDraws : ∀ advanced, advanceSlot Config.mainnet checks last.state = .ok advanced →
       ∀ upgrading, UpgradesPass Config.mainnet checks ⟨last.fork, advanced⟩ upgrading →
-        upgradeDue Config.mainnet upgrading = true → UpgradeDrawsEnd upgrading) :
+        upgradeDue Config.mainnet upgrading = true → UpgradeDrawsEnd Config.mainnet upgrading)
+    -- At Heze, a state that the upgrades pass has each valued pending payment name a builder.
+    (paid : ∀ advanced, advanceSlot Config.mainnet checks last.state = .ok advanced →
+      ∀ upgrading, UpgradesPass Config.mainnet checks ⟨last.fork, advanced⟩ upgrading →
+        upgradeDue Config.mainnet upgrading = true → ForkedPaymentsInside upgrading) :
     ∃ next, advanceSlotAcross Config.mainnet checks last = .ok next :=
   -- The mainnet conditions and the cover hold, and so do the two delays and the increment.
-  honestRun.advanceSlotAcross_exists_ok fulu (chainConditions_mainnet early) (Nat.le_refl _)
+  honestRun.advanceSlotAcross_exists_ok fulu beforePq (chainConditions_mainnet early)
+    (Nat.le_refl _)
     (blockStep_covers_mainnet startEpoch) (by decide) (by decide) (by decide) holds room signers
-    sized within signersLast draws upgradeDraws
+    sized within signersLast draws upgradeDraws paid
 
 end EthLib.Consensus

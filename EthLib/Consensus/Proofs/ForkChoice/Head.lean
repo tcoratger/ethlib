@@ -104,96 +104,107 @@ theorem chooseHeaviest_eq_none {weighted : List WeightedNode} :
 
 namespace Store
 
-variable {config : Config} {store : Store preset fork}
+variable {config : Config} {store : Store preset}
 
 variable {tally : Except ForkChoiceError VoteTally}
 
-/-- The lookup of the state of a checkpoint succeeds exactly when the store holds it. -/
-theorem checkpointState_ok_iff {checkpoint : Checkpoint} {state : BeaconState preset fork} :
-    store.checkpointState checkpoint = .ok state ↔
-      store.checkpointStates[checkpoint]? = some state := by
-  unfold checkpointState
-  cases store.checkpointStates[checkpoint]? <;>
-    simp [throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
-
 /-- The node that a vote supports is a node of the block of the vote. -/
-theorem getSupportedNode_root {message : LatestMessage fork} {node : ForkChoiceNode}
-    (supported : store.getSupportedNode message = .ok node) : node.root = message.root := by
+theorem getSupportedNode_root {message : ForkedLatestMessage} {node : ForkChoiceNode}
+    (supported : store.getSupportedNode fork message = .ok node) : node.root = message.root := by
   unfold getSupportedNode at supported
   by_cases gloas : .glamsterdam ≤ fork
-  · simp only [gloas, ↓reduceDIte, bind, Except.bind] at supported
-    cases known : store.block message.root with
-    | error e => simp [known] at supported
-    | ok block =>
-      rw [known] at supported
-      by_cases lt : block.slot < message.slot gloas <;>
-        simp only [lt, ↓reduceIte, pure, Except.pure, Except.ok.injEq] at supported <;>
-        rw [← supported]
-  · simp only [gloas, ↓reduceDIte, pure, Except.pure, Except.ok.injEq] at supported
+  · simp only [gloas, ↓reduceIte] at supported
+    cases slot : message.slot? with
+    | none =>
+      simp only [slot, pure, Except.pure, Except.ok.injEq] at supported
+      rw [← supported]
+    | some s =>
+      simp only [slot, bind, Except.bind] at supported
+      cases known : store.block message.root with
+      | error e => simp [known] at supported
+      | ok block =>
+        simp only [known] at supported
+        by_cases lt : block.slot < s <;>
+          simp only [lt, ↓reduceIte, pure, Except.pure, Except.ok.injEq] at supported <;>
+          rw [← supported]
+  · simp only [gloas, ↓reduceIte, pure, Except.pure, Except.ok.injEq] at supported
     rw [← supported]
 
-/-- Before Gloas a vote supports the pending node of its block. -/
-theorem getSupportedNode_of_lt {message : LatestMessage fork} (before : fork < .glamsterdam) :
-    store.getSupportedNode message = .ok ⟨message.root, .pending⟩ := by
+/-- From Gloas a vote without a slot, from before Gloas, supports the pending node of its block. -/
+theorem getSupportedNode_of_slot?_none {message : ForkedLatestMessage}
+    (gloas : .glamsterdam ≤ fork) (noSlot : message.slot? = none) :
+    store.getSupportedNode fork message = .ok ⟨message.root, .pending⟩ := by
+  simp [getSupportedNode, gloas, noSlot, pure, Except.pure]
+
+/-- Before Gloas a vote of any fork supports the pending node of its block. -/
+theorem getSupportedNode_of_lt {message : ForkedLatestMessage} (before : fork < .glamsterdam) :
+    store.getSupportedNode fork message = .ok ⟨message.root, .pending⟩ := by
   have later : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
   simp [getSupportedNode, later, pure, Except.pure]
 
-/-- From Gloas a vote from the slot of its known block supports the pending node of the block. -/
-theorem getSupportedNode_of_same_slot {message : LatestMessage fork}
-    {block : BeaconBlock preset fork} (gloas : .glamsterdam ≤ fork)
-    (found : store.blocks[message.root]? = some block)
-    (notLater : message.slot gloas ≤ block.slot) :
-    store.getSupportedNode message = .ok ⟨message.root, .pending⟩ := by
-  simp [getSupportedNode, gloas, Store.block, found, UInt64.not_lt.mpr notLater, bind, Except.bind,
-    pure, Except.pure]
+/-- From Gloas a vote with a slot no later than its known block supports the pending node. -/
+theorem getSupportedNode_of_same_slot {message : ForkedLatestMessage}
+    {block : ForkedBeaconBlock preset} {slot : Slot} (gloas : .glamsterdam ≤ fork)
+    (hasSlot : message.slot? = some slot) (found : store.blocks[message.root]? = some block)
+    (notLater : slot ≤ block.slot) :
+    store.getSupportedNode fork message = .ok ⟨message.root, .pending⟩ := by
+  simp [getSupportedNode, gloas, hasSlot, Store.block, found, UInt64.not_lt.mpr notLater, bind,
+    Except.bind, pure, Except.pure]
 
-/-- From Gloas a vote from a later slot than its known block supports the full or the empty node.
+/-- From Gloas a vote with a later slot than its known block supports the full or the empty node.
 
-It is full when the vote says that the payload is present. -/
-theorem getSupportedNode_of_lt_slot {message : LatestMessage fork}
-    {block : BeaconBlock preset fork} (gloas : .glamsterdam ≤ fork)
-    (found : store.blocks[message.root]? = some block) (later : block.slot < message.slot gloas) :
-    store.getSupportedNode message =
-      .ok ⟨message.root, if message.payloadPresent gloas then .full else .empty⟩ := by
-  simp [getSupportedNode, gloas, Store.block, found, later, bind, Except.bind, pure, Except.pure]
+Its payload vote says which. -/
+theorem getSupportedNode_of_lt_slot {message : ForkedLatestMessage}
+    {block : ForkedBeaconBlock preset} {slot : Slot} (gloas : .glamsterdam ≤ fork)
+    (hasSlot : message.slot? = some slot) (found : store.blocks[message.root]? = some block)
+    (later : block.slot < slot) :
+    store.getSupportedNode fork message =
+      .ok ⟨message.root, if message.payloadPresent then .full else .empty⟩ := by
+  simp [getSupportedNode, gloas, hasSlot, Store.block, found, later, bind, Except.bind, pure,
+    Except.pure]
 
-/-- A vote for a held block supports a node. -/
-theorem getSupportedNode_exists {message : LatestMessage fork}
-    {block : BeaconBlock preset fork} (found : store.blocks[message.root]? = some block) :
-    ∃ node, store.getSupportedNode message = .ok node := by
+/-- A vote of any fork for a held block supports a node. -/
+theorem getSupportedNode_exists {message : ForkedLatestMessage}
+    {block : ForkedBeaconBlock preset} (found : store.blocks[message.root]? = some block) :
+    ∃ node, store.getSupportedNode fork message = .ok node := by
   by_cases gloas : .glamsterdam ≤ fork
-  · by_cases lt : block.slot < message.slot gloas
-    · exact ⟨_, getSupportedNode_of_lt_slot gloas found lt⟩
-    · exact ⟨_, getSupportedNode_of_same_slot gloas found (UInt64.not_lt.mp lt)⟩
+  · cases hasSlot : message.slot? with
+    | none => exact ⟨_, getSupportedNode_of_slot?_none gloas hasSlot⟩
+    | some slot =>
+      by_cases lt : block.slot < slot
+      · exact ⟨_, getSupportedNode_of_lt_slot gloas hasSlot found lt⟩
+      · exact ⟨_, getSupportedNode_of_same_slot gloas hasSlot found (UInt64.not_lt.mp lt)⟩
   · exact ⟨_, getSupportedNode_of_lt (Nat.lt_of_not_le gloas)⟩
 
 /-- A supported node descends from a pending node exactly as the vote's block does, at every fork.
 -/
-theorem isAncestor_getSupportedNode {message : LatestMessage fork} {node : ForkChoiceNode}
-    (supported : store.getSupportedNode message = .ok node) (root : Root) :
-    store.isAncestor node ⟨root, .pending⟩ =
-      store.isAncestor ⟨message.root, .pending⟩ ⟨root, .pending⟩ := by
+theorem isAncestor_getSupportedNode {message : ForkedLatestMessage} {node : ForkChoiceNode}
+    (supported : store.getSupportedNode fork message = .ok node) (root : Root) :
+    store.isAncestor fork node ⟨root, .pending⟩ =
+      store.isAncestor fork ⟨message.root, .pending⟩ ⟨root, .pending⟩ := by
   by_cases gloas : .glamsterdam ≤ fork
   · rw [isAncestor_head_pending gloas, getSupportedNode_root supported]
-  · rw [getSupportedNode_of_lt (Nat.lt_of_not_le gloas), Except.ok.injEq] at supported
+  · simp only [getSupportedNode, gloas, ↓reduceIte, pure, Except.pure, Except.ok.injEq]
+      at supported
     rw [← supported]
 
-/-- From Gloas a vote for a block the store does not hold supports no node. -/
-theorem getSupportedNode_of_unknown {message : LatestMessage fork} (gloas : .glamsterdam ≤ fork)
+/-- From Gloas a vote with a slot, for a block the store does not hold, supports no node. -/
+theorem getSupportedNode_of_unknown {message : ForkedLatestMessage} {slot : Slot}
+    (gloas : .glamsterdam ≤ fork) (hasSlot : message.slot? = some slot)
     (missing : store.blocks[message.root]? = none) :
-    store.getSupportedNode message = .error (.unknownBlock message.root) := by
-  simp [getSupportedNode, gloas, Store.block, missing, bind, Except.bind, throw, throwThe,
-    MonadExceptOf.throw]
+    store.getSupportedNode fork message = .error (.unknownBlock message.root) := by
+  simp [getSupportedNode, gloas, hasSlot, Store.block, missing, bind, Except.bind, throw,
+    throwThe, MonadExceptOf.throw]
 
 /-- Before Gloas the children of a node are the pending nodes of the known blocks built on it.
 
 The parent root of each such block is the root of the node. -/
 theorem mem_getNodeChildren {node child : ForkChoiceNode} {children : List ForkChoiceNode}
-    (before : fork < .glamsterdam) (found : store.getNodeChildren node = .ok children) :
+    (before : fork < .glamsterdam) (found : store.getNodeChildren fork node = .ok children) :
     child ∈ children ↔ child.payloadStatus = .pending ∧
       ∃ block, store.blocks[child.root]? = some block ∧ block.parentRoot = node.root := by
   have later : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
-  simp only [getNodeChildren, later, false_and, ↓reduceDIte, ↓reduceIte, pure, Except.pure,
+  simp only [getNodeChildren, later, false_and, ↓reduceIte, pure, Except.pure,
     Except.ok.injEq] at found
   subst found
   obtain ⟨root, status⟩ := child
@@ -210,8 +221,8 @@ theorem mem_getNodeChildren {node child : ForkChoiceNode} {children : List ForkC
 The full node is there only when the store has verified the payload. -/
 theorem getNodeChildren_of_pending {node : ForkChoiceNode} (gloas : .glamsterdam ≤ fork)
     (pending : node.payloadStatus = .pending) :
-    store.getNodeChildren node = .ok (⟨node.root, .empty⟩ ::
-      if store.isPayloadVerified gloas node.root then [⟨node.root, .full⟩] else []) := by
+    store.getNodeChildren fork node = .ok (⟨node.root, .empty⟩ ::
+      if store.isPayloadVerified node.root then [⟨node.root, .full⟩] else []) := by
   simp [getNodeChildren, gloas, pending, pure, Except.pure]
 
 /-- From Gloas the children of an empty or full node are the pending nodes of known blocks.
@@ -220,12 +231,12 @@ Each of these blocks has the node's block as parent, and builds on the node's pa
 theorem mem_getNodeChildren_of_gloas {node child : ForkChoiceNode}
     {children : List ForkChoiceNode} (gloas : .glamsterdam ≤ fork)
     (notPending : node.payloadStatus ≠ .pending)
-    (found : store.getNodeChildren node = .ok children) :
+    (found : store.getNodeChildren fork node = .ok children) :
     child ∈ children ↔ child.payloadStatus = .pending ∧
       ∃ block parent, store.blocks[child.root]? = some block ∧ block.parentRoot = node.root ∧
         store.blocks[node.root]? = some parent ∧
-        parentPayloadStatus block parent = node.payloadStatus := by
-  simp only [getNodeChildren, gloas, notPending, and_false, ↓reduceDIte, true_and] at found
+        parentPayloadStatus fork block parent = node.payloadStatus := by
+  simp only [getNodeChildren, gloas, notPending, and_false, ↓reduceIte, true_and] at found
   obtain ⟨root, status⟩ := child
   split at found
   · rw [bind_ok_iff] at found
@@ -264,8 +275,8 @@ theorem mem_getNodeChildren_of_gloas {node child : ForkChoiceNode}
 
 /-- The children of a node can be computed when the store holds its block. -/
 theorem getNodeChildren_ok_of_known {root : Root} {status : PayloadStatus}
-    {block : BeaconBlock preset fork} (found : store.blocks[root]? = some block) :
-    ∃ children, store.getNodeChildren ⟨root, status⟩ = .ok children := by
+    {block : ForkedBeaconBlock preset} (found : store.blocks[root]? = some block) :
+    ∃ children, store.getNodeChildren fork ⟨root, status⟩ = .ok children := by
   unfold Store.getNodeChildren
   split
   · exact ⟨_, rfl⟩
@@ -274,23 +285,24 @@ theorem getNodeChildren_ok_of_known {root : Root} {status : PayloadStatus}
     · simp [Store.block, found, bind, Except.bind, pure, Except.pure]
     · exact ⟨_, rfl⟩
 
-/-- The tally of the justified state, when the store holds that state. -/
-theorem justifiedTally_of_state {state : BeaconState preset fork}
-    (justifiedState : store.checkpointState store.justifiedCheckpoint = .ok state) :
-    store.justifiedTally = .ok (store.tallyVotes state) := by
+/-- The tally of the justified state under the rules of a fork, when the store holds it. -/
+theorem justifiedTally_of_state (fork : Fork) {stateFork : Fork}
+    {state : BeaconState preset stateFork}
+    (justifiedState : store.checkpointState store.justifiedCheckpoint = .ok ⟨stateFork, state⟩) :
+    (store.justifiedTally fork) = .ok (store.tallyVotes fork state) := by
   simp [justifiedTally, justifiedState, bind, Except.bind, pure, Except.pure]
 
 /-- Before Gloas and without a boost, the weight of a node is its votes in the given tally. -/
 theorem getWeight_of_no_boost {node : ForkChoiceNode} (before : fork < .glamsterdam)
     (noBoost : store.proposerBoostRoot = Vector.replicate 32 0) :
-    store.getWeight config tally node = tally >>= (store.scoreFromTally · node) := by
+    store.getWeight config fork tally node = tally >>= (store.scoreFromTally fork · node) := by
   have later : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
   simp [getWeight, later, noBoost]
 
 /-- From Gloas the empty and the full node of a block from the previous slot weigh nothing. -/
 theorem getWeight_of_payloadDecision {node : ForkChoiceNode} (gloas : .glamsterdam ≤ fork)
     (decision : store.isPreviousSlotPayloadDecision config node = .ok true) :
-    store.getWeight config tally node = .ok 0 := by
+    store.getWeight config fork tally node = .ok 0 := by
   simp [getWeight, gloas, decision, bind, Except.bind, pure, Except.pure]
 
 /-- From Gloas the weight of a node is its votes in the given tally, without the boost.
@@ -298,13 +310,13 @@ theorem getWeight_of_payloadDecision {node : ForkChoiceNode} (gloas : .glamsterd
 The node must not be a payload decision of the previous slot. -/
 theorem getWeight_of_not_boost {node : ForkChoiceNode} (gloas : .glamsterdam ≤ fork)
     (decision : store.isPreviousSlotPayloadDecision config node = .ok false)
-    (noBoost : store.shouldApplyProposerBoost config gloas = .ok false) :
-    store.getWeight config tally node = tally >>= (store.scoreFromTally · node) := by
-  simp only [getWeight, gloas, ↓reduceIte, ↓reduceDIte, decision, noBoost, bind, Except.bind]
+    (noBoost : store.shouldApplyProposerBoost config fork = .ok false) :
+    store.getWeight config fork tally node = tally >>= (store.scoreFromTally fork · node) := by
+  simp only [getWeight, gloas, ↓reduceIte, decision, noBoost, bind, Except.bind]
   cases tally with
   | error e => rfl
   | ok votes =>
-    cases score : store.scoreFromTally votes node <;> simp [score, pure, Except.pure]
+    cases score : store.scoreFromTally fork votes node <;> simp [score, pure, Except.pure]
 
 /-- The slot after a slot below the last one. -/
 private theorem nextSlot_toNat {slot : Slot} (fits : slot.toNat + 1 < 2 ^ 64) :
@@ -382,9 +394,9 @@ private theorem filterM_entries_isEmpty_iff {β ε : Type} {test : Root × β �
     rw [← none]
     exact ⟨fun same => ⟨all, by rw [same]⟩, fun ⟨_, same⟩ => Bool.eq_iff_iff.mpr same.symm⟩
 
-/-- Whether the boost applies, from Gloas, on the blocks of the store and their timeliness. -/
-theorem shouldApplyProposerBoost_eq_ok_iff {apply : Bool} (gloas : .glamsterdam ≤ fork) :
-    store.shouldApplyProposerBoost config gloas = .ok apply ↔
+/-- Whether the boost applies, on the blocks of the store and their timeliness. -/
+theorem shouldApplyProposerBoost_eq_ok_iff {apply : Bool} :
+    store.shouldApplyProposerBoost config fork = .ok apply ↔
       -- Without a boosted block it does not apply.
       store.proposerBoostRoot = Vector.replicate 32 0 ∧ apply = false ∨
       -- Otherwise the store must hold the boosted block and a parent that is not in the last slot.
@@ -396,23 +408,23 @@ theorem shouldApplyProposerBoost_eq_ok_iff {apply : Bool} (gloas : .glamsterdam 
         (parent.slot.toNat + 1 < block.slot.toNat ∧ apply = true ∨
           block.slot.toNat ≤ parent.slot.toNat + 1 ∧
             -- So does a parent of that slot or later that is not weak.
-            (store.isHeadWeak config block.parentRoot = .ok false ∧ apply = true ∨
-              store.isHeadWeak config block.parentRoot = .ok true ∧
+            (store.isHeadWeak config fork block.parentRoot = .ok false ∧ apply = true ∨
+              store.isHeadWeak config fork block.parentRoot = .ok true ∧
                 -- After a weak parent, every block of the store must have its timeliness.
                 --
                 -- That timeliness is the one for the payload committee.
-                (∀ (root : Root) (other : BeaconBlock preset fork),
+                (∀ (root : Root) (other : ForkedBeaconBlock preset),
                   store.blocks[root]? = some other →
-                  ∃ timely, (store.ptcTimeliness gloas)[root]? = some timely ∧
+                  ∃ timely, store.ptcTimeliness[root]? = some timely ∧
                     -- A timely block of the parent's proposer must not be in the last slot either.
                     (timely = true → other.proposerIndex = parent.proposerIndex →
                       other.slot.toNat + 1 < 2 ^ 64)) ∧
                 -- Take each timely block of the parent's proposer in the slot before.
                 --
                 -- The boost then applies exactly when each such block is the parent itself.
-                (apply = true ↔ ∀ (root : Root) (other : BeaconBlock preset fork),
+                (apply = true ↔ ∀ (root : Root) (other : ForkedBeaconBlock preset),
                   store.blocks[root]? = some other →
-                  (store.ptcTimeliness gloas)[root]? = some true →
+                  store.ptcTimeliness[root]? = some true →
                   other.proposerIndex = parent.proposerIndex →
                   other.slot.toNat + 1 = block.slot.toNat → root = block.parentRoot))) := by
   by_cases zero : store.proposerBoostRoot = Vector.replicate 32 0
@@ -446,7 +458,7 @@ theorem shouldApplyProposerBoost_eq_ok_iff {apply : Bool} (gloas : .glamsterdam 
     rw [UInt64.lt_iff_toNat_lt, nextSlot_toNat fits]
     exact old
   have recent : block.slot.toNat ≤ parent.slot.toNat + 1 := by omega
-  cases weakOk : store.isHeadWeak config block.parentRoot with
+  cases weakOk : store.isHeadWeak config fork block.parentRoot with
   | error e =>
     simp [shouldApplyProposerBoost, zero, Store.block, foundBlock, foundParent, nextSlot_ok fits,
       notOlder, old, fits, weakOk, bind, Except.bind, pure, Except.pure]
@@ -459,17 +471,17 @@ theorem shouldApplyProposerBoost_eq_ok_iff {apply : Bool} (gloas : .glamsterdam 
     Bool.false_eq_true]
   simp only [ne_eq, zero, not_false_eq_true, true_and, false_and, false_or, Option.some.injEq]
   refine filterM_entries_isEmpty_iff
-    (fun root (other : BeaconBlock preset fork) => ∃ timely,
-      (store.ptcTimeliness gloas)[root]? = some timely ∧
+    (fun root (other : ForkedBeaconBlock preset) => ∃ timely,
+      store.ptcTimeliness[root]? = some timely ∧
         (timely = true → other.proposerIndex = parent.proposerIndex →
           other.slot.toNat + 1 < 2 ^ 64))
-    (fun root (other : BeaconBlock preset fork) =>
-      (store.ptcTimeliness gloas)[root]? = some true ∧
+    (fun root (other : ForkedBeaconBlock preset) =>
+      store.ptcTimeliness[root]? = some true ∧
         other.proposerIndex = parent.proposerIndex ∧ other.slot.toNat + 1 = block.slot.toNat ∧
           root ≠ block.parentRoot) ?_ |>.trans ?_
   · intro root other passes
     simp only [ptcTimely]
-    cases timeliness : (store.ptcTimeliness gloas)[root]? with
+    cases timeliness : store.ptcTimeliness[root]? with
     | none => simp [throw, throwThe, MonadExceptOf.throw]
     | some timely =>
       by_cases same : other.proposerIndex = parent.proposerIndex
@@ -499,57 +511,57 @@ theorem shouldApplyProposerBoost_eq_ok_iff {apply : Bool} (gloas : .glamsterdam 
         exact ⟨all, verdict⟩
 
 /-- Without a boosted block the boost does not apply. -/
-theorem shouldApplyProposerBoost_of_zero (gloas : .glamsterdam ≤ fork)
+theorem shouldApplyProposerBoost_of_zero
     (noBoost : store.proposerBoostRoot = Vector.replicate 32 0) :
-    store.shouldApplyProposerBoost config gloas = .ok false :=
-  (shouldApplyProposerBoost_eq_ok_iff gloas).mpr (.inl ⟨noBoost, rfl⟩)
+    store.shouldApplyProposerBoost config fork = .ok false :=
+  shouldApplyProposerBoost_eq_ok_iff.mpr (.inl ⟨noBoost, rfl⟩)
 
 /-- The boost applies when the parent is older than the slot before the boosted block. -/
-theorem shouldApplyProposerBoost_of_old_parent {block parent : BeaconBlock preset fork}
-    (gloas : .glamsterdam ≤ fork) (boosted : store.proposerBoostRoot ≠ Vector.replicate 32 0)
+theorem shouldApplyProposerBoost_of_old_parent {block parent : ForkedBeaconBlock preset}
+    (boosted : store.proposerBoostRoot ≠ Vector.replicate 32 0)
     (found : store.blocks[store.proposerBoostRoot]? = some block)
     (parentFound : store.blocks[block.parentRoot]? = some parent)
     (old : parent.slot.toNat + 1 < block.slot.toNat) :
-    store.shouldApplyProposerBoost config gloas = .ok true :=
-  (shouldApplyProposerBoost_eq_ok_iff gloas).mpr <| .inr ⟨boosted, block, parent, found,
+    store.shouldApplyProposerBoost config fork = .ok true :=
+  shouldApplyProposerBoost_eq_ok_iff.mpr <| .inr ⟨boosted, block, parent, found,
     parentFound, Nat.lt_trans old block.slot.toNat_lt, .inl ⟨old, rfl⟩⟩
 
 /-- The boost applies when the parent of the boosted block is not weak.
 
 The parent is at most one slot older than the boosted block. -/
-theorem shouldApplyProposerBoost_of_not_weak {block parent : BeaconBlock preset fork}
-    (gloas : .glamsterdam ≤ fork) (boosted : store.proposerBoostRoot ≠ Vector.replicate 32 0)
+theorem shouldApplyProposerBoost_of_not_weak {block parent : ForkedBeaconBlock preset}
+    (boosted : store.proposerBoostRoot ≠ Vector.replicate 32 0)
     (found : store.blocks[store.proposerBoostRoot]? = some block)
     (parentFound : store.blocks[block.parentRoot]? = some parent)
     (recent : block.slot.toNat ≤ parent.slot.toNat + 1) (fits : parent.slot.toNat + 1 < 2 ^ 64)
-    (notWeak : store.isHeadWeak config block.parentRoot = .ok false) :
-    store.shouldApplyProposerBoost config gloas = .ok true :=
-  (shouldApplyProposerBoost_eq_ok_iff gloas).mpr <| .inr ⟨boosted, block, parent, found,
+    (notWeak : store.isHeadWeak config fork block.parentRoot = .ok false) :
+    store.shouldApplyProposerBoost config fork = .ok true :=
+  shouldApplyProposerBoost_eq_ok_iff.mpr <| .inr ⟨boosted, block, parent, found,
     parentFound, fits, .inr ⟨recent, .inl ⟨notWeak, rfl⟩⟩⟩
 
 /-- A weighed node is the node, its weight and its tiebreaker. -/
 theorem weighNode_ok_iff {node : ForkChoiceNode} {weighed : WeightedNode} :
-    store.weighNode config tally node = .ok weighed ↔ weighed.1 = node ∧
-      store.getWeight config tally node = .ok weighed.2.1 ∧
-      store.tiebreaker config node = .ok weighed.2.2 := by
+    store.weighNode config fork tally node = .ok weighed ↔ weighed.1 = node ∧
+      store.getWeight config fork tally node = .ok weighed.2.1 ∧
+      store.tiebreaker config fork node = .ok weighed.2.2 := by
   obtain ⟨n, w, t⟩ := weighed
   unfold weighNode
-  cases store.getWeight config tally node <;> cases store.tiebreaker config node <;>
+  cases store.getWeight config fork tally node <;> cases store.tiebreaker config fork node <;>
     simp [bind, Except.bind, pure, Except.pure, eq_comm]
 
 /-- The heaviest child is computed from the weighted children among the given nodes. -/
 theorem heaviestChild_eq {nodes : List ForkChoiceNode} {node : ForkChoiceNode}
     {result : Option ForkChoiceNode}
-    (found : store.heaviestChild config tally nodes node = .ok result) :
-    ∃ children weighted, store.getNodeChildren node = .ok children ∧
-      (children.filter (· ∈ nodes)).mapM (store.weighNode config tally) = .ok weighted ∧
+    (found : store.heaviestChild config fork tally nodes node = .ok result) :
+    ∃ children weighted, store.getNodeChildren fork node = .ok children ∧
+      (children.filter (· ∈ nodes)).mapM (store.weighNode config fork tally) = .ok weighted ∧
       chooseHeaviest weighted = result := by
   unfold heaviestChild at found
-  cases hc : store.getNodeChildren node with
+  cases hc : store.getNodeChildren fork node with
   | error e => simp [hc, bind, Except.bind] at found
   | ok children =>
     simp only [hc, bind, Except.bind] at found
-    cases hw : (children.filter (· ∈ nodes)).mapM (store.weighNode config tally) with
+    cases hw : (children.filter (· ∈ nodes)).mapM (store.weighNode config fork tally) with
     | error e => simp [hw] at found
     | ok weighted =>
       simp only [hw, pure, Except.pure, Except.ok.injEq] at found
@@ -557,12 +569,13 @@ theorem heaviestChild_eq {nodes : List ForkChoiceNode} {node : ForkChoiceNode}
 
 /-- The walk stops at a node with no child among the given nodes. -/
 theorem getHeadFrom_leaf {nodes : List ForkChoiceNode} {start head : ForkChoiceNode}
-    (walk : store.getHeadFrom config tally nodes start = .ok head) :
-    ∃ children, store.getNodeChildren head = .ok children ∧ ∀ child ∈ children, child ∉ nodes := by
+    (walk : store.getHeadFrom config fork tally nodes start = .ok head) :
+    ∃ children, store.getNodeChildren fork head = .ok children ∧
+      ∀ child ∈ children, child ∉ nodes := by
   induction start using getHeadFrom.induct store with
   | _ start ih =>
     rw [getHeadFrom] at walk
-    cases found : store.heaviestChild config tally nodes start with
+    cases found : store.heaviestChild config fork tally nodes start with
     | error e => simp [found, bind, Except.bind] at walk
     | ok result =>
       obtain ⟨children, weighted, hc, hw, choice⟩ := heaviestChild_eq found
@@ -585,12 +598,12 @@ theorem getHeadFrom_leaf {nodes : List ForkChoiceNode} {start head : ForkChoiceN
 
 /-- The walk returns its starting node or one of the given nodes. -/
 theorem getHeadFrom_mem {nodes : List ForkChoiceNode} {start head : ForkChoiceNode}
-    (walk : store.getHeadFrom config tally nodes start = .ok head) :
+    (walk : store.getHeadFrom config fork tally nodes start = .ok head) :
     head = start ∨ head ∈ nodes := by
   induction start using getHeadFrom.induct store with
   | _ start ih =>
     rw [getHeadFrom] at walk
-    cases found : store.heaviestChild config tally nodes start with
+    cases found : store.heaviestChild config fork tally nodes start with
     | error e => simp [found, bind, Except.bind] at walk
     | ok result =>
       cases result with
@@ -612,7 +625,7 @@ theorem getHeadFrom_mem {nodes : List ForkChoiceNode} {start head : ForkChoiceNo
 
 /-- A nonempty list of viable nodes holds the node it starts from. -/
 theorem filterNodeTree_self {node : ForkChoiceNode} {nodes : List ForkChoiceNode}
-    (walk : store.filterNodeTree config node = .ok nodes) (nonempty : nodes ≠ []) :
+    (walk : store.filterNodeTree config fork node = .ok nodes) (nonempty : nodes ≠ []) :
     node ∈ nodes := by
   rw [filterNodeTree, bind_ok_iff] at walk
   obtain ⟨children, -, walk⟩ := walk
@@ -631,8 +644,8 @@ theorem filterNodeTree_self {node : ForkChoiceNode} {nodes : List ForkChoiceNode
 /-- A viable node that has children has a viable child. -/
 theorem filterNodeTree_child :
     ∀ {node : ForkChoiceNode} {nodes : List ForkChoiceNode},
-      store.filterNodeTree config node = .ok nodes →
-      ∀ n ∈ nodes, ∀ {children : List ForkChoiceNode}, store.getNodeChildren n = .ok children →
+      store.filterNodeTree config fork node = .ok nodes →
+      ∀ n ∈ nodes, ∀ {children : List ForkChoiceNode}, store.getNodeChildren fork n = .ok children →
         children ≠ [] → ∃ child ∈ children, child ∈ nodes := by
   intro node
   induction hrank : store.nodeRank node using Nat.strongRecOn generalizing node with
@@ -656,7 +669,7 @@ theorem filterNodeTree_child :
   -- Each node below a child of the start is a viable node of the start.
   have below : ∀ x ∈ viable, ∃ child ∈ children, ∃ nodesBelow,
       store.nodeRank child < store.nodeRank node ∧
-      store.filterNodeTree config child = .ok nodesBelow ∧ x ∈ nodesBelow ∧
+      store.filterNodeTree config fork child = .ok nodesBelow ∧ x ∈ nodesBelow ∧
       ∀ y ∈ nodesBelow, y ∈ viable := by
     intro x hx
     obtain ⟨child, childMem, nodesBelow, belowOk, xMem⟩ := (mem_of_flatMapM_ok viableOk x).mp hx
@@ -681,8 +694,8 @@ theorem filterNodeTree_child :
 
 /-- From Gloas, when no node is viable, the head is the empty node of the justified block. -/
 theorem getHead_of_empty (gloas : .glamsterdam ≤ fork)
-    (tree : store.getFilteredNodeTree config = .ok []) :
-    store.getHead config = .ok ⟨store.justifiedCheckpoint.root, .empty⟩ := by
+    (tree : store.getFilteredNodeTree config fork = .ok []) :
+    store.getHead config fork = .ok ⟨store.justifiedCheckpoint.root, .empty⟩ := by
   simp [getHead, tree, gloas, bind, Except.bind, pure, Except.pure]
 
 /-- From Gloas the children of the empty node of a block can be computed.
@@ -690,8 +703,8 @@ theorem getHead_of_empty (gloas : .glamsterdam ≤ fork)
 This holds when the viable nodes below the pending node of that block can be computed. -/
 theorem getNodeChildren_empty_ok {node : ForkChoiceNode} {nodes : List ForkChoiceNode}
     (gloas : .glamsterdam ≤ fork) (pending : node.payloadStatus = .pending)
-    (walk : store.filterNodeTree config node = .ok nodes) :
-    ∃ children, store.getNodeChildren ⟨node.root, .empty⟩ = .ok children := by
+    (walk : store.filterNodeTree config fork node = .ok nodes) :
+    ∃ children, store.getNodeChildren fork ⟨node.root, .empty⟩ = .ok children := by
   rw [filterNodeTree, getNodeChildren_of_pending gloas pending, bind_ok_iff] at walk
   obtain ⟨_, same, walk⟩ := walk
   rw [Except.ok.injEq] at same
@@ -709,18 +722,19 @@ theorem getNodeChildren_empty_ok {node : ForkChoiceNode} {nodes : List ForkChoic
 /-- A successful walk retains its start and successful child reads along the returned chain. -/
 private theorem getHeadFrom_chain_reads (before : fork < .glamsterdam)
     {nodes : List ForkChoiceNode}
-    {start head : ForkChoiceNode} (walk : store.getHeadFrom config tally nodes start = .ok head)
-    (pending : start.payloadStatus = .pending) {startBlock : BeaconBlock preset fork}
+    {start head : ForkChoiceNode}
+    (walk : store.getHeadFrom config fork tally nodes start = .ok head)
+    (pending : start.payloadStatus = .pending) {startBlock : ForkedBeaconBlock preset}
     (found : store.blocks[start.root]? = some startBlock) :
-    store.getAncestor head startBlock.slot = .ok start ∧
+    store.getAncestor fork head startBlock.slot = .ok start ∧
       ∀ {target : Root} {targetSlot : Slot},
         startBlock.slot ≤ targetSlot →
-        store.getAncestor head targetSlot = .ok ⟨target, .pending⟩ →
-        ∃ result, store.heaviestChild config tally nodes ⟨target, .pending⟩ = .ok result := by
+        store.getAncestor fork head targetSlot = .ok ⟨target, .pending⟩ →
+        ∃ result, store.heaviestChild config fork tally nodes ⟨target, .pending⟩ = .ok result := by
   induction start using getHeadFrom.induct store generalizing startBlock with
   | _ start ih =>
     rw [getHeadFrom] at walk
-    cases chosen : store.heaviestChild config tally nodes start with
+    cases chosen : store.heaviestChild config fork tally nodes start with
     | error e => simp [chosen, bind, Except.bind] at walk
     | ok result =>
       cases result with
@@ -772,43 +786,44 @@ private theorem getHeadFrom_chain_reads (before : fork < .glamsterdam)
 
 The walk from the end node back to the slot of the start reaches the start. -/
 theorem getAncestor_getHeadFrom (before : fork < .glamsterdam) {nodes : List ForkChoiceNode}
-    {start head : ForkChoiceNode} (walk : store.getHeadFrom config tally nodes start = .ok head)
-    (pending : start.payloadStatus = .pending) {startBlock : BeaconBlock preset fork}
+    {start head : ForkChoiceNode}
+    (walk : store.getHeadFrom config fork tally nodes start = .ok head)
+    (pending : start.payloadStatus = .pending) {startBlock : ForkedBeaconBlock preset}
     (found : store.blocks[start.root]? = some startBlock) :
-    store.getAncestor head startBlock.slot = .ok start :=
+    store.getAncestor fork head startBlock.slot = .ok start :=
   (getHeadFrom_chain_reads before walk pending found).1
 
 /-- A successful head walk reads children at each held ancestor above its start. -/
 theorem heaviestChild_ok_of_getHeadFrom (before : fork < .glamsterdam)
     {nodes : List ForkChoiceNode} {start head : ForkChoiceNode}
-    (walk : store.getHeadFrom config tally nodes start = .ok head)
-    (pending : start.payloadStatus = .pending) {startBlock : BeaconBlock preset fork}
+    (walk : store.getHeadFrom config fork tally nodes start = .ok head)
+    (pending : start.payloadStatus = .pending) {startBlock : ForkedBeaconBlock preset}
     (found : store.blocks[start.root]? = some startBlock)
     {targetSlot : Slot} (below : startBlock.slot ≤ targetSlot) {target : Root}
-    (path : store.getAncestor head targetSlot = .ok ⟨target, .pending⟩) :
-    ∃ result, store.heaviestChild config tally nodes ⟨target, .pending⟩ = .ok result :=
+    (path : store.getAncestor fork head targetSlot = .ok ⟨target, .pending⟩) :
+    ∃ result, store.heaviestChild config fork tally nodes ⟨target, .pending⟩ = .ok result :=
   (getHeadFrom_chain_reads before walk pending found).2 below path
 
 /-- A viable child of a visited parent has a successful justified-state score read. -/
 theorem getAttestationScore_ok_of_getHead (before : fork < .glamsterdam)
-    {state : BeaconState preset fork} {nodes : List ForkChoiceNode} {head : ForkChoiceNode}
-    {root : Root} {block parent justified : BeaconBlock preset fork}
+    {stateFork : Fork} {state : BeaconState preset stateFork} {nodes : List ForkChoiceNode}
+    {head : ForkChoiceNode} {root : Root} {block parent justified : ForkedBeaconBlock preset}
     (known : store.blocks[root]? = some block)
     (parentKnown : store.blocks[block.parentRoot]? = some parent)
     (justifiedKnown : store.blocks[store.justifiedCheckpoint.root]? = some justified)
     (below : justified.slot ≤ parent.slot)
-    (stateOk : store.checkpointState store.justifiedCheckpoint = .ok state)
-    (tree : store.getFilteredNodeTree config = .ok nodes)
+    (stateOk : store.checkpointState store.justifiedCheckpoint = .ok ⟨stateFork, state⟩)
+    (tree : store.getFilteredNodeTree config fork = .ok nodes)
     (viable : (⟨root, .pending⟩ : ForkChoiceNode) ∈ nodes)
-    (parentAbove : store.isAncestor head ⟨block.parentRoot, .pending⟩ = .ok true)
-    (headOk : store.getHead config = .ok head) :
-    ∃ score, store.getAttestationScore ⟨root, .pending⟩ state = .ok score := by
+    (parentAbove : store.isAncestor fork head ⟨block.parentRoot, .pending⟩ = .ok true)
+    (headOk : store.getHead config fork = .ok head) :
+    ∃ score, store.getAttestationScore fork ⟨root, .pending⟩ state = .ok score := by
   have notGloas : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
   simp only [getHead, notGloas, false_and, ↓reduceIte, tree, bind, Except.bind] at headOk
-  have parentPath : store.getAncestor head parent.slot = .ok ⟨block.parentRoot, .pending⟩ := by
+  have parentPath : store.getAncestor fork head parent.slot = .ok ⟨block.parentRoot, .pending⟩ := by
     simp only [isAncestor, block_ok_iff.mpr parentKnown, notGloas, ↓reduceIte,
       bind, Except.bind] at parentAbove
-    cases walk : store.getAncestor head parent.slot with
+    cases walk : store.getAncestor fork head parent.slot with
     | error error => simp [walk] at parentAbove
     | ok found =>
       simp only [walk, pure, Except.pure, Except.ok.injEq, beq_iff_eq] at parentAbove
@@ -822,9 +837,9 @@ theorem getAttestationScore_ok_of_getHead (before : fork < .glamsterdam)
       by simpa using viable⟩
   obtain ⟨weighed, _, weightOk⟩ := exists_mem_of_mapM_ok weightedOk member
   have weightOk := (weighNode_ok_iff.mp weightOk).2.1
-  simp only [getWeight, notGloas, ↓reduceIte, justifiedTally_of_state stateOk,
+  simp only [getWeight, notGloas, ↓reduceIte, justifiedTally_of_state fork stateOk,
     bind, Except.bind, pure, Except.pure, Bool.false_eq_true] at weightOk
-  cases scoreOk : store.scoreFromTally (store.tallyVotes state) ⟨root, .pending⟩ with
+  cases scoreOk : store.scoreFromTally fork (store.tallyVotes fork state) ⟨root, .pending⟩ with
   | error error => simp [scoreOk] at weightOk
   | ok score => exact ⟨score, scoreOk⟩
 
@@ -832,7 +847,7 @@ theorem getAttestationScore_ok_of_getHead (before : fork < .glamsterdam)
 
 Neither is a node of a block whose slot is not the previous slot. -/
 theorem isPreviousSlotPayloadDecision_eq_false {node : ForkChoiceNode}
-    {block : BeaconBlock preset fork} {current : Slot}
+    {block : ForkedBeaconBlock preset} {current : Slot}
     (found : store.blocks[node.root]? = some block)
     (slotRead : store.getCurrentSlot config = .ok current) (fits : block.slot.toNat + 1 < 2 ^ 64)
     (older : node.payloadStatus = .pending ∨ block.slot.toNat + 1 ≠ current.toNat) :
@@ -858,8 +873,8 @@ This holds at every fork.
 It gives a receiver's justified state without assuming the read. -/
 theorem checkpointState_justified_of_getHead
     {nodes : List ForkChoiceNode} {head node : ForkChoiceNode}
-    (tree : store.getFilteredNodeTree config = .ok nodes)
-    (found : store.getHead config = .ok head) (member : node ∈ nodes)
+    (tree : store.getFilteredNodeTree config fork = .ok nodes)
+    (found : store.getHead config fork = .ok head) (member : node ∈ nodes)
     -- From Gloas the node may be a payload node of the justified block.
     (other : node ≠ ⟨store.justifiedCheckpoint.root, .pending⟩)
     -- From Gloas the justified block must be older than the previous slot.
@@ -867,8 +882,8 @@ theorem checkpointState_justified_of_getHead
       store.getCurrentSlot config = .ok current ∧
       store.blocks[store.justifiedCheckpoint.root]? = some justifiedBlock ∧
       justifiedBlock.slot.toNat + 1 < current.toNat) :
-    ∃ state, store.checkpointState store.justifiedCheckpoint = .ok state := by
-  have walk : store.filterNodeTree config ⟨store.justifiedCheckpoint.root, .pending⟩ =
+    ∃ forked, store.checkpointState store.justifiedCheckpoint = .ok forked := by
+  have walk : store.filterNodeTree config fork ⟨store.justifiedCheckpoint.root, .pending⟩ =
       .ok nodes := tree
   have nonemptyNodes : nodes.isEmpty = false := by
     cases nodes with
@@ -878,9 +893,10 @@ theorem checkpointState_justified_of_getHead
     Except.bind] at found
   -- The first step of the walk weighs the children of the justified block among the nodes.
   rw [getHeadFrom] at found
-  obtain ⟨result, chosen⟩ : ∃ result, store.heaviestChild config store.justifiedTally nodes
-      ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok result := by
-    cases step : store.heaviestChild config store.justifiedTally nodes
+  obtain ⟨result, chosen⟩ : ∃ result,
+      store.heaviestChild config fork (store.justifiedTally fork) nodes
+        ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok result := by
+    cases step : store.heaviestChild config fork (store.justifiedTally fork) nodes
         ⟨store.justifiedCheckpoint.root, .pending⟩ with
     | error e => simp [step, bind, Except.bind] at found
     | ok result => exact ⟨result, rfl⟩
@@ -925,7 +941,7 @@ theorem checkpointState_justified_of_getHead
 
 An unknown node has no voting source, and no child can rank below it. -/
 theorem filterNodeTree_known {node : ForkChoiceNode} {nodes : List ForkChoiceNode}
-    (walk : store.filterNodeTree config node = .ok nodes) :
+    (walk : store.filterNodeTree config fork node = .ok nodes) :
     ∃ block, store.blocks[node.root]? = some block := by
   cases found : store.blocks[node.root]? with
   | some block => exact ⟨block, rfl⟩
@@ -948,11 +964,11 @@ theorem filterNodeTree_known {node : ForkChoiceNode} {nodes : List ForkChoiceNod
 
 /-- Before Gloas, the head descends from the justified checkpoint block. -/
 theorem isAncestor_getHead_of_lt_gloas (before : fork < .glamsterdam) {head : ForkChoiceNode}
-    (found : store.getHead config = .ok head) :
-    store.isAncestor head ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok true := by
+    (found : store.getHead config fork = .ok head) :
+    store.isAncestor fork head ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok true := by
   have later : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
   unfold getHead at found
-  cases tree : store.getFilteredNodeTree config with
+  cases tree : store.getFilteredNodeTree config fork with
   | error e => simp [tree, bind, Except.bind] at found
   | ok nodes =>
     -- The walk from the justified node succeeded, so its block is known.
@@ -968,16 +984,16 @@ The ancestor of that end at the slot of the start has the block of the start.
 When the start is empty or full, that ancestor is the start itself. -/
 theorem getAncestor_getHeadFrom_of_gloas (gloas : .glamsterdam ≤ fork)
     {nodes : List ForkChoiceNode} {start head : ForkChoiceNode}
-    (walk : store.getHeadFrom config tally nodes start = .ok head)
-    {startBlock : BeaconBlock preset fork}
+    (walk : store.getHeadFrom config fork tally nodes start = .ok head)
+    {startBlock : ForkedBeaconBlock preset}
     (found : store.blocks[start.root]? = some startBlock) :
-    ∃ ancestor, store.getAncestor head startBlock.slot = .ok ancestor ∧
+    ∃ ancestor, store.getAncestor fork head startBlock.slot = .ok ancestor ∧
       ancestor.root = start.root ∧
       (ancestor.payloadStatus = start.payloadStatus ∨ start.payloadStatus = .pending) := by
   induction start using getHeadFrom.induct store generalizing startBlock with
   | _ start ih =>
     rw [getHeadFrom] at walk
-    cases chosen : store.heaviestChild config tally nodes start with
+    cases chosen : store.heaviestChild config fork tally nodes start with
     | error e => simp [chosen, bind, Except.bind] at walk
     | ok result =>
       cases result with
@@ -1019,7 +1035,7 @@ theorem getAncestor_getHeadFrom_of_gloas (gloas : .glamsterdam ≤ fork)
               rw [UInt64.lt_iff_toNat_lt]
               omega
             obtain ⟨ancestor, upper, rootEq, -⟩ := ih source lower walk childFound
-            have step : store.getAncestor head startBlock.slot = .ok start := by
+            have step : store.getAncestor fork head startBlock.slot = .ok start := by
               rw [getAncestor_trans (UInt64.le_of_lt higher) upper,
                 getAncestor_parent_of_slot_lt (rootEq ▸ childFound) (parent ▸ found) higher,
                 built, parent]
@@ -1029,10 +1045,10 @@ theorem getAncestor_getHeadFrom_of_gloas (gloas : .glamsterdam ≤ fork)
 /-- From Gloas, the walk from a known node ends at a descendant of that node. -/
 theorem isAncestor_getHeadFrom_of_gloas (gloas : .glamsterdam ≤ fork)
     {nodes : List ForkChoiceNode} {start head : ForkChoiceNode}
-    (walk : store.getHeadFrom config tally nodes start = .ok head)
-    {startBlock : BeaconBlock preset fork}
+    (walk : store.getHeadFrom config fork tally nodes start = .ok head)
+    {startBlock : ForkedBeaconBlock preset}
     (found : store.blocks[start.root]? = some startBlock) :
-    store.isAncestor head start = .ok true := by
+    store.isAncestor fork head start = .ok true := by
   obtain ⟨ancestor, walked, rootEq, statusOk⟩ :=
     getAncestor_getHeadFrom_of_gloas gloas walk found
   rcases statusOk with status | status <;>
@@ -1041,10 +1057,10 @@ theorem isAncestor_getHeadFrom_of_gloas (gloas : .glamsterdam ≤ fork)
 
 /-- From Gloas, the head descends from the justified checkpoint block. -/
 theorem isAncestor_getHead_of_gloas (gloas : .glamsterdam ≤ fork) {head : ForkChoiceNode}
-    (found : store.getHead config = .ok head) :
-    store.isAncestor head ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok true := by
+    (found : store.getHead config fork = .ok head) :
+    store.isAncestor fork head ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok true := by
   unfold getHead at found
-  cases tree : store.getFilteredNodeTree config with
+  cases tree : store.getFilteredNodeTree config fork with
   | error e => simp [tree, bind, Except.bind] at found
   | ok nodes =>
     obtain ⟨justifiedBlock, justifiedFound⟩ := filterNodeTree_known tree
@@ -1053,26 +1069,26 @@ theorem isAncestor_getHead_of_gloas (gloas : .glamsterdam ≤ fork) {head : Fork
     split at found
     · simp only [pure, Except.pure, Except.ok.injEq] at found
       subst found
-      have self := getAncestor_of_le (node := ⟨store.justifiedCheckpoint.root, .empty⟩)
-        justifiedFound (UInt64.le_refl _)
+      have self := getAncestor_of_le (fork := fork)
+        (node := ⟨store.justifiedCheckpoint.root, .empty⟩) justifiedFound (UInt64.le_refl _)
       simp [isAncestor, block_ok_iff.mpr justifiedFound, self, gloas, bind, Except.bind, pure,
         Except.pure]
     · exact isAncestor_getHeadFrom_of_gloas gloas found justifiedFound
 
 /-- At every fork, the head descends from the justified checkpoint block. -/
 theorem isAncestor_getHead {head : ForkChoiceNode}
-    (found : store.getHead config = .ok head) :
-    store.isAncestor head ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok true := by
+    (found : store.getHead config fork = .ok head) :
+    store.isAncestor fork head ⟨store.justifiedCheckpoint.root, .pending⟩ = .ok true := by
   by_cases gloas : .glamsterdam ≤ fork
   · exact isAncestor_getHead_of_gloas gloas found
   · exact isAncestor_getHead_of_lt_gloas (Nat.lt_of_not_le gloas) found
 
 /-- The head has no child among the viable nodes. -/
-theorem getHead_leaf {head : ForkChoiceNode} (found : store.getHead config = .ok head) :
-    ∃ nodes children, store.getFilteredNodeTree config = .ok nodes ∧
-      store.getNodeChildren head = .ok children ∧ ∀ child ∈ children, child ∉ nodes := by
+theorem getHead_leaf {head : ForkChoiceNode} (found : store.getHead config fork = .ok head) :
+    ∃ nodes children, store.getFilteredNodeTree config fork = .ok nodes ∧
+      store.getNodeChildren fork head = .ok children ∧ ∀ child ∈ children, child ∉ nodes := by
   unfold getHead at found
-  cases tree : store.getFilteredNodeTree config with
+  cases tree : store.getFilteredNodeTree config fork with
   | error e => simp [tree, bind, Except.bind] at found
   | ok nodes =>
     simp only [tree, bind, Except.bind] at found
@@ -1088,10 +1104,10 @@ theorem getHead_leaf {head : ForkChoiceNode} (found : store.getHead config = .ok
 
 /-- From Gloas the head is never a pending node. -/
 theorem getHead_ne_pending {head : ForkChoiceNode} (gloas : .glamsterdam ≤ fork)
-    (found : store.getHead config = .ok head) : head.payloadStatus ≠ .pending := by
+    (found : store.getHead config fork = .ok head) : head.payloadStatus ≠ .pending := by
   intro pending
   unfold getHead at found
-  cases tree : store.getFilteredNodeTree config with
+  cases tree : store.getFilteredNodeTree config fork with
   | error e => simp [tree, bind, Except.bind] at found
   | ok nodes =>
     simp only [tree, bind, Except.bind] at found
@@ -1120,15 +1136,15 @@ The start must have its payload verified, if it is full. -/
 private theorem getHeadFrom_full_verified (gloas : .glamsterdam ≤ fork)
     {nodes : List ForkChoiceNode} :
     ∀ {start head : ForkChoiceNode},
-      (start.payloadStatus = .full → store.isPayloadVerified gloas start.root = true) →
-      store.getHeadFrom config tally nodes start = .ok head →
-      head.payloadStatus = .full → store.isPayloadVerified gloas head.root = true := by
+      (start.payloadStatus = .full → store.isPayloadVerified start.root = true) →
+      store.getHeadFrom config fork tally nodes start = .ok head →
+      head.payloadStatus = .full → store.isPayloadVerified head.root = true := by
   intro start
   induction start using Store.getHeadFrom.induct store with
   | _ start ih =>
   intro head startVerified walk full
   rw [Store.getHeadFrom] at walk
-  cases found : store.heaviestChild config tally nodes start with
+  cases found : store.heaviestChild config fork tally nodes start with
   | error e => simp [found, bind, Except.bind] at walk
   | ok result =>
   cases result with
@@ -1164,10 +1180,10 @@ private theorem getHeadFrom_full_verified (gloas : .glamsterdam ≤ fork)
 
 /-- From Gloas, a full head of a store is a node whose payload the store has verified. -/
 theorem isPayloadVerified_of_getHead (gloas : .glamsterdam ≤ fork) {head : ForkChoiceNode}
-    (found : store.getHead config = .ok head) (full : head.payloadStatus = .full) :
-    store.isPayloadVerified gloas head.root = true := by
+    (found : store.getHead config fork = .ok head) (full : head.payloadStatus = .full) :
+    store.isPayloadVerified head.root = true := by
   unfold Store.getHead at found
-  cases tree : store.getFilteredNodeTree config with
+  cases tree : store.getFilteredNodeTree config fork with
   | error e => simp [tree, bind, Except.bind] at found
   | ok nodes =>
   simp only [tree, bind, Except.bind] at found
@@ -1179,7 +1195,7 @@ theorem isPayloadVerified_of_getHead (gloas : .glamsterdam ≤ fork) {head : For
 
 /-- From Gloas the empty and the full node of a block from the previous slot are a decision. -/
 theorem isPreviousSlotPayloadDecision_of_previous {root : Root} {status : PayloadStatus}
-    {block : BeaconBlock preset fork} {next : Slot}
+    {block : ForkedBeaconBlock preset} {next : Slot}
     (found : store.blocks[root]? = some block) (nextOk : Uint64.addChecked block.slot 1 = .ok next)
     (current : store.getCurrentSlot config = .ok next) (decided : status ≠ .pending) :
     store.isPreviousSlotPayloadDecision config ⟨root, status⟩ = .ok true := by
@@ -1192,25 +1208,26 @@ theorem isPreviousSlotPayloadDecision_of_previous {root : Root} {status : Payloa
 The walk then takes its full node exactly when the payload extends, and its empty node otherwise.
 
 Both nodes weigh nothing and have the same root, so the tiebreaker decides. -/
-theorem heaviestChild_of_previousSlot {gloas : .glamsterdam ≤ fork}
-    {nodes : List ForkChoiceNode} {root : Root} {block : BeaconBlock preset fork} {next : Slot}
+theorem heaviestChild_of_previousSlot (gloas : .glamsterdam ≤ fork)
+    {nodes : List ForkChoiceNode} {root : Root} {block : ForkedBeaconBlock preset} {next : Slot}
     {extend : Bool} (found : store.blocks[root]? = some block)
     (nextOk : Uint64.addChecked block.slot 1 = .ok next)
     (current : store.getCurrentSlot config = .ok next)
-    (verified : store.isPayloadVerified gloas root = true)
+    (verified : store.isPayloadVerified root = true)
     (emptyIn : ⟨root, .empty⟩ ∈ nodes) (fullIn : ⟨root, .full⟩ ∈ nodes)
-    (extendOk : store.shouldExtendPayload config gloas root = .ok extend) :
-    store.heaviestChild config tally nodes ⟨root, .pending⟩ =
+    (extendOk : store.shouldExtendPayload config fork root = .ok extend) :
+    store.heaviestChild config fork tally nodes ⟨root, .pending⟩ =
       .ok (some ⟨root, if extend then .full else .empty⟩) := by
   have emptyDecision := isPreviousSlotPayloadDecision_of_previous (status := .empty) found nextOk
     current (by decide)
   have fullDecision := isPreviousSlotPayloadDecision_of_previous (status := .full) found nextOk
     current (by decide)
-  have emptyWeighed : store.weighNode config tally ⟨root, .empty⟩ = .ok (⟨root, .empty⟩, 0, 1) :=
+  have emptyWeighed :
+      store.weighNode config fork tally ⟨root, .empty⟩ = .ok (⟨root, .empty⟩, 0, 1) :=
     weighNode_ok_iff.mpr ⟨rfl, getWeight_of_payloadDecision gloas emptyDecision, by
       simp [tiebreaker, gloas, getPayloadStatusTiebreaker, emptyDecision, bind, Except.bind,
         pure, Except.pure]⟩
-  have fullWeighed : store.weighNode config tally ⟨root, .full⟩ =
+  have fullWeighed : store.weighNode config fork tally ⟨root, .full⟩ =
       .ok (⟨root, .full⟩, 0, if extend then 2 else 0) :=
     weighNode_ok_iff.mpr ⟨rfl, getWeight_of_payloadDecision gloas fullDecision, by
       cases extend <;> simp [tiebreaker, gloas, getPayloadStatusTiebreaker, fullDecision,

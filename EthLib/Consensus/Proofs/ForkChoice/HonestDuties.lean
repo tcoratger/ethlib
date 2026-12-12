@@ -28,16 +28,46 @@ variable {preset : Preset} {fork : Fork} (config : Config) (checks : SignatureCh
 
 /-- A store reads an attestation as an indexed attestation, as its handler of attestations does.
 
-The store takes the state of the target, and reads the indices that the bits name there.
+The store takes the state of the target at its own fork.
 
-The indexed attestation must be valid there, signature included. -/
-def ReadsAttestation (store : Store preset fork) (attestation : Attestation preset fork)
+That fork may be earlier than the fork of the attestation.
+
+It happens when a later-fork block carries an attestation whose target epoch is in an earlier fork.
+
+It reads the indices that the bits name there.
+
+Before PQ the indexed attestation must be valid there, signature included.
+
+From PQ it carries the attesters and the data, with one attester at least, and no signature. -/
+def ReadsAttestation (store : Store preset) (attestation : Attestation preset fork)
     (indexed : IndexedAttestation preset fork) : Prop :=
-  ∃ withTarget targetState,
+  ∃ withTarget target,
     store.storeTargetCheckpointState config checks attestation.data.target = .ok withTarget ∧
-      withTarget.checkpointState attestation.data.target = .ok targetState ∧
-      getIndexedAttestation targetState attestation = .ok indexed ∧
-      isValidIndexedAttestation config checks targetState indexed = .ok true
+      withTarget.checkpointState attestation.data.target = .ok target ∧
+      (∀ before : fork < .pq,
+        getIndexedAttestation config target.state attestation (.absent before) = .ok indexed ∧
+          isValidIndexedAttestation config checks target.state indexed = .ok true) ∧
+      (.pq ≤ fork →
+        getAttestingIndices config target.state attestation =
+            .ok indexed.attestingIndices.data.toList ∧
+          indexed.attestingIndices.data.toList ≠ [] ∧ indexed.data = attestation.data)
+
+variable {config checks} in
+/-- The indexed form that a store reads holds the data of the attestation. -/
+theorem ReadsAttestation.data_eq {store : Store preset}
+    {attestation : Attestation preset fork} {indexed : IndexedAttestation preset fork}
+    (reads : ReadsAttestation config checks store attestation indexed) :
+    indexed.data = attestation.data := by
+  obtain ⟨-, targetState, -, -, signed, later⟩ := reads
+  by_cases before : fork < .pq
+  · obtain ⟨indexedOk, -⟩ := signed before
+    obtain ⟨attesters, attestersOk, -⟩ := getAttestingIndices_of_getIndexedAttestation indexedOk
+    obtain ⟨indexed', made, -, dataEq, -⟩ :=
+      getIndexedAttestation_of_getAttestingIndices (.absent before) attestersOk
+    rw [indexedOk, Except.ok.injEq] at made
+    subst made
+    exact dataEq
+  · exact (later (Nat.le_of_not_lt before)).2.2
 
 /-- The statements of an indexed attestation: each of its validators with its data. -/
 def indexedStatements (indexed : IndexedAttestation preset fork) :
@@ -55,8 +85,10 @@ def attestationStatements (attestation : Attestation preset fork) :
   -- A store reachable from the anchor may read an attestation, and all of its readings count.
   --
   -- Two stores can read different signers only when they hold two states for one checkpoint.
-  {x | ∃ store indexed, Store.Reachable config anchorState anchorBlock store ∧
-    -- A store reads those validators in the state of the target, with a valid signature.
+  {x | ∃ store indexed, Store.ReachableAt config anchorState anchorBlock store ∧
+    -- A store reads those validators in the state of the target.
+    --
+    -- Before PQ their signature is valid.
     ReadsAttestation config checks store attestation indexed ∧ x ∈ indexedStatements indexed}
 
 variable (config checks) in
@@ -91,15 +123,16 @@ def statements : Message preset fork → Set (ValidatorIndex × AttestationData)
 
 variable (config checks)
 
+variable (fork) in
 /-- The data of an honest vote in a slot, for a committee, from the head of a store.
 
 The state of the head block goes through the empty slots up to the slot, when it is older.
 
 The data is then that of an honest validator. -/
-def HonestVoteData (store : Store preset fork) (slot : Slot) (committeeIndex : CommitteeIndex)
+def HonestVoteData (store : Store preset) (slot : Slot) (committeeIndex : CommitteeIndex)
     (data : AttestationData) : Prop :=
-  ∃ head block headState state, store.getHead config = .ok head ∧
-    store.blocks[head.root]? = some block ∧ store.blockState head.root = .ok headState ∧
+  ∃ head block headState state, store.getHead config fork = .ok head ∧
+    store.blocks[head.root]? = some block ∧ store.blockState fork head.root = .ok headState ∧
     lookaheadState config checks headState slot = .ok state ∧
     getAttestationData state head.root block.slot committeeIndex head.payloadStatus = .ok data
 
@@ -108,7 +141,7 @@ def HonestVoteData (store : Store preset fork) (slot : Slot) (committeeIndex : C
 Its clock shows the time, and each move at that time with that view keeps it as it is.
 
 So it has processed every message of the view that its handlers accept. -/
-def UpToDate (time : ℕ) (view : Set (Message preset fork)) (store : Store preset fork) : Prop :=
+def UpToDate (time : ℕ) (view : Set (Message preset fork)) (store : Store preset) : Prop :=
   store.timeMs.toNat = time ∧ ∀ after, Handles config checks sources time view store after →
     after = store
 
@@ -148,7 +181,7 @@ variable (config checks sources anchorState anchorBlock)
 
 /-- A vote that an honest validator may sign at a time, with its view and its store. -/
 def MaySign (validator : ValidatorIndex) (time : ℕ) (view : Set (Message preset fork))
-    (store : Store preset fork) (data : AttestationData) : Prop :=
+    (store : Store preset) (data : AttestationData) : Prop :=
   -- The validator sits in a committee of the slot of the vote.
   ∃ committeeIndex, assignment.committee validator data.slot = some committeeIndex ∧
     -- The time is the attestation deadline of that slot.
@@ -158,7 +191,7 @@ def MaySign (validator : ValidatorIndex) (time : ℕ) (view : Set (Message prese
     -- The data is that of an honest vote from the store.
     --
     -- An honest validator builds that data from the head.
-    HonestVoteData config checks store data.slot committeeIndex data ∧
+    HonestVoteData fork config checks store data.slot committeeIndex data ∧
     -- No vote of the validator in its view is slashable together with it, in either order.
     ∀ m ∈ view, ∀ y ∈ statements config checks anchorState anchorBlock m, y.1 = validator →
       isSlashableAttestationData y.2 data = false ∧ isSlashableAttestationData data y.2 = false
@@ -167,7 +200,7 @@ def MaySign (validator : ValidatorIndex) (time : ℕ) (view : Set (Message prese
 
 Each statement of its own is a statement of its view, or a vote that it may sign then. -/
 def HonestSends (validator : ValidatorIndex) (time : ℕ) (view : Set (Message preset fork))
-    (store : Store preset fork) (message : Message preset fork) : Prop :=
+    (store : Store preset) (message : Message preset fork) : Prop :=
   ∀ x ∈ statements config checks anchorState anchorBlock message, x.1 = validator →
     (∃ m ∈ view, x ∈ statements config checks anchorState anchorBlock m) ∨
       -- An honest validator signs a vote of its own only as its duty allows.
@@ -177,7 +210,7 @@ def HonestSends (validator : ValidatorIndex) (time : ℕ) (view : Set (Message p
 /-- The protocol of honest validators that run the fork choice and vote.
 
 The messages carry the statements above, and honest validators send as their duty allows. -/
-abbrev honestForkChoice : Protocol ValidatorIndex (Message preset fork) (Store preset fork)
+abbrev honestForkChoice : Protocol ValidatorIndex (Message preset fork) (Store preset)
     AttestationData :=
   forkChoice config checks sources (statements config checks anchorState anchorBlock)
     (HonestSends config checks sources anchorState anchorBlock assignment genesisTimeMs)
@@ -199,7 +232,7 @@ structure VoteAt {J : Set ValidatorIndex}
   -- That store is up to date.
   upToDate : UpToDate config checks sources time ((e.world n).view v) ((e.world n).state v)
   -- The data of the attestation is that of an honest vote from that store, for the committee.
-  honestData : HonestVoteData config checks ((e.world n).state v) slot committeeIndex
+  honestData : HonestVoteData fork config checks ((e.world n).state v) slot committeeIndex
     attestation.data
   -- That store reads the attestation, with a valid signature.
   reads : ReadsAttestation config checks ((e.world n).state v) attestation indexed
@@ -239,15 +272,15 @@ def Votes {J : Set ValidatorIndex} (stable : ℕ)
     -- It never commits a slashable offence.
     ∃ n attestation indexed, VoteAt e v slot committeeIndex time n attestation indexed
 
-/-- The committee check succeeds whenever the store successfully reads the target state.
+/-- The committee check passes whenever the store reads the target state, at its own fork.
 
 This condition does not require the target cache operations themselves to succeed. -/
-def VoteCommittees (store : Store preset fork)
+def VoteCommittees (store : Store preset)
     (attestation : Attestation preset fork) : Prop :=
-  ∀ withTarget targetState,
+  ∀ withTarget target,
     store.storeTargetCheckpointState config checks attestation.data.target = .ok withTarget →
-    withTarget.checkpointState attestation.data.target = .ok targetState →
-    checkAttestationCommittees targetState attestation = .ok ()
+    withTarget.checkpointState attestation.data.target = .ok target →
+    checkAttestationCommittees config target.state attestation = .ok ()
 
 /-- Assigned honest validators vote in the half-open slot interval `[first, last)`.
 
@@ -300,38 +333,39 @@ private theorem computeSlotAtTimeMs_inside {config : Config} {genesisTimeMs due 
 /-- Before Gloas, a store that holds only an anchor block at slot zero has that block as head.
 
 The clock of the store is in epoch zero, and both checkpoints are the anchor. -/
-theorem getHead_anchor_of_epoch {config : Config} {store : Store preset fork}
+theorem getHead_anchor_of_epoch {config : Config} {store : Store preset}
     {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
-    {anchorRoot : Root} (before : fork < .glamsterdam)
+    {anchorRoot : Root} {rules : Fork} (before : rules < .glamsterdam)
     (blocks : store.blocks =
-      (∅ : Std.TreeMap Root (BeaconBlock preset fork)).insert anchorRoot anchorBlock)
+      (∅ : Std.TreeMap Root (ForkedBeaconBlock preset)).insert anchorRoot ⟨fork, anchorBlock⟩)
     (states : store.blockStates =
-      (∅ : Std.TreeMap Root (BeaconState preset fork)).insert anchorRoot anchorState)
+      (∅ : Std.TreeMap Root (ForkedBeaconState preset)).insert anchorRoot ⟨fork, anchorState⟩)
     (justified : store.justifiedCheckpoint = ⟨getCurrentEpoch anchorState, anchorRoot⟩)
     (finalized : store.finalizedCheckpoint = ⟨getCurrentEpoch anchorState, anchorRoot⟩)
     (epoch : store.getCurrentStoreEpoch config = .ok 0) (stateZero : anchorState.slot = 0)
     (blockZero : anchorBlock.slot = 0) (parent : anchorBlock.parentRoot ≠ anchorRoot) :
-    store.getHead config = .ok ⟨anchorRoot, .pending⟩ := by
-  have notGloas : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
+    store.getHead config rules = .ok ⟨anchorRoot, .pending⟩ := by
+  have notGloas : ¬ .glamsterdam ≤ rules := Nat.not_le_of_lt before
   have epochZero : getCurrentEpoch anchorState = 0 := by
     simp [getCurrentEpoch, computeEpochAtSlot, stateZero]
   -- The anchor block is not its own parent, so it has no child.
-  have children : store.getNodeChildren ⟨anchorRoot, .pending⟩ = .ok [] := by
+  have children : store.getNodeChildren rules ⟨anchorRoot, .pending⟩ = .ok [] := by
     simp [Store.getNodeChildren, notGloas, blocks, pure, Except.pure,
       Std.TreeMap.getElem?_insert]
     exact parent
-  have ancestor : store.getAncestor ⟨anchorRoot, .pending⟩ 0 = .ok ⟨anchorRoot, .pending⟩ :=
-    Store.getAncestor_of_le (block := anchorBlock) (by simp [blocks]) (by simp [blockZero])
+  have ancestor : store.getAncestor rules ⟨anchorRoot, .pending⟩ 0 = .ok ⟨anchorRoot, .pending⟩ :=
+    Store.getAncestor_of_le (block := ⟨fork, anchorBlock⟩) (by simp [blocks]) (by simp [blockZero])
   -- Both checkpoints sit at the genesis epoch, so the anchor is a viable leaf.
-  have viable : store.isViableLeaf config ⟨anchorRoot, .pending⟩ = .ok true := by
-    simp [Store.isViableLeaf, epoch, Store.getVotingSource, Store.block, blocks, states,
-      Store.getCheckpointBlock, ancestor, justified, finalized, epochZero, GENESIS_EPOCH,
+  have viable : store.isViableLeaf config rules ⟨anchorRoot, .pending⟩ = .ok true := by
+    simp [Store.isViableLeaf, epoch, Store.getVotingSource, Store.forkedBlockState, Store.block,
+      blocks, states, Store.getCheckpointBlock, ancestor, justified, finalized,
+          epochZero, GENESIS_EPOCH,
       computeStartSlotAtEpoch, Uint64.mulChecked, bind, Except.bind, pure, Except.pure,
       Except.mapError, blockZero, computeEpochAtSlot]
-  have tree : store.getFilteredNodeTree config = .ok [⟨anchorRoot, .pending⟩] := by
+  have tree : store.getFilteredNodeTree config rules = .ok [⟨anchorRoot, .pending⟩] := by
     rw [Store.getFilteredNodeTree, justified, Store.filterNodeTree]
     simp [children, viable, bind, Except.bind, pure, Except.pure]
-  have none : store.heaviestChild config store.justifiedTally [⟨anchorRoot, .pending⟩]
+  have none : store.heaviestChild config rules (store.justifiedTally rules) [⟨anchorRoot, .pending⟩]
       ⟨anchorRoot, .pending⟩ = .ok none := by
     simp [Store.heaviestChild, children, chooseHeaviest, bind, Except.bind, pure, Except.pure]
   rw [Store.getHead, tree]
@@ -342,18 +376,18 @@ theorem getHead_anchor_of_epoch {config : Config} {store : Store preset fork}
 /-- Before Gloas, a store that holds only an anchor block at slot zero has that block as head.
 
 The clock of the store is at slot zero, and both checkpoints are the anchor. -/
-theorem getHead_anchor {config : Config} {store : Store preset fork}
+theorem getHead_anchor {config : Config} {store : Store preset}
     {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
     {anchorRoot : Root} (before : fork < .glamsterdam)
     (blocks : store.blocks =
-      (∅ : Std.TreeMap Root (BeaconBlock preset fork)).insert anchorRoot anchorBlock)
+      (∅ : Std.TreeMap Root (ForkedBeaconBlock preset)).insert anchorRoot ⟨fork, anchorBlock⟩)
     (states : store.blockStates =
-      (∅ : Std.TreeMap Root (BeaconState preset fork)).insert anchorRoot anchorState)
+      (∅ : Std.TreeMap Root (ForkedBeaconState preset)).insert anchorRoot ⟨fork, anchorState⟩)
     (justified : store.justifiedCheckpoint = ⟨getCurrentEpoch anchorState, anchorRoot⟩)
     (finalized : store.finalizedCheckpoint = ⟨getCurrentEpoch anchorState, anchorRoot⟩)
     (current : store.getCurrentSlot config = .ok 0) (stateZero : anchorState.slot = 0)
     (blockZero : anchorBlock.slot = 0) (parent : anchorBlock.parentRoot ≠ anchorRoot) :
-    store.getHead config = .ok ⟨anchorRoot, .pending⟩ :=
+    store.getHead config fork = .ok ⟨anchorRoot, .pending⟩ :=
   -- Slot zero is in epoch zero.
   getHead_anchor_of_epoch before blocks states justified finalized
     (by simp [Store.getCurrentStoreEpoch, current, computeEpochAtSlot, bind, Except.bind, pure,
@@ -362,12 +396,12 @@ theorem getHead_anchor {config : Config} {store : Store preset fork}
 /-- Before Electra, a store reads a vote with the first seat of a committee as that seat alone.
 
 The store holds the state of the target, and the committee is that of the data there. -/
-private theorem readsAttestation_firstSeat {config : Config} {store : Store preset fork}
+private theorem readsAttestation_firstSeat {config : Config} {store : Store preset}
     {state : BeaconState preset fork} (before : fork < .pectra)
     {attestation : Attestation preset fork}
-    (stored : store.checkpointStates[attestation.data.target]? = some state)
+    (stored : store.checkpointStates[attestation.data.target]? = some ⟨fork, state⟩)
     {committee : Array ValidatorIndex}
-    (committeeOk : getBeaconCommittee state 0 0 = .ok committee)
+    (committeeOk : getBeaconCommittee config state 0 0 = .ok committee)
     (slotZero : attestation.data.slot = 0) (indexZero : attestation.data.index = 0)
     {v : ValidatorIndex} (first : committee[0]? = some v)
     (bits : attestation.aggregationBits.bits =
@@ -376,14 +410,16 @@ private theorem readsAttestation_firstSeat {config : Config} {store : Store pres
       indexed.attestingIndices.data.toList = [v] := by
   have notElectra : ¬ .pectra ≤ fork := Nat.not_le_of_lt before
   have notGloas : fork < .glamsterdam := Nat.lt_trans before (by decide)
+  have bls : fork < .pq := Nat.lt_trans before (by decide)
   -- The store holds the state of the target, so it keeps itself.
   have contains : store.checkpointStates.contains attestation.data.target := by
     rw [Std.TreeMap.contains_eq_isSome_getElem?, stored]
     rfl
   have targetOk :
-      store.storeTargetCheckpointState config .acceptAll attestation.data.target = .ok store := by
+      store.storeTargetCheckpointState config .acceptAll attestation.data.target =
+        .ok store := by
     simp [Store.storeTargetCheckpointState, contains, pure, Except.pure]
-  have stateOk : store.checkpointState attestation.data.target = .ok state := by
+  have stateOk : store.checkpointState attestation.data.target = .ok ⟨fork, state⟩ := by
     simp [Store.checkpointState, stored, pure, Except.pure]
   -- The bits set the first seat alone, which the validator holds.
   obtain ⟨seated, member⟩ := Array.getElem?_eq_some_iff.mp first
@@ -401,15 +437,17 @@ private theorem readsAttestation_firstSeat {config : Config} {store : Store pres
       exact member
     · rintro rfl
       exact ⟨0, seated, member, by simp [seated]⟩
-  have indicesOk : getAttestingIndices state attestation = .ok [v] := by
+  have indicesOk : getAttestingIndices config state attestation = .ok [v] := by
     rw [getAttestingIndices_of_lt_electra before]
     simp only [slotZero, indexZero, committeeOk, attestersOk, bind, Except.bind, pure,
       Except.pure, attestersEq]
   obtain ⟨indexed, indexedOk, indices, -, -⟩ :=
-    getIndexedAttestation_of_getAttestingIndices indicesOk
+    getIndexedAttestation_of_getAttestingIndices (.absent bls) indicesOk
   have single : indexed.attestingIndices.data.toList = [v] := by
     rw [indices]
-  refine ⟨indexed, ⟨store, state, targetOk, stateOk, indexedOk, ?_⟩, single⟩
+  suffices valid : isValidIndexedAttestation config .acceptAll state indexed = .ok true from
+    ⟨indexed, ⟨store, ⟨fork, state⟩, targetOk, stateOk, fun _ => ⟨indexedOk, valid⟩,
+      fun later => absurd later (Nat.not_le.mpr bls)⟩, single⟩
   -- The validator sits in a committee, so it is in the registry, and every signature passes.
   obtain ⟨validator, found, -⟩ :=
     (mem_getActiveValidatorIndices (BeaconState.registryWithinLimit_of_lt notGloas state)).mp
@@ -422,7 +460,7 @@ private theorem readsAttestation_firstSeat {config : Config} {store : Store pres
     computeSigningRoot_total indexed.data (SszType.AlwaysSized.sized _) domain
   have sortedOne : sortedSet [v] = [v] := by
     simp [sortedSet, keepNew]
-  simp [isValidIndexedAttestation, single, sortedOne, getValidator, found, getDomain,
+  simp [isValidIndexedAttestation, bls, single, sortedOne, getValidator, found, getDomain,
     domainOk, rootOk, liftAccessor, liftSsz, SignatureChecks.acceptAll, bind, Except.bind, pure,
     Except.pure, Except.mapError]
 
@@ -466,7 +504,7 @@ theorem worldAt_tickSend {ν μ σ : Type*} [DecidableEq ν] {time tickTime : �
 
 The witness covers one validator, one slot and one fork range, with no state built here. -/
 theorem exists_votes_execution {anchorState : BeaconState preset fork}
-    {anchorBlock : BeaconBlock preset fork} {store : Store preset fork}
+    {anchorBlock : BeaconBlock preset fork} {store : Store preset}
     -- The store starts from an anchor.
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok store)
     -- The block and the state of the anchor sit at slot zero.
@@ -477,7 +515,7 @@ theorem exists_votes_execution {anchorState : BeaconState preset fork}
     (parent : ∀ root, SszType.hashTreeRoot anchorBlock = .ok root → anchorBlock.parentRoot ≠ root)
     {committee : Array ValidatorIndex}
     -- The committee is the first committee of slot zero, in the anchor state.
-    (committeeOk : getBeaconCommittee anchorState 0 0 = .ok committee) {v : ValidatorIndex}
+    (committeeOk : getBeaconCommittee config anchorState 0 0 = .ok committee) {v : ValidatorIndex}
     -- The validator `v` holds the first seat of that committee.
     --
     -- That committee fits in the bits of an attestation.
@@ -500,10 +538,10 @@ theorem exists_votes_execution {anchorState : BeaconState preset fork}
       -- The execution is synchronous for every positive delay.
       Votes 0 e ∧ e.Synchronous Δ ∧
       -- The store of the validator stays reachable from the anchor.
-      ∀ n, Store.Reachable config anchorState anchorBlock ((e.world n).state v) := by
+      ∀ n, Store.ReachableAt config anchorState anchorBlock ((e.world n).state v) := by
   obtain ⟨anchorRoot, blockRooted, checkpoints⟩ := getForkchoiceStore_checkpointStates anchored
   have stored : store.checkpointStates[(⟨getCurrentEpoch anchorState, anchorRoot⟩ : Checkpoint)]? =
-      some anchorState := by
+      some ⟨fork, anchorState⟩ := by
     simp [checkpoints]
   -- The anchor sits at slot zero, so the clock of the store starts at genesis.
   have clock : store.timeMs = store.genesisTimeMs := by
@@ -525,7 +563,7 @@ theorem exists_votes_execution {anchorState : BeaconState preset fork}
     simp [getCurrentEpoch, computeEpochAtSlot, stateZero]
   -- The validator ticks its store to the deadline, which stays in slot zero.
   set deadline := store.genesisTimeMs.toNat + due.toNat with deadlineDef
-  set ticked : Store preset fork := { store with timeMs := deadline.toUInt64 } with tickedDef
+  set ticked : Store preset := { store with timeMs := deadline.toUInt64 } with tickedDef
   have startSlot : store.getCurrentSlot config = .ok 0 :=
     stateZero ▸ getCurrentSlot_getForkchoiceStore slots anchored
   have slotted : computeSlotAtTimeMs config store.genesisTimeMs deadline.toUInt64 = .ok 0 :=
@@ -547,15 +585,15 @@ theorem exists_votes_execution {anchorState : BeaconState preset fork}
       exact (Except.ok.inj ticks).symm
     | _ => simp_all
   -- The head of the ticked store is the anchor, and the vote follows from it.
-  have head : ticked.getHead config = .ok ⟨anchorRoot, .pending⟩ :=
+  have head : ticked.getHead config fork = .ok ⟨anchorRoot, .pending⟩ :=
     getHead_anchor notGloas blocks states justified finalized tickedSlot stateZero blockZero
       (parent _ blockRooted)
   let data : AttestationData :=
     { slot := 0, index := 0, beaconBlockRoot := anchorRoot
       source := anchorState.currentJustifiedCheckpoint
       target := ⟨getCurrentEpoch anchorState, anchorRoot⟩ }
-  have honestData : HonestVoteData config .acceptAll ticked 0 0 data := by
-    refine ⟨_, anchorBlock, anchorState, anchorState, head, by simp [ticked, blocks], ?_,
+  have honestData : HonestVoteData fork config .acceptAll ticked 0 0 data := by
+    refine ⟨_, ⟨fork, anchorBlock⟩, anchorState, anchorState, head, by simp [ticked, blocks], ?_,
       lookaheadState_eq_ok_iff.mpr (.inr ⟨by simp [stateZero], rfl⟩), ?_⟩
     · simp [Store.blockState, ticked, states, pure, Except.pure]
     · have notElectra : ¬ .pectra ≤ fork := Nat.not_le_of_lt before
@@ -568,7 +606,7 @@ theorem exists_votes_execution {anchorState : BeaconState preset fork}
     { aggregationBits :=
         .ofBitlist ⟨Array.ofFn fun seat : Fin committee.size => decide (seat.val = 0),
           by simpa using small⟩
-      data, signature := default
+      data, signature := fun _ => default
       committeeBits := fun electra => absurd electra (Nat.not_le_of_lt before) }
   obtain ⟨indexed, reads, single⟩ : ∃ indexed,
       ReadsAttestation config .acceptAll ticked attestation indexed ∧
@@ -578,16 +616,18 @@ theorem exists_votes_execution {anchorState : BeaconState preset fork}
   have statementData : ∀ x ∈ statements config .acceptAll anchorState anchorBlock
       (.attestation attestation), x.2 = data := by
     intro x mem
-    obtain ⟨_, read, -, ⟨_, targetState, -, -, readIndexed, -⟩, member⟩ := mem
+    obtain ⟨_, read, -, ⟨_, targetState, -, -, signedRead, -⟩, member⟩ := mem
+    have bls : fork < .pq := Nat.lt_trans before (by decide)
+    obtain ⟨readIndexed, -⟩ := signedRead bls
     rw [member.2]
     -- The read succeeds, so the signers have a value, and the indexed form keeps the data.
-    cases computed : getAttestingIndices targetState attestation with
+    cases computed : getAttestingIndices config targetState.state attestation with
     | error failure =>
-      rw [← getIndexedAttestation_eq_error_iff, readIndexed] at computed
+      rw [← getIndexedAttestation_eq_error_iff (proof := .absent bls), readIndexed] at computed
       cases computed
     | ok attesters =>
       obtain ⟨indexed', indexedOk, -, sameData, -⟩ :=
-        getIndexedAttestation_of_getAttestingIndices computed
+        getIndexedAttestation_of_getAttestingIndices (.absent bls) computed
       rw [readIndexed, Except.ok.injEq] at indexedOk
       rw [indexedOk, sameData]
   have deadlineOk : IsAttestationDeadline fork config store.genesisTimeMs 0 deadline := by

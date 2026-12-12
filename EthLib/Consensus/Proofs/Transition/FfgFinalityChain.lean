@@ -36,11 +36,12 @@ They are those for the justified checkpoints, and three more:
 - The map from roots to blocks keeps in order the roots the state records at consecutive slots.
 - The two newest bits carry their facts for the current epoch.
 - The finalized checkpoint is slack-finalized in the model. -/
-structure SlackFinalityInvariant (V U : Models.Ffg.Checkpoint β → Finset ValidatorIndex)
+structure SlackFinalityInvariant (config : Config) (V U : Models.Ffg.Checkpoint β →
+  Finset ValidatorIndex)
     (W : Models.Ffg.Checkpoint β → Set (ValidatorIndex → ℕ)) (genesis : β)
     (attested : Set (ValidatorIndex × AttestationData)) (block : Root → β)
     (forked : ForkedBeaconState preset) : Prop
-    extends SlackChainInvariant V U W genesis attested block forked where
+    extends SlackChainInvariant config V U W genesis attested block forked where
   /-- The map from roots to blocks keeps the roots of consecutive slots in order. -/
   links : ∀ link ∈ rootLinks forked.state, block link.1 ≤ block link.2
   /-- The two newest bits carry their facts for the current epoch.
@@ -66,10 +67,10 @@ theorem SlackFinalityInvariant.of_chainStep (positive : 0 < preset.SLOTS_PER_EPO
     (window : 3 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat)
     (apart : preset.MIN_SEED_LOOKAHEAD.toNat + 2 < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     {forked after : ForkedBeaconState preset}
-    (holds : SlackFinalityInvariant V U W genesis attested block forked)
+    (holds : SlackFinalityInvariant config V U W genesis attested block forked)
     (hypotheses : SlackStepHypotheses config checks V U W attested block forked after)
     (step : ChainStep config checks forked after) :
-    SlackFinalityInvariant V U W genesis attested block after := by
+    SlackFinalityInvariant config V U W genesis attested block after := by
   have base := holds.toSlackChainInvariant.of_chainStep positive (by omega) apart hypotheses step
   cases step with
   | slot computed =>
@@ -116,7 +117,7 @@ theorem initializeBeaconStateFromEth1_slackFinalityInvariant {fork : Fork}
     (computed :
       initializeBeaconStateFromEth1 config checks eth1BlockHash eth1Timestamp deposits phase0 =
         .ok state) :
-    SlackFinalityInvariant V U W (block (Vector.replicate 32 0)) attested block
+    SlackFinalityInvariant config V U W (block (Vector.replicate 32 0)) attested block
       ⟨fork, state⟩ := by
   obtain ⟨bitsEq, finalizedEq⟩ := initializeBeaconStateFromEth1_finality computed
   refine ⟨initializeBeaconStateFromEth1_slackChainInvariant computed, fun link member => ?_,
@@ -159,7 +160,8 @@ theorem slackFinalized_of_chainSteps (positive : 0 < preset.SLOTS_PER_EPOCH.toNa
       (last.state.finalizedCheckpoint.toFfg block) := by
   have chain := chainSteps_and steps meets
   clear steps meets
-  suffices holds : SlackFinalityInvariant V U W (block (Vector.replicate 32 0)) attested block
+  suffices holds : SlackFinalityInvariant config V U W (block
+    (Vector.replicate 32 0)) attested block
       last from holds.finalized
   induction chain with
   | refl => exact initializeBeaconStateFromEth1_slackFinalityInvariant computed
@@ -167,7 +169,9 @@ theorem slackFinalized_of_chainSteps (positive : 0 < preset.SLOTS_PER_EPOCH.toNa
 
 /-- Along a run of steps of a chain from genesis, the finalized checkpoint is slack-finalized.
 
-The votes are those that the block steps between genesis and the last state cast. -/
+The votes are those that the block steps between genesis and the last state cast.
+
+The run must end before PQ, whose upgrade exits each unregistered validator. -/
 theorem slackFinalized_activeSetAt_of_chainSteps
     -- An epoch must have at least one slot, and the buffer of roots must cover three epochs.
     (positive : 0 < preset.SLOTS_PER_EPOCH.toNat)
@@ -183,6 +187,7 @@ theorem slackFinalized_activeSetAt_of_chainSteps
         .ok state)
     {last : ForkedBeaconState preset}
     (steps : Relation.ReflTransGen (ChainStep config checks) ⟨fork, state⟩ last)
+    (early : last.fork < .pq)
     -- Each step on any run between them must meet the bounds on the stake and the blocks.
     (meets : ∀ forked after,
       Relation.ReflTransGen (ChainStep config checks) ⟨fork, state⟩ forked →
@@ -204,13 +209,15 @@ theorem slackFinalized_activeSetAt_of_chainSteps
       (ffgVotes block (runVotes config checks ⟨fork, state⟩ last))
       (last.state.finalizedCheckpoint.toFfg block) :=
   slackFinalized_of_chainSteps positive window apart computed steps
-    (SlackStepHypotheses.of_activeSetAt_of_chainSteps meets)
+    (SlackStepHypotheses.of_activeSetAt_of_chainSteps (.inl early) meets)
 
 /-- Along a run of steps of a chain from genesis, the finalized checkpoint is slack-finalized.
 
 The blocks of the model are the roots, ordered by the links of the states that genesis reaches.
 
-The sets are the active sets, the weights the effective balances, and the votes those of the run. -/
+The sets are the active sets, the weights the effective balances, and the votes those of the run.
+
+The run must end before PQ, whose upgrade exits each unregistered validator. -/
 theorem slackFinalized_chainRoot_of_chainSteps
     -- An epoch must have at least one slot, and the buffer of roots must cover three epochs.
     (positive : 0 < preset.SLOTS_PER_EPOCH.toNat)
@@ -226,6 +233,7 @@ theorem slackFinalized_chainRoot_of_chainSteps
         .ok state)
     {last : ForkedBeaconState preset}
     (steps : Relation.ReflTransGen (ChainStep config checks) ⟨fork, state⟩ last)
+    (early : last.fork < .pq)
     -- Each step on any run between them must meet the bound on the stake.
     (large : ∀ forked after,
       Relation.ReflTransGen (ChainStep config checks) ⟨fork, state⟩ forked →
@@ -245,7 +253,7 @@ theorem slackFinalized_chainRoot_of_chainSteps
       (ffgVotes (toChainRoot config checks ⟨fork, state⟩)
         (runVotes config checks ⟨fork, state⟩ last))
       (last.state.finalizedCheckpoint.toFfg (toChainRoot config checks ⟨fork, state⟩)) :=
-  slackFinalized_activeSetAt_of_chainSteps positive window apart computed steps
+  slackFinalized_activeSetAt_of_chainSteps positive window apart computed steps early
     (SlackStepBounds.of_toChainRoot large)
 
 end EthLib.Consensus

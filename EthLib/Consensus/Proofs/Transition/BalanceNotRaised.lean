@@ -450,7 +450,9 @@ It keeps the balance and the score at each position that holds a validator.
 It takes the score zero, and no other score moves. -/
 theorem addValidatorToRegistry_keeps {pubkey : Cryptography.Bls.BLSPubkey}
     {withdrawalCredentials : Bytes32} {amount : Gwei} (altair : .altair ≤ fork)
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras =
+      .ok after) :
     ValidatorsKept state after ∧ after.pendingConsolidations = state.pendingConsolidations ∧
       (∀ index, index < state.validators.data.size →
         after.balances.data[index]? = state.balances.data[index]? ∧ ScoreKept index state after) ∧
@@ -480,7 +482,8 @@ theorem addValidatorToRegistry_keeps {pubkey : Cryptography.Bls.BLSPubkey}
 It keeps the balance and the score at a position that holds a validator. -/
 theorem addValidatorToRegistry_kept {index : Nat} {pubkey : Cryptography.Bls.BLSPubkey}
     {withdrawalCredentials : Bytes32} {amount : Gwei} (altair : .altair ≤ fork)
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after)
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras = .ok after)
     (inside : index < state.validators.data.size) :
     ValidatorsKept state after ∧ after.balances.data[index]? = state.balances.data[index]? ∧
       after.pendingConsolidations = state.pendingConsolidations ∧ ScoreKept index state after := by
@@ -493,7 +496,8 @@ The position holds a validator. -/
 private theorem credited_addValidatorToRegistry {quiet : Prop} {index : Nat}
     {pubkey : Cryptography.Bls.BLSPubkey}
     {withdrawalCredentials : Bytes32} {amount : Gwei} (altair : .altair ≤ fork)
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after)
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras = .ok after)
     (inside : index < state.validators.data.size) : Credited quiet index state after := by
   obtain ⟨kept, balance, consolidations, score⟩ :=
     addValidatorToRegistry_kept altair computed inside
@@ -507,18 +511,27 @@ private theorem credited_applyPendingDeposit {config : Config} {checks : Signatu
     {index : Nat} {validator : Validator} {deposit : PendingDeposit} (altair : .altair ≤ fork)
     (computed : applyPendingDeposit config checks state deposit = .ok after)
     (found : state.validators.data[index]? = some validator) :
-    Credited (deposit.pubkey ≠ validator.pubkey) index state after := by
+    Credited (depositRegistryKey fork deposit.pubkey ≠ validator.pubkey) index state after := by
   have inside := (Array.getElem?_eq_some_iff.mp found).1
-  cases located : state.validators.data.findIdx? (·.pubkey == deposit.pubkey) with
-  | none =>
-    rcases applyPendingDeposit_new_cases located computed with rfl | ⟨-, added⟩
-    · exact Credited.refl index _
-    · exact credited_addValidatorToRegistry altair added inside
-  | some position =>
-    obtain ⟨target, positioned, raised⟩ := applyPendingDeposit_known_increase located computed
+  unfold applyPendingDeposit at computed
+  split at computed
+  · split at computed
+    · cases computed
+      exact Credited.refl index _
+    simp only [bind_ok_iff] at computed
+    obtain ⟨_, _, computed⟩ := computed
+    split at computed
+    · obtain ⟨_, _, added⟩ := bind_ok_iff.mp computed
+      exact credited_addValidatorToRegistry altair added inside
+    · simp only [pure, Except.pure, Except.ok.injEq] at computed
+      exact computed ▸ Credited.refl index _
+  · rename_i position located
+    simp only [liftAccessor_ok, bind_ok_iff, liftArith, mapError_ok_iff] at computed
+    obtain ⟨target, converted, raised⟩ := computed
     obtain ⟨there, keyed⟩ := Array.findIdx?_eq_some_iff_getElem.mp located
-    have apart (other : deposit.pubkey ≠ validator.pubkey) : target.toNat ≠ index := by
-      rw [positioned]
+    have apart (other : depositRegistryKey fork deposit.pubkey ≠ validator.pubkey) :
+        target.toNat ≠ index := by
+      rw [(Uint64.ofNatChecked_ok_iff.mp converted).2]
       rintro rfl
       rw [Array.getElem?_eq_getElem there, Option.some.injEq] at found
       subst found
@@ -535,12 +548,14 @@ private theorem credited_processPendingDeposits {electra : .pectra ≤ fork}
     (computed : processPendingDeposits config checks state electra = .ok after) {index : Nat}
     {validator : Validator} (found : state.validators.data[index]? = some validator) :
     Credited (∀ deposit ∈ (state.pendingDeposits electra).data,
-      deposit.pubkey ≠ validator.pubkey) index state after := by
+      depositRegistryKey fork deposit.pubkey ≠
+        validator.pubkey) index state after := by
   have altair : .altair ≤ fork := Nat.le_trans (by decide) electra
   obtain ⟨run, rfl⟩ := processPendingDeposits_applied computed
   -- Each deposit applied comes from the queue, so its key is not that of the validator.
   refine (foldlM_ok_invariant_of_mem (fun now => Credited
-      (∀ deposit ∈ (state.pendingDeposits electra).data, deposit.pubkey ≠ validator.pubkey)
+      (∀ deposit ∈ (state.pendingDeposits electra).data, depositRegistryKey fork deposit.pubkey ≠
+        validator.pubkey)
       index state now)
     (fun _ deposit _ member prior credited => ?_) (Credited.refl index _) run.applies :)
   -- The validator at the position keeps its key up to this deposit.
@@ -561,7 +576,8 @@ theorem balanceNotRaised_processPendingDeposits {electra : .pectra ≤ fork}
     (computed : processPendingDeposits config checks state electra = .ok after) {index : Nat}
     {validator : Validator} (found : state.validators.data[index]? = some validator)
     (unnamed : ∀ deposit ∈ (state.pendingDeposits electra).data,
-      deposit.pubkey ≠ validator.pubkey) :
+      depositRegistryKey fork deposit.pubkey ≠
+        validator.pubkey) :
     BalanceNotRaised index state after :=
   (credited_processPendingDeposits computed found).2.1 unnamed
 
@@ -672,11 +688,13 @@ theorem sameBalancesRegistryScores_tail (altair : .altair ≤ fork)
     subst edge
     exact ⟨rfl, rfl, rfl⟩
   case syncCommittees =>
-    simp only [altair, ↓reduceDIte] at edge
-    unfold processSyncCommitteeUpdates at edge
-    simp only [bind, Except.bind, pure, Except.pure] at edge
-    repeat' (split at edge <;> try cases edge)
-    all_goals exact ⟨rfl, rfl, rfl⟩
+    split at edge
+    · unfold processSyncCommitteeUpdates at edge
+      simp only [bind, Except.bind, pure, Except.pure] at edge
+      repeat' (split at edge <;> try cases edge)
+      all_goals exact ⟨rfl, rfl, rfl⟩
+    · subst edge
+      exact ⟨rfl, rfl, rfl⟩
   case proposerLookahead =>
     split at edge
     · simp only [processProposerLookahead, bind_ok_iff, pure, Except.pure,
@@ -692,6 +710,17 @@ theorem sameBalancesRegistryScores_tail (altair : .altair ≤ fork)
       exact ⟨rfl, rfl, rfl⟩
     · subst edge
       exact ⟨rfl, rfl, rfl⟩
+  case aggregationWindow =>
+    split at edge
+    · simp only [processAggregationCommitteeWindow, bind_ok_iff, pure, Except.pure,
+        Except.ok.injEq] at edge
+      obtain ⟨_, _, rfl⟩ := edge
+      exact ⟨rfl, rfl, rfl⟩
+    · subst edge
+      exact ⟨rfl, rfl, rfl⟩
+  case preregistrationExpiry =>
+    obtain ⟨_, _, rfl⟩ := EpochStage.edge_preregistrationExpiry edge
+    exact ⟨rfl, rfl, rfl⟩
 
 /-- The stages between the builder payments and the effective balances keep the balances.
 
@@ -748,7 +777,7 @@ private theorem processEpochAltair_walk {altair : .altair ≤ fork}
     (computed : processEpochAltair config checks state altair = .ok after) :
     ∃ justified scored rewarded settled updated,
       -- Justification comes first.
-      processJustificationAndFinalization state = .ok justified ∧
+      processJustificationAndFinalization config state = .ok justified ∧
       -- Justification keeps the balances and the registry.
       justified.balances = state.balances ∧ justified.validators = state.validators ∧
       -- The update of the inactivity scores comes next.
@@ -772,7 +801,7 @@ private theorem processEpochAltair_walk {altair : .altair ≤ fork}
           --
           -- Its balance then does not rise from the rewards up to the effective-balance update.
           ((∀ electra : .pectra ≤ fork, ∀ deposit ∈ (state.pendingDeposits electra).data,
-              deposit.pubkey ≠ validator.pubkey) →
+              depositRegistryKey fork deposit.pubkey ≠ validator.pubkey) →
             (∀ electra : .pectra ≤ fork,
               ∀ consolidation ∈ (state.pendingConsolidations electra).data,
                 consolidation.targetIndex.toNat ≠ index) →
@@ -792,7 +821,7 @@ private theorem processEpochAltair_walk {altair : .altair ≤ fork}
       registeredOk, slashed, slashedOk, reset, resetOk, deposited, depositedOk, consolidated,
       consolidatedOk, paid, paidOk, settled, settledOk := between, updated, updatedOk,
       laterOk := trace, .. } => ?_
-  have justifiedEq : processJustificationAndFinalization state = .ok justified :=
+  have justifiedEq : processJustificationAndFinalization config state = .ok justified :=
     EpochStage.action_cases.mp justifiedOk
   have scoredEq := EpochStage.action_cases.mp scoredOk
   simp only [EpochStage.Edge, altair, ↓reduceDIte] at scoredEq
@@ -847,7 +876,8 @@ private theorem processEpochAltair_walk {altair : .altair ≤ fork}
         some v → (reset.inactivityScores altair).data[i]? = some v ∨ v = 0) ∧
       ∀ (index : Nat) (atReset : Validator), reset.validators.data[index]? = some atReset →
         Credited (∀ electra : .pectra ≤ fork,
-          ∀ deposit ∈ (reset.pendingDeposits electra).data, deposit.pubkey ≠ atReset.pubkey)
+          ∀ deposit ∈ (reset.pendingDeposits electra).data,
+            depositRegistryKey fork deposit.pubkey ≠ atReset.pubkey)
           index reset deposited := by
     have edge := EpochStage.action_cases.mp depositedOk
     simp only [EpochStage.Edge] at edge
@@ -910,13 +940,15 @@ private theorem processEpochAltair_walk {altair : .altair ≤ fork}
     exact found
   obtain ⟨atReset, atResetEq, sameReset⟩ := (toReset index).1 index validator foundRewarded
   have depositedAt : Credited (∀ electra : .pectra ≤ fork,
-      ∀ deposit ∈ (state.pendingDeposits electra).data, deposit.pubkey ≠ validator.pubkey)
+      ∀ deposit ∈ (state.pendingDeposits electra).data,
+        depositRegistryKey fork deposit.pubkey ≠ validator.pubkey)
       index reset deposited :=
     (depositedStep.2 index atReset atResetEq).mono fun unnamed electra => by
       rw [(toReset index).2.2.1, rewardedDeposits, sameReset.1]
       exact unnamed electra
   have raised (unnamed : ∀ electra : .pectra ≤ fork,
-      ∀ deposit ∈ (state.pendingDeposits electra).data, deposit.pubkey ≠ validator.pubkey)
+      ∀ deposit ∈ (state.pendingDeposits electra).data,
+        depositRegistryKey fork deposit.pubkey ≠ validator.pubkey)
       (untargeted : ∀ electra : .pectra ≤ fork,
         ∀ consolidation ∈ (state.pendingConsolidations electra).data,
           consolidation.targetIndex.toNat ≠ index) :
@@ -951,13 +983,13 @@ theorem balanceNotRaised_processEpochAltair {altair : .altair ≤ fork}
     (computed : processEpochAltair config checks state altair = .ok after) {index : Nat}
     {validator : Validator} (found : state.validators.data[index]? = some validator)
     (unnamed : ∀ electra : .pectra ≤ fork, ∀ deposit ∈ (state.pendingDeposits electra).data,
-      deposit.pubkey ≠ validator.pubkey)
+      depositRegistryKey fork deposit.pubkey ≠ validator.pubkey)
     (untargeted : ∀ electra : .pectra ≤ fork,
       ∀ consolidation ∈ (state.pendingConsolidations electra).data,
         consolidation.targetIndex.toNat ≠ index) :
     ∃ justified scored rewarded settled updated kept,
       -- Justification comes first.
-      processJustificationAndFinalization state = .ok justified ∧
+      processJustificationAndFinalization config state = .ok justified ∧
       -- Justification keeps the balances and the registry.
       justified.balances = state.balances ∧ justified.validators = state.validators ∧
       -- The update of the inactivity scores comes next.
@@ -1005,7 +1037,7 @@ This holds when the epoch succeeds, at each position of the registry before the 
 It needs no premise on the deposits or the consolidations. -/
 theorem scoresKept_processEpochAltair {altair : .altair ≤ fork}
     (computed : processEpochAltair config checks state altair = .ok after) :
-    ∃ justified scored, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified scored, processJustificationAndFinalization config state = .ok justified ∧
       -- The update of the scores follows justification, as in the epoch itself.
       processInactivityUpdates config justified altair = .ok scored ∧
       (∀ index, index < state.validators.data.size → ScoreKept index scored after) ∧
@@ -1031,7 +1063,7 @@ The update of the scores follows justification, as in the epoch itself. -/
 theorem scoreKept_processEpochAltair {altair : .altair ≤ fork}
     (computed : processEpochAltair config checks state altair = .ok after) {index : Nat}
     (inside : index < state.validators.data.size) :
-    ∃ justified scored, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified scored, processJustificationAndFinalization config state = .ok justified ∧
       processInactivityUpdates config justified altair = .ok scored ∧
       ScoreKept index scored after := by
   obtain ⟨justified, scored, justifiedOk, scoredOk, kept, -⟩ :=

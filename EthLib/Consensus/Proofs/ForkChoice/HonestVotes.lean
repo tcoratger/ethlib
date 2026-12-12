@@ -43,50 +43,77 @@ theorem Execution.exists_maySign_of_signed {n : ℕ} {m : Message preset fork}
   · exact (fresh earlier (e.view_subset_sent k v seen) carried).elim
   · exact ⟨k, before, duty⟩
 
+/-- The state that the target step of a reachable store keeps for a checkpoint is of its fork.
+
+The next fork, if any, starts after the epoch of the checkpoint. -/
+theorem _root_.EthLib.Consensus.Store.ReachableAt.storeTargetCheckpointState_of_fork
+    {store stored : Store preset} {target : Checkpoint} {forked : ForkedBeaconState preset}
+    (reachable : Store.ReachableAt config anchorState anchorBlock store)
+    -- The next fork, if any, starts after the epoch of the checkpoint.
+    (window : ∀ next ∈ config.nextConsensusFork fork, target.epoch.toNat < next.2.toNat)
+    (storing : store.storeTargetCheckpointState config checks target = .ok stored)
+    (read : stored.checkpointState target = .ok forked) :
+    ∃ value : BeaconState preset fork, forked = ⟨fork, value⟩ := by
+  have held := Store.checkpointState_ok_iff.mp read
+  unfold Store.storeTargetCheckpointState at storing
+  split at storing
+  · simp only [pure, Except.pure, Except.ok.injEq] at storing
+    subst storing
+    exact reachable.checkpointState_of_fork window held
+  · simp only [bind_ok_iff] at storing
+    obtain ⟨computed, computedOk, storing⟩ := storing
+    simp only [pure, Except.pure, Except.ok.injEq] at storing
+    subst storing
+    simp only [Std.TreeMap.getElem?_insert_self, Option.some.injEq] at held
+    subst held
+    exact reachable.forkedBlockStateAtEpoch_of_fork window computedOk
+
 /-- One attestation witnesses both the signature and the accepted origin of a latest vote. -/
-theorem Execution.exists_signed_origin_of_latestMessages {anchor : Store preset fork}
+theorem Execution.exists_signed_origin_of_latestMessages {anchor : Store preset}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (start : ∀ u ∈ J, e.start u = anchor) {u : ValidatorIndex} (receiver : u ∈ J) {n : ℕ}
-    {v : ValidatorIndex} {message : LatestMessage fork}
+    {v : ValidatorIndex} {message : ForkedLatestMessage}
     (found : ((e.world n).state u).latestMessages[v]? = some message) :
     ∃ attestation : Attestation preset fork, ∃ m ∈ (e.world n).view u,
-      message = LatestMessage.ofAttestation attestation ∧
+      message = ⟨fork, LatestMessage.ofAttestation attestation⟩ ∧
       (v, attestation.data) ∈ statements config checks anchorState anchorBlock m ∧
       ((e.world n).state u).VoteOrigin config v attestation := by
-  let Origin := fun (view : Set (Message preset fork)) (store : Store preset fork) =>
-    ∀ (v : ValidatorIndex) (message : LatestMessage fork),
+  let Origin := fun (view : Set (Message preset fork)) (store : Store preset) =>
+    ∀ (v : ValidatorIndex) (message : ForkedLatestMessage),
       store.latestMessages[v]? = some message →
       ∃ a : Attestation preset fork, ∃ m ∈ view,
-        message = LatestMessage.ofAttestation a ∧
+        message = ⟨fork, LatestMessage.ofAttestation a⟩ ∧
           (v, a.data) ∈ statements config checks anchorState anchorBlock m ∧
           store.VoteOrigin config v a
-  have keep {s t : Store preset fork} {view} (old : Origin view s)
+  have keep {s t : Store preset} {view} (old : Origin view s)
       (messages : t.latestMessages = s.latestMessages)
-      (blocks : ∀ {r : Root} {b : BeaconBlock preset fork},
+      (blocks : ∀ {r : Root} {b : ForkedBeaconBlock preset},
         s.blocks[r]? = some b → t.blocks[r]? = some b)
-      (states : ∀ {c : Checkpoint} {st : BeaconState preset fork},
+      (states : ∀ {c : Checkpoint} {st : ForkedBeaconState preset},
         s.checkpointStates[c]? = some st → t.checkpointStates[c]? = some st)
       (clock : ∀ {slot}, s.getCurrentSlot config = .ok slot →
         ∃ later, t.getCurrentSlot config = .ok later ∧ slot ≤ later) : Origin view t := by
     intro validator latest found
     obtain ⟨a, m, seen, same, signed, origin⟩ := old validator latest (messages ▸ found)
     exact ⟨a, m, seen, same, signed, origin.mono blocks states clock⟩
-  have slash {s t : Store preset fork} {view sl} (old : Origin view s)
-      (handled : s.onAttesterSlashing config checks sl = .ok t) : Origin view t :=
-    keep old (Store.onAttesterSlashing_checkpointStates_latestMessages handled).2
-      (fun known => (Store.onAttesterSlashing_frame handled).2.1 ▸ known)
-      (fun known => (Store.onAttesterSlashing_checkpointStates_latestMessages handled).1 ▸ known)
-      (fun slotOk => ⟨_, slotOk ▸ (Store.onAttesterSlashing_sameClock handled).getCurrentSlot,
-        UInt64.le_refl _⟩)
-  have attestationStep : ∀ {store after : Store preset fork} {view}
-      {a : Attestation preset fork} {fromBlock : Bool},
-      Store.Reachable config anchorState anchorBlock store → Origin view store →
+  have slash {s t : Store preset} {view sl} (old : Origin view s)
+      (handled : s.onAttesterSlashing (fork := fork) config checks sl = .ok t) : Origin view t :=
+    keep old (Store.onAttesterSlashing_checkpointStates_latestMessages (fork := fork) handled).2
+      (fun known => (Store.onAttesterSlashing_frame (fork := fork) handled).2.1 ▸ known)
+      (fun known =>
+        (Store.onAttesterSlashing_checkpointStates_latestMessages (fork := fork) handled).1 ▸ known)
+      (fun slotOk =>
+        ⟨_, slotOk ▸ (Store.onAttesterSlashing_sameClock (fork := fork) handled).getCurrentSlot,
+          UInt64.le_refl _⟩)
+  have attestationStep : ∀ {store after : Store preset} {view}
+      {a : Attestation preset fork} {source : AttestationSource fork},
+      Store.ReachableAt config anchorState anchorBlock store → Origin view store →
       (∃ m ∈ view, attestationStatements (config := config) (checks := checks)
         anchorState anchorBlock a ⊆ statements config checks anchorState anchorBlock m) →
-      store.onAttestation config checks a fromBlock = .ok after → Origin view after := by
-    intro store after view a fromBlock reachable old ⟨m, seen, carried⟩ handled v message found
+      store.onAttestation config checks a source = .ok after → Origin view after := by
+    intro store after view a source reachable old ⟨m, seen, carried⟩ handled v message found
     have keepOld {message} (previous : store.latestMessages[v]? = some message) :
-        ∃ b, ∃ m ∈ view, message = LatestMessage.ofAttestation b ∧
+        ∃ b, ∃ m ∈ view, message = ⟨fork, LatestMessage.ofAttestation b⟩ ∧
           (v, b.data) ∈ statements config checks anchorState anchorBlock m ∧
           after.VoteOrigin config v b := by
       obtain ⟨b, m, seen, same, signed, origin⟩ := old v message previous
@@ -96,17 +123,33 @@ theorem Execution.exists_signed_origin_of_latestMessages {anchor : Store preset 
         (fun slotOk => ⟨_, slotOk ▸ (Store.onAttestation_sameClock handled).getCurrentSlot,
           UInt64.le_refl _⟩)⟩
     rcases Store.onAttestation_latestMessages_read_cases handled found with previous |
-      ⟨same, origin, stored, target, indexed, storing, targetOk, indexedOk, validOk, member⟩
+      ⟨same, origin, stored, target, attesters, storing, targetOk, attestersOk, nonempty, signed,
+        member⟩
     · exact keepOld previous
-    have dataSame : indexed.data = a.data := by
-      obtain ⟨indices, indicesOk, _⟩ := getAttestingIndices_of_getIndexedAttestation indexedOk
-      obtain ⟨indexed', made, _, dataSame, _⟩ :=
-        getIndexedAttestation_of_getAttestingIndices indicesOk
-      have same := Except.ok.inj (indexedOk.symm.trans made)
-      exact same ▸ dataSame
+    -- The store reads an indexed form of the attesters, with the data of the attestation.
+    obtain ⟨indexed, reads, listed, dataSame⟩ : ∃ indexed,
+        ReadsAttestation config checks store a indexed ∧
+          indexed.attestingIndices.data = attesters.toArray ∧ indexed.data = a.data := by
+      by_cases before : fork < .pq
+      · -- Before PQ it is the indexed form that the handler checks.
+        obtain ⟨indexed, indexedOk, valid, -⟩ := signed before
+        obtain ⟨indexed', made, listed, dataSame, -⟩ :=
+          getIndexedAttestation_of_getAttestingIndices (.absent before) attestersOk
+        obtain rfl := Except.ok.inj (made.symm.trans indexedOk)
+        exact ⟨indexed', ⟨stored, target, storing, targetOk, fun _ => ⟨made, valid⟩,
+          fun later => absurd later (Nat.not_le.mpr before)⟩, listed, dataSame⟩
+      · -- From PQ it carries the attesters and the data, and an empty proof.
+        obtain ⟨indexed, -, listed, dataSame, -⟩ :=
+          getIndexedAttestation_of_getAttestingIndices
+            (fun _ => ⟨#[], Nat.zero_le _⟩) attestersOk
+        have attestersEq : indexed.attestingIndices.data.toList = attesters := by
+          rw [listed, List.toList_toArray]
+        exact ⟨indexed, ⟨stored, target, storing, targetOk, fun pq => absurd pq before,
+          fun _ => ⟨attestersEq ▸ attestersOk, attestersEq ▸ nonempty, dataSame⟩⟩, listed,
+          dataSame⟩
     refine ⟨a, m, seen, same, carried ?_, origin⟩
-    exact ⟨store, indexed, reachable, ⟨stored, target, storing, targetOk, indexedOk, validOk⟩,
-      by simpa [indexedStatements, dataSame] using member⟩
+    exact ⟨store, indexed, reachable, reads,
+      by simpa [indexedStatements, dataSame, listed] using member⟩
   have invariant : ∀ n, Origin ((e.world n).view u) ((e.world n).state u) := by
     intro n
     induction n with
@@ -127,8 +170,8 @@ theorem Execution.exists_signed_origin_of_latestMessages {anchor : Store preset 
         exact extend ih
       apply extend
       have reachable := e.reachable
-        (fun w hw => (start w hw) ▸ Store.Reachable.anchor anchored) n u receiver
-      have states := fun {c : Checkpoint} {st : BeaconState preset fork}
+        (fun w hw => (start w hw) ▸ Store.ReachableAt.anchor anchored) n u receiver
+      have states := fun {c : Checkpoint} {st : ForkedBeaconState preset}
         (known : ((e.world n).state u).checkpointStates[c]? = some st) =>
         handles.checkpointStates_of_found known
       cases handles with
@@ -157,12 +200,7 @@ theorem Execution.exists_signed_origin_of_latestMessages {anchor : Store preset 
         exact keep ih rfl (fun h => h) (fun h => h)
           (fun slotOk => ⟨_, slotOk, UInt64.le_refl _⟩)
       | envelope _ handled =>
-        obtain ⟨_, _, same⟩ := Store.onExecutionPayloadEnvelope_changes handled
-        rw [same]
-        exact keep ih rfl (fun h => h) (fun h => h)
-          (fun slotOk => ⟨_, slotOk, UInt64.le_refl _⟩)
-      | inclusionList _ handled =>
-        obtain ⟨_, _, same⟩ := Store.onInclusionList_ok ‹_› handled
+        obtain ⟨_, same⟩ := Store.onExecutionPayloadEnvelope_changes handled
         rw [same]
         exact keep ih rfl (fun h => h) (fun h => h)
           (fun slotOk => ⟨_, slotOk, UInt64.le_refl _⟩)

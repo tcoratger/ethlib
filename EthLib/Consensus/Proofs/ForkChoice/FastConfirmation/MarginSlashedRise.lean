@@ -45,6 +45,7 @@ theorem runSlashedRiseWithin_of_room {g : ForkedBeaconState preset}
     · exact .inl electra
     · exact .inr (Nat.lt_of_not_le electra)
   have bound := DirectSafety.slashedRiseCorrection_le_budget shared tail genesis caps regime
+    (PqUncrossed.refl _)
     (high := (getCurrentEpoch source).toNat + 3) (by exact gap) (by simp only; omega)
   refine le_of_eq_of_le (Finset.sum_congr rfl fun i _ => ?_) bound
   -- Each term is the rise of the direct-safety sum, read at the same position.

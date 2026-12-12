@@ -95,7 +95,8 @@ theorem effectiveBalance_le_of_leakRun (altair : .altair ≤ fork)
     --
     -- No pending deposit carries the key, and no pending consolidation targets the validator.
     (unnamed : ∀ t < epochs, ∀ electra : .pectra ≤ fork,
-      ∀ deposit ∈ ((states t).pendingDeposits electra).data, deposit.pubkey ≠ key)
+      ∀ deposit ∈ ((states t).pendingDeposits electra).data,
+        depositRegistryKey fork deposit.pubkey ≠ key)
     (untargeted : ∀ t < epochs, ∀ electra : .pectra ≤ fork,
       ∀ consolidation ∈ ((states t).pendingConsolidations electra).data,
         consolidation.targetIndex.toNat ≠ index)
@@ -306,9 +307,10 @@ structure AbsentLeakRun (config : Config) (checks : SignatureChecks) (altair : .
     Relation.ReflTransGen (QuietStep config checks j (keys j)) (slotted t) (states (t + 1))
   /-- The registry stays within its limit, up to the final state. -/
   within : ∀ t ≤ epochs, (states t).RegistryWithinLimit
-  /-- No pending deposit carries the key of an absent validator. -/
+  /-- No pending deposit registers under the key of an absent validator. -/
   unnamed : ∀ j ∈ absents, ∀ t < epochs, ∀ electra : .pectra ≤ fork,
-    ∀ deposit ∈ ((states t).pendingDeposits electra).data, deposit.pubkey ≠ keys j
+    ∀ deposit ∈ ((states t).pendingDeposits electra).data,
+      depositRegistryKey fork deposit.pubkey ≠ keys j
   /-- No pending consolidation targets an absent validator. -/
   untargeted : ∀ t < epochs, ∀ electra : .pectra ≤ fork,
     ∀ consolidation ∈ ((states t).pendingConsolidations electra).data,
@@ -492,7 +494,8 @@ theorem twoThirds_of_leakRun (altair : .altair ≤ fork)
     (within : ∀ t ≤ epochs, (states t).RegistryWithinLimit)
     -- No pending deposit carries the key of one, and no pending consolidation targets one.
     (unnamed : ∀ j ∈ absents, ∀ t < epochs, ∀ electra : .pectra ≤ fork,
-      ∀ deposit ∈ ((states t).pendingDeposits electra).data, deposit.pubkey ≠ keys j)
+      ∀ deposit ∈ ((states t).pendingDeposits electra).data,
+        depositRegistryKey fork deposit.pubkey ≠ keys j)
     (untargeted : ∀ t < epochs, ∀ electra : .pectra ≤ fork,
       ∀ consolidation ∈ ((states t).pendingConsolidations electra).data,
         consolidation.targetIndex.toNat ∉ absents)

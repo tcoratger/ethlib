@@ -53,13 +53,14 @@ theorem BeaconBlockBody.names_nodup : (BeaconBlockBody.names fork).Nodup := by
       "attester_slashings", "attestations", "deposits", "voluntary_exits", "sync_aggregate",
       "execution_payload", "bls_to_execution_changes", "blob_kzg_commitments",
       "execution_requests", "signed_execution_payload_bid", "payload_attestations",
-      "parent_execution_requests"] : List String).Nodup := by decide
+      "parent_execution_requests", "proof"] : List String).Nodup := by decide
   refine all.sublist ?_
   unfold BeaconBlockBody.names
-  exact ((((((((((List.Sublist.refl _).append (untilNames_sublist _)).append
-    (List.Sublist.refl _)).append (untilNames_sublist _)).append (List.Sublist.refl _)).append
-    (sinceNames_sublist _)).append (duringNames_sublist _)).append (sinceNames_sublist _)).append
-    (duringNames_sublist _)).append (duringNames_sublist _)).append (sinceNames_sublist _)
+  exact (((((((((((((List.Sublist.refl _).append (untilNames_sublist _)).append
+    (List.Sublist.refl _)).append (untilNames_sublist _)).append (untilNames_sublist _)).append
+    (duringNames_sublist _)).append (duringNames_sublist _)).append (duringNames_sublist _)).append
+    (duringNames_sublist _)).append (duringNames_sublist _)).append (sinceNames_sublist _)).append
+    (duringNames_sublist _)).append (sinceNames_sublist _)).append (sinceNames_sublist _)
 
 /-- At Fulu, the fields of a body are those of Electra, in their order. -/
 theorem BeaconBlockBody.names_fusaka :
@@ -84,6 +85,17 @@ theorem BeaconBlockBody.names_hegota :
       ["randao_reveal", "graffiti", "proposer_slashings", "attester_slashings", "attestations",
         "voluntary_exits", "sync_aggregate", "bls_to_execution_changes",
         "signed_execution_payload_bid", "payload_attestations", "parent_execution_requests"] := by
+  decide
+
+/-- At PQ, four fields leave the body.
+
+They are the voluntary exits, the sync aggregate, the changes of credentials and the payload votes.
+
+The proof of the signatures of the attestations joins it last. -/
+theorem BeaconBlockBody.names_pq :
+    BeaconBlockBody.names .pq =
+      ["randao_reveal", "graffiti", "proposer_slashings", "attester_slashings", "attestations",
+        "signed_execution_payload_bid", "parent_execution_requests", "proof"] := by
   decide
 
 /-- The place of a named field in the tree of a progressive container, if it has that field.
@@ -112,6 +124,42 @@ theorem BeaconBlockBody.fieldPlace_removed_hegota :
         (BeaconBlockBody.names .glamsterdam) "deposits" = some 6 ∧
       (BeaconBlockBody.activeFields .hegota)[1]? = some false ∧
       (BeaconBlockBody.activeFields .hegota)[6]? = some false := by
+  decide
+
+/-- Every field of a body at PQ but the proof sits at the place it has at Gloas. -/
+theorem BeaconBlockBody.fieldPlace_pq :
+    ∀ name ∈ BeaconBlockBody.names .pq, name ≠ "proof" →
+      fieldPlace (BeaconBlockBody.activeFields .pq) (BeaconBlockBody.names .pq) name =
+        fieldPlace (BeaconBlockBody.activeFields .glamsterdam)
+          (BeaconBlockBody.names .glamsterdam) name := by
+  decide
+
+/-- At Gloas, four fields sit at places 7, 8, 9 and 11, counted from 0.
+
+They are the voluntary exits, the sync aggregate, the changes of credentials and the payload votes.
+
+Those places are gaps of the PQ layout. -/
+theorem BeaconBlockBody.fieldPlace_removed_pq :
+    fieldPlace (BeaconBlockBody.activeFields .glamsterdam) (BeaconBlockBody.names .glamsterdam)
+        "voluntary_exits" = some 7 ∧
+      fieldPlace (BeaconBlockBody.activeFields .glamsterdam)
+        (BeaconBlockBody.names .glamsterdam) "sync_aggregate" = some 8 ∧
+      fieldPlace (BeaconBlockBody.activeFields .glamsterdam)
+        (BeaconBlockBody.names .glamsterdam) "bls_to_execution_changes" = some 9 ∧
+      fieldPlace (BeaconBlockBody.activeFields .glamsterdam)
+        (BeaconBlockBody.names .glamsterdam) "payload_attestations" = some 11 ∧
+      (BeaconBlockBody.activeFields .pq)[7]? = some false ∧
+      (BeaconBlockBody.activeFields .pq)[8]? = some false ∧
+      (BeaconBlockBody.activeFields .pq)[9]? = some false ∧
+      (BeaconBlockBody.activeFields .pq)[11]? = some false := by
+  decide
+
+/-- At PQ, the proof of the signatures of the attestations sits at place 13, counted from 0.
+
+The Gloas layout has no place 13, so the proof moves no field of Gloas. -/
+theorem BeaconBlockBody.fieldPlace_proof_pq :
+    fieldPlace (BeaconBlockBody.activeFields .pq) (BeaconBlockBody.names .pq) "proof" = some 13 ∧
+      (BeaconBlockBody.activeFields .glamsterdam).length = 13 := by
   decide
 
 /-- Two progressive containers that put a named field at one place address it at one node.
@@ -205,6 +253,8 @@ theorem BeaconBlockBody.sized_of_lt [LawfulSszType (BeaconBlockBody preset fork)
   have gloas : ¬Fork.glamsterdam ≤ fork := not_switch_of_lt before
   have heze : ¬Fork.hegota ≤ fork := fun later => gloas (Nat.le_trans (by decide) later)
   have beforeHeze : fork < .hegota := Nat.lt_of_not_le heze
+  have beforePq : fork < .pq := Nat.lt_trans beforeHeze (by decide)
+  have notPq : ¬Fork.pq ≤ fork := Nat.not_le_of_lt beforePq
   have product : ∀ x y : UInt64, x.toNat * y.toNat < 2 ^ 256 := fun x y =>
     Nat.lt_of_lt_of_le (Nat.mul_lt_mul_of_lt_of_lt (UInt64.toNat_lt x) (UInt64.toNat_lt y))
       (by decide)
@@ -231,17 +281,17 @@ theorem BeaconBlockBody.sized_of_lt [LawfulSszType (BeaconBlockBody preset fork)
   have attestation : (SszType.desc (Attestation preset fork)).countsBounded = true := by
     unfold SszType.desc Attestation.instSszType SszType.forkContainer
     by_cases electra : Fork.pectra ≤ fork <;>
-      simp [gloas, electra, SszType.container, SszFields.descs, Desc.countsBounded,
+      simp [gloas, electra, beforePq, SszType.container, SszFields.descs, Desc.countsBounded,
         Desc.allCountsBounded, forkBitlist, attesters] <;> decide
   have indexed : (SszType.desc (IndexedAttestation preset fork)).countsBounded = true := by
-    unfold SszType.desc instSszTypeIndexedAttestation SszType.forkContainer
-    simp [gloas, SszType.container, SszFields.descs, Desc.countsBounded,
+    unfold SszType.desc IndexedAttestation.instSszType SszType.forkContainer
+    simp [gloas, beforePq, notPq, SszType.container, SszFields.descs, Desc.countsBounded,
       Desc.allCountsBounded, forkList, attesters]
     decide
   have requests : (SszType.desc (ExecutionRequests preset fork)).countsBounded = true := by
     unfold SszType.desc ExecutionRequests.instSszType SszType.forkContainer
-    simp [gloas, SszType.container, SszFields.descs, Desc.countsBounded, Desc.allCountsBounded,
-      forkList, bound]
+    simp [gloas, heze, notPq, SszType.container, SszFields.descs, Desc.countsBounded,
+      Desc.allCountsBounded, forkList, bound]
     decide
   have payload := ExecutionPayload.countsBounded_of_lt (preset := preset) before
   unfold SszType.desc BeaconBlockBody.instSszType SszType.forkContainer
@@ -250,6 +300,7 @@ theorem BeaconBlockBody.sized_of_lt [LawfulSszType (BeaconBlockBody preset fork)
     by_cases electra : Fork.pectra ≤ fork <;>
     simp [SszType.desc, SszType.container, SszFields.descs, Desc.countsBounded,
       Desc.allCountsBounded, altair, bellatrix, capella, deneb, electra, gloas, before, beforeHeze,
+      beforePq, notPq,
       bound, attestation, indexed, requests, payload, Desc.uint64]
 
 /-- The body of a sized block is sized. -/
@@ -270,29 +321,35 @@ theorem BeaconBlock.sized_of_body {block : BeaconBlock preset fork}
 
 variable [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat] [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
   [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat] [NeZero preset.PTC_SIZE.toNat]
-  [NeZero preset.INCLUSION_LIST_COMMITTEE_SIZE.toNat]
+  [NeZero preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat]
 
 instance : LawfulSszType (BeaconBlockBody preset fork) :=
   .forkContainer
     (fun gloas => by
       have altair : Fork.altair ≤ fork := Nat.le_trans (by decide) gloas
       have capella : Fork.shapella ≤ fork := Nat.le_trans (by decide) gloas
+      by_cases pq : Fork.pq ≤ fork
+      · have heze : Fork.hegota ≤ fork := Nat.le_trans (by decide) pq
+        exact ⟨by simp [BeaconBlockBody.activeFields, pq],
+          by simp [BeaconBlockBody.activeFields, pq, maxActiveFields], by
+          simp [BeaconBlockBody.activeFields, SszFields.descs, altair, capella, gloas, pq,
+            not_lt_of_switch gloas, not_lt_of_switch heze, not_lt_of_switch pq]⟩
       by_cases heze : Fork.hegota ≤ fork
-      · exact ⟨by simp [BeaconBlockBody.activeFields, heze],
-          by simp [BeaconBlockBody.activeFields, heze, maxActiveFields], by
-          simp [BeaconBlockBody.activeFields, SszFields.descs, altair, capella, gloas, heze,
-            not_lt_of_switch gloas, not_lt_of_switch heze]⟩
-      · exact ⟨by simp [BeaconBlockBody.activeFields, heze],
-          by simp [BeaconBlockBody.activeFields, heze, maxActiveFields], by
-          simp [BeaconBlockBody.activeFields, SszFields.descs, altair, capella, gloas, heze,
-            not_lt_of_switch gloas, lt_of_not_switch heze]⟩)
+      · exact ⟨by simp [BeaconBlockBody.activeFields, heze, pq],
+          by simp [BeaconBlockBody.activeFields, heze, pq, maxActiveFields], by
+          simp [BeaconBlockBody.activeFields, SszFields.descs, altair, capella, gloas, heze, pq,
+            not_lt_of_switch gloas, not_lt_of_switch heze, lt_of_not_switch pq]⟩
+      · exact ⟨by simp [BeaconBlockBody.activeFields, heze, pq],
+          by simp [BeaconBlockBody.activeFields, heze, pq, maxActiveFields], by
+          simp [BeaconBlockBody.activeFields, SszFields.descs, altair, capella, gloas, heze, pq,
+            not_lt_of_switch gloas, lt_of_not_switch heze, lt_of_not_switch pq]⟩)
     ⟨by
       by_cases altair : Fork.altair ≤ fork <;> by_cases bellatrix : Fork.bellatrix ≤ fork <;>
         by_cases capella : Fork.shapella ≤ fork <;> by_cases deneb : Fork.dencun ≤ fork <;>
         by_cases electra : Fork.pectra ≤ fork <;> by_cases gloas : Fork.glamsterdam ≤ fork <;>
-        by_cases heze : Fork.hegota ≤ fork <;>
+        by_cases heze : Fork.hegota ≤ fork <;> by_cases pq : Fork.pq ≤ fork <;>
         simp [BeaconBlockBody.names, sinceNames, untilNames, duringNames, SszFields.descs,
-          altair, bellatrix, capella, deneb, electra, gloas, heze, not_lt_of_switch,
+          altair, bellatrix, capella, deneb, electra, gloas, heze, pq, not_lt_of_switch,
           lt_of_not_switch],
      by simp [BeaconBlockBody.names],
      BeaconBlockBody.names_nodup⟩
@@ -302,6 +359,7 @@ instance : LawfulSszType (BeaconBlock preset fork) :=
   .container ⟨rfl, by simp, by decide⟩ (fun _ => rfl) (fun _ => rfl)
 
 instance : LawfulSszType (SignedBeaconBlock preset fork) :=
-  .container ⟨rfl, by simp, by decide⟩ (fun _ => rfl) (fun _ => rfl)
+  .container ⟨by rw [SszFields.descs_signed_length]; rfl, by simp, by decide⟩ (fun _ => rfl)
+    (fun _ => rfl)
 
 end EthLib.Consensus

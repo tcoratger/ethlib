@@ -3,6 +3,7 @@ module
 public import EthLib.Consensus.Proofs.DirectSafety.Apriori
 public import EthLib.Consensus.Proofs.Transition.FfgStake
 import EthLib.Consensus.Proofs.DirectSafety.Apriori.Contracts.Cohorts
+import EthLib.Consensus.Proofs.DirectSafety.Indices
 import EthLib.Consensus.Proofs.DirectSafety.AprioriFork
 import EthLib.Consensus.Proofs.Transition.SlashedPersistence
 import EthLib.Consensus.Proofs.Transition.ValidatorCaps
@@ -14,7 +15,7 @@ Between two states, rewards, penalties, deposits and withdrawals move effective 
 
 Honest validators with two thirds of the active stake and a margin keep two thirds in the window.
 
-This holds at every fork from Altair, while no active validator becomes slashed.
+This holds at every fork from Altair until PQ, while no active validator becomes slashed.
 
 From Gloas the margin takes the churns of Gloas.
 -/
@@ -66,13 +67,16 @@ noncomputable def forkStakeMargin (config : Config) (x : ForkedBeaconState prese
 theorem stakeMargin_eq_stakeMarginWith_false (x : ForkedBeaconState preset) (high : ℕ) :
     stakeMargin config x high = stakeMarginWith config false x high := rfl
 
-/-- Along a run, a registry position keeps its key. -/
+/-- Along a run, a registry position keeps its key.
+
+The run must not cross into PQ, whose upgrade rewrites the key of every validator. -/
 private theorem pubkey_eq_of_run {x w : ForkedBeaconState preset}
-    (tail : Run config checks x w) {i : Nat} {vx vw : Validator}
+    (tail : Run config checks x w) (within : PqUncrossed x.fork w.fork) {i : Nat}
+    {vx vw : Validator}
     (fx : x.state.validators.data[i]? = some vx) (fw : w.state.validators.data[i]? = some vw) :
     vx.pubkey = vw.pubkey := by
   obtain ⟨current, read, key⟩ := validators_getElem?_of_validatorKeys_prefix
-    (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1 fx
+    (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps within).1 fx
   rw [fw] at read
   cases read
   exact key.symm
@@ -90,6 +94,49 @@ private theorem mem_keysAt {fork : Fork} {s : BeaconState preset fork}
   simp only [keysAt, List.mem_toFinset, List.mem_filterMap]
   exact ⟨i, member, by simp [found]⟩
 
+/-- A validator slashed at `x` has a cap along a run at most its cap at `x`.
+
+The run does not cross Electra.
+
+The slashing assigned an exit, so the credentials of the validator stay as they were. -/
+theorem slashed_cap_le_cap {g x w : ForkedBeaconState preset}
+    -- A run from a genesis state `g` reaches `x`, and a run continues it to `w`.
+    (shared : Run config checks g x) (tail : Run config checks x w)
+    (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
+    -- The run starts from Electra, or ends before it.
+    (regime : .pectra ≤ x.fork ∨ w.fork < .pectra)
+    -- The withdrawal delay is positive, so a slashing assigns an exit.
+    (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat) {i : Nat} {vx vw : Validator}
+    -- The validator at position `i` is `vx` at `x` and `vw` at `w`, and it is slashed at `x`.
+    (fx : x.state.validators.data[i]? = some vx) (fw : w.state.validators.data[i]? = some vw)
+    (slashed : vx.slashed = true) :
+    maxEffectiveBalanceAtFork preset w.fork vw ≤
+      maxEffectiveBalanceAtFork preset x.fork vx := by
+  have assigned := run_slashed_exit_assigned shared genesis caps
+    delay i vx fx slashed
+  obtain ⟨u, read, credentials⟩ :=
+    tail.compounding_of_exit_assigned caps i vx fx assigned
+  rw [fw] at read
+  cases read
+  -- The cap at `w` is at most the cap at `x`, on either side of Electra.
+  rcases regime with electra | before
+  · have later : Fork.pectra ≤ w.fork :=
+      Nat.le_trans electra (fork_le_of_chainSteps tail.chainSteps)
+    simp only [maxEffectiveBalanceAtFork, later, electra, ↓reduceIte,
+      getMaxEffectiveBalance]
+    by_cases compound : hasCompoundingWithdrawalCredential vw = true
+    · simp only [compound, credentials compound, ↓reduceIte]
+      exact UInt64.le_refl _
+    · simp only [compound, Bool.false_eq_true, ↓reduceIte]
+      split
+      · exact caps.compounding
+      · exact UInt64.le_refl _
+  · have xBefore := Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) before
+    have wNot : ¬ Fork.pectra ≤ w.fork := Nat.not_le_of_gt before
+    have xNot : ¬ Fork.pectra ≤ x.fork := Nat.not_le_of_gt xBefore
+    simp only [maxEffectiveBalanceAtFork, wNot, xNot, ↓reduceIte]
+    exact UInt64.le_refl _
+
 /-- A validator slashed at `x` stays within its cap at `x`, when a slashing assigns an exit. -/
 private theorem slashed_effective_le_cap {g x w : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x w)
@@ -99,34 +146,9 @@ private theorem slashed_effective_le_cap {g x w : ForkedBeaconState preset}
     (fx : x.state.validators.data[i]? = some vx) (fw : w.state.validators.data[i]? = some vw)
     (slashed : vx.slashed = true) :
     vw.effectiveBalance.toNat ≤ (maxEffectiveBalanceAtFork preset x.fork vx).toNat := by
-  -- The slashing assigned an exit, so the credentials of the validator stay as they were.
-  have assigned := run_slashed_exit_assigned shared genesis caps
-    delay i vx fx slashed
-  obtain ⟨u, read, credentials⟩ := tail.compounding_of_exit_assigned caps i vx fx assigned
-  rw [fw] at read
-  cases read
   have cap := (shared.append tail).effectiveBalance_capped genesis caps vw
       (Array.mem_of_getElem? fw)
-  -- The cap at `w` is at most the cap at `x`, on either side of Electra.
-  have kept : maxEffectiveBalanceAtFork preset w.fork vw ≤
-      maxEffectiveBalanceAtFork preset x.fork vx := by
-    rcases regime with electra | before
-    · have later : Fork.pectra ≤ w.fork :=
-        Nat.le_trans electra (fork_le_of_chainSteps tail.chainSteps)
-      simp only [maxEffectiveBalanceAtFork, later, electra, ↓reduceIte,
-        getMaxEffectiveBalance]
-      by_cases compound : hasCompoundingWithdrawalCredential vw = true
-      · simp only [compound, credentials compound, ↓reduceIte]
-        exact UInt64.le_refl _
-      · simp only [compound, Bool.false_eq_true, ↓reduceIte]
-        split
-        · exact caps.compounding
-        · exact UInt64.le_refl _
-    · have xBefore := Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) before
-      have wNot : ¬ Fork.pectra ≤ w.fork := Nat.not_le_of_gt before
-      have xNot : ¬ Fork.pectra ≤ x.fork := Nat.not_le_of_gt xBefore
-      simp only [maxEffectiveBalanceAtFork, wNot, xNot, ↓reduceIte]
-      exact UInt64.le_refl _
+  have kept := slashed_cap_le_cap shared tail genesis caps regime delay fx fw slashed
   exact (UInt64.le_iff_toNat_le.mp cap).trans (UInt64.le_iff_toNat_le.mp kept)
 
 /-- The caps of the slashed entries are their active stake and their room.
@@ -194,104 +216,59 @@ private theorem slashedCaps_le {x : ForkedBeaconState preset}
         have marked : v.slashed = true := by simpa [found] using flag
         simp [held, balanceAt, found, marked, live]
 
-/-- The unslashed active indices weigh at most the recent keys of the state. -/
+/-- Dropping the active indices whose slashed flag is set leaves the unslashed indices. -/
+private theorem unslashed_filter_eq {fork : Fork} (s : BeaconState preset fork) :
+    (getActiveValidatorIndices s (getCurrentEpoch s)).toFinset.filter
+        (fun i => ¬ (s.validators.data[i.toNat]?).map (·.slashed) = some true) =
+      unslashedIndices s := by
+  classical
+  ext i
+  simp only [unslashedIndices, Finset.mem_filter, List.mem_toFinset]
+  refine and_congr_right fun active => ?_
+  rw [Array.getElem?_eq_getElem (lt_size_of_mem_getActiveValidatorIndices active)]
+  simp
+
+/-- With no collision of legacy keys, the unslashed active indices weigh at most the recent keys. -/
 private theorem unslashed_le_recentKeys {g w : ForkedBeaconState preset}
-    (run : Run config checks g w) (genesis : Genesis (config := config) (checks := checks) g) :
+    (run : Run config checks g w) (genesis : Genesis (config := config) (checks := checks) g)
+    (keys : ¬ LegacyKeyCollision run.legacyKeys) :
     ∑ i ∈ (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).toFinset with
         ¬ (w.state.validators.data[i.toNat]?).map (·.slashed) = some true,
       balanceAt w.state i.toNat ≤ stake (effectiveWeight w.state) (recentKeys w.state) := by
   classical
-  have dw := run.pubkeysDistinct genesis
-  -- Each unslashed active index is charged to its key, which is recent.
-  let key : ValidatorIndex → Cryptography.Bls.BLSPubkey := fun i =>
-    ((w.state.validators.data[i.toNat]?).map (·.pubkey)).getD default
-  have facts : ∀ i ∈ (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).toFinset.filter
-      (fun i => ¬ (w.state.validators.data[i.toNat]?).map (·.slashed) = some true),
-      ∃ v, w.state.validators.data[i.toNat]? = some v ∧ v.slashed = false ∧
-        i ∈ getActiveValidatorIndices w.state (getCurrentEpoch w.state) := by
-    intro i member
-    obtain ⟨active, flag⟩ := Finset.mem_filter.mp member
-    have active := List.mem_toFinset.mp active
-    obtain ⟨v, found⟩ := found_of_active active
-    exact ⟨v, found, by simpa [found] using flag, active⟩
-  refine Finset.sum_le_sum_of_injOn key ?_ ?_ ?_ (fun _ _ _ => Nat.zero_le _)
-  · intro i member j other same
-    obtain ⟨vi, fi, _⟩ := facts i member
-    obtain ⟨vj, fj, _⟩ := facts j other
-    simp only [key, fi, fj, Option.map_some, Option.getD_some] at same
-    exact UInt64.toNat_inj.mp (dw.index_eq fi fj same)
-  · intro k image
-    obtain ⟨i, member, rfl⟩ := Finset.mem_image.mp image
-    obtain ⟨v, found, flag, active⟩ := facts i member
-    have keyEq : key i = v.pubkey := by simp [key, found]
-    rw [keyEq]
-    unfold recentKeys activeKeys
-    rw [Finset.mem_filter]
-    exact ⟨Finset.mem_union_left _ (mem_keysAt active found),
-      not_slashedAt dw (Array.mem_toList_iff.mpr (Array.mem_of_getElem? found)) flag⟩
-  · intro i member
-    obtain ⟨v, found, _⟩ := facts i member
-    have keyEq : key i = v.pubkey := by simp [key, found]
-    rw [keyEq,
-      effectiveWeight_of_member dw (Array.mem_toList_iff.mpr (Array.mem_of_getElem? found))]
-    simp [balanceAt, found]
+  rw [unslashed_filter_eq]
+  refine (stake_unslashedKeys (run.pubkeysDistinct_of_keys genesis keys)
+    ).symm.le.trans (stake_mono ?_)
+  exact Finset.filter_subset_filter _ Finset.subset_union_left
 
-/-- The unslashed keys of a state weigh at most its unslashed active indices. -/
+/-- With no collision of legacy keys, the unslashed keys weigh at most the unslashed indices. -/
 private theorem unslashedKeys_le {g x : ForkedBeaconState preset}
-    (run : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g) :
+    (run : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
+    (keys : ¬ LegacyKeyCollision run.legacyKeys) :
     stake (effectiveWeight x.state) (unslashedKeys x.state) ≤
       ∑ i ∈ (getActiveValidatorIndices x.state (getCurrentEpoch x.state)).toFinset with
         ¬ (x.state.validators.data[i.toNat]?).map (·.slashed) = some true,
       balanceAt x.state i.toNat := by
   classical
-  have dx := run.pubkeysDistinct genesis
-  let key : ValidatorIndex → Cryptography.Bls.BLSPubkey := fun i =>
-    ((x.state.validators.data[i.toNat]?).map (·.pubkey)).getD default
-  -- Each unslashed key is the key of an unslashed active index.
-  have covered : unslashedKeys x.state ⊆
-      ((getActiveValidatorIndices x.state (getCurrentEpoch x.state)).toFinset.filter
-        (fun i => ¬ (x.state.validators.data[i.toNat]?).map (·.slashed) = some true)).image
-          key := by
-    intro k member
-    unfold unslashedKeys activeKeys keysAt at member
-    simp only [Finset.mem_filter, List.mem_toFinset, List.mem_filterMap,
-      Option.map_eq_some_iff] at member
-    obtain ⟨⟨i, active, v, found, rfl⟩, clean⟩ := member
-    have flag : v.slashed = false := by
-      cases marked : v.slashed
-      · rfl
-      · exact absurd ⟨v, Array.mem_toList_iff.mpr (Array.mem_of_getElem? found), rfl, marked⟩ clean
-    refine Finset.mem_image.mpr ⟨i, Finset.mem_filter.mpr ⟨List.mem_toFinset.mpr active, ?_⟩, ?_⟩
-    · simp [found, flag]
-    · simp [key, found]
-  -- The map to keys is injective on indices that name validators.
-  have injective : Set.InjOn key
-      ↑((getActiveValidatorIndices x.state (getCurrentEpoch x.state)).toFinset.filter
-        (fun i => ¬ (x.state.validators.data[i.toNat]?).map (·.slashed) = some true)) := by
-    intro i member j other same
-    obtain ⟨vi, fi⟩ := found_of_active
-      (List.mem_toFinset.mp (Finset.mem_filter.mp member).1)
-    obtain ⟨vj, fj⟩ := found_of_active
-      (List.mem_toFinset.mp (Finset.mem_filter.mp other).1)
-    simp only [key, fi, fj, Option.map_some, Option.getD_some] at same
-    exact UInt64.toNat_inj.mp (dx.index_eq fi fj same)
-  refine (Finset.sum_le_sum_of_subset covered).trans (le_of_eq ?_)
-  rw [Finset.sum_image injective]
-  refine Finset.sum_congr rfl fun i member => ?_
-  obtain ⟨v, found⟩ := found_of_active
-    (List.mem_toFinset.mp (Finset.mem_filter.mp member).1)
-  simp only [key, found, Option.map_some, Option.getD_some]
-  rw [effectiveWeight_of_member dx (Array.mem_toList_iff.mpr (Array.mem_of_getElem? found))]
-  simp [balanceAt, found]
+  rw [unslashed_filter_eq,
+    stake_unslashedKeys (run.pubkeysDistinct_of_keys genesis keys)]
+  rfl
 
 /-- Honest stake falls by at most the stake that the drift says unslashed keys lose.
 
 A run from a genesis state reaches `x`, and a branch continues it to `w`.
 
+The branch does not cross the upgrade to PQ.
+
+Assume that no two keys of the run derive one legacy key at that upgrade.
+
+Such a pair would be a collision of Keccak-256.
+
 Each honest validator is active at `x`, and active and unslashed at `w`. -/
 theorem stake_le_add_referenceLoss {g x w : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x w)
     (genesis : Genesis (config := config) (checks := checks) g)
+    (within : PqUncrossed x.fork w.fork) (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     {honest : Finset ValidatorIndex}
     (active : ∀ i ∈ honest, i ∈ getActiveValidatorIndices w.state (getCurrentEpoch w.state))
     (unslashed : ∀ i ∈ honest, (w.state.validators.data[i.toNat]?).map (·.slashed) = some false)
@@ -299,8 +276,9 @@ theorem stake_le_add_referenceLoss {g x w : ForkedBeaconState preset}
     stake (fun i => balanceAt x.state i.toNat) honest ≤
       stake (fun i => balanceAt w.state i.toNat) honest + referenceLoss x w := by
   classical
-  have dx := shared.pubkeysDistinct genesis
-  have dw := (shared.append tail).pubkeysDistinct genesis
+  have dx := shared.pubkeysDistinct_of_keys genesis keys
+  have dw := (shared.append tail).pubkeysDistinct_of_keys genesis
+    (shared.not_legacyKeyCollision_append tail keys within)
   -- Each honest index names an unslashed validator at both states, with one key.
   have facts : ∀ i ∈ honest, ∃ vx vw, x.state.validators.data[i.toNat]? = some vx ∧
       w.state.validators.data[i.toNat]? = some vw ∧ vx.pubkey = vw.pubkey ∧
@@ -309,7 +287,8 @@ theorem stake_le_add_referenceLoss {g x w : ForkedBeaconState preset}
     obtain ⟨vw, fw⟩ := found_of_active (active i member)
     obtain ⟨vx, fx⟩ := found_of_active (activeBefore i member)
     have flag : vw.slashed = false := by simpa [fw] using unslashed i member
-    refine ⟨vx, vw, fx, fw, pubkey_eq_of_run tail fx fw, ?_, flag⟩
+    refine ⟨vx, vw, fx, fw,
+      pubkey_eq_of_run tail within fx fw, ?_, flag⟩
     -- A slashed flag at `x` would stay set at `w`.
     cases old : vx.slashed
     · rfl
@@ -365,7 +344,13 @@ theorem stake_le_add_referenceLoss {g x w : ForkedBeaconState preset}
 
 /-- Active stake rises by at most the gain that the drift charges and the slashed headroom.
 
-A run from a genesis state reaches `x`, and a branch continues it to `w`, at any fork.
+A run from a genesis state reaches `x`, and a branch continues it to `w`.
+
+The branch does not cross the upgrade to PQ.
+
+Assume that no two keys of the run derive one legacy key at that upgrade.
+
+Such a pair would be a collision of Keccak-256.
 
 Both states are from Electra, or both are before it, and the preset orders its caps.
 
@@ -377,6 +362,12 @@ theorem activeStake_le_add_referenceGain_any_fork {g x w : ForkedBeaconState pre
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     -- A positive withdrawal delay makes a slashing assign an exit.
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
+    -- The branch does not cross the upgrade to PQ.
+    (within : PqUncrossed x.fork w.fork)
+    -- Assume that no two keys of the run derive one legacy key at that upgrade.
+    --
+    -- Such a pair would be a collision of Keccak-256.
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     (regime : .pectra ≤ x.fork ∨ w.fork < .pectra)
     (noSlashing : ∀ i ∈ getActiveValidatorIndices w.state (getCurrentEpoch w.state),
       (w.state.validators.data[i.toNat]?).map (·.slashed) = some true →
@@ -396,7 +387,8 @@ theorem activeStake_le_add_referenceGain_any_fork {g x w : ForkedBeaconState pre
           ¬ (x.state.validators.data[i.toNat]?).map (·.slashed) = some true,
         balanceAt x.state i.toNat + referenceGain x w := by
     have recent := unslashed_le_recentKeys (shared.append tail) genesis
-    have keys := unslashedKeys_le shared genesis
+      (shared.not_legacyKeyCollision_append tail keys within)
+    have keys := unslashedKeys_le shared genesis keys
     have gained : stake (effectiveWeight w.state) (recentKeys w.state) ≤
         stake (effectiveWeight x.state) (unslashedKeys x.state) + referenceGain x w := by
       unfold stake referenceGain
@@ -474,7 +466,7 @@ theorem activeStake_le_add_referenceGain {g x w : ForkedBeaconState preset}
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     -- A positive withdrawal delay makes a slashing assign an exit.
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (_early : w.fork < .glamsterdam) (regime : .pectra ≤ x.fork ∨ w.fork < .pectra)
+    (early : w.fork < .glamsterdam) (regime : .pectra ≤ x.fork ∨ w.fork < .pectra)
     (noSlashing : ∀ i ∈ getActiveValidatorIndices w.state (getCurrentEpoch w.state),
       (w.state.validators.data[i.toNat]?).map (·.slashed) = some true →
         (x.state.validators.data[i.toNat]?).map (·.slashed) = some true) :
@@ -483,11 +475,72 @@ theorem activeStake_le_add_referenceGain {g x w : ForkedBeaconState preset}
       stake (fun i => balanceAt x.state i.toNat)
           (getActiveValidatorIndices x.state (getCurrentEpoch x.state)).toFinset +
         referenceGain x w + slashedHeadroom x :=
-  activeStake_le_add_referenceGain_any_fork shared tail genesis caps delay regime noSlashing
+  activeStake_le_add_referenceGain_any_fork shared tail genesis caps delay
+    (.inl (Nat.lt_trans early (by decide)))
+    (shared.not_legacyKeyCollision_of_lt_pq
+      (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) (Nat.lt_trans early (by decide))))
+    regime noSlashing
 
 /-- Honest validators with two thirds of the active stake and the margin keep two thirds later.
 
-The margin and the guard take the Gloas flag; with the flag off, `w` must be before Gloas. -/
+The drift of the branch is a premise, so the branch may lie at PQ.
+
+It does not cross the upgrade to PQ.
+
+The margin and the guard take the Gloas flag. -/
+theorem quorum_of_stakeMarginWith_of_drift {g x w : ForkedBeaconState preset}
+    -- A run from a genesis state `g` reaches `x`, and a branch continues it to `w`.
+    (shared : Run config checks g x) (tail : Run config checks x w)
+    (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
+    (gloas : Bool)
+    -- The branch does not cross the upgrade to PQ.
+    (within : PqUncrossed x.fork w.fork)
+    -- Assume that no two keys of the run derive one legacy key at that upgrade.
+    --
+    -- Such a pair would be a collision of Keccak-256.
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys) {high : ℕ}
+    -- The epoch of `w` is at most `high + 1`, and the guard with the flag holds at `x` and `high`.
+    (window : (getCurrentEpoch w.state).toNat ≤ high + 1)
+    (guard : aprioriGuardAtWith config gloas x high) {honest : Finset ValidatorIndex}
+    -- Each honest validator is active at `x`, and active and unslashed at `w`.
+    (active : ∀ i ∈ honest, i ∈ getActiveValidatorIndices w.state (getCurrentEpoch w.state))
+    (unslashed : ∀ i ∈ honest, (w.state.validators.data[i.toNat]?).map (·.slashed) = some false)
+    (activeBefore : ∀ i ∈ honest, i ∈ getActiveValidatorIndices x.state (getCurrentEpoch x.state))
+    -- Every validator active and slashed at `w` was slashed at `x`.
+    (noSlashing : ∀ i ∈ getActiveValidatorIndices w.state (getCurrentEpoch w.state),
+      (w.state.validators.data[i.toNat]?).map (·.slashed) = some true →
+        (x.state.validators.data[i.toNat]?).map (·.slashed) = some true)
+    -- The drift of the branch is at most the a priori drift with the flag.
+    (drift : stateDrift x w ≤ driftWith (config := config) gloas x high)
+    -- At `x`, three times the honest stake covers twice the active stake and the margin.
+    (margin : 2 * stake (fun i => balanceAt x.state i.toNat)
+          (getActiveValidatorIndices x.state (getCurrentEpoch x.state)).toFinset +
+        stakeMarginWith config gloas x high ≤
+      3 * stake (fun i => balanceAt x.state i.toNat) honest) :
+    -- Then at `w`, three times the honest stake is at least twice the active stake.
+    2 * stake (fun i => balanceAt w.state i.toNat)
+        (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).toFinset ≤
+      3 * stake (fun i => balanceAt w.state i.toNat) honest := by
+  have lost := stake_le_add_referenceLoss shared tail genesis within keys active unslashed
+    activeBefore
+  -- The guard keeps the whole window on one side of Electra.
+  have regime :=
+    (Internal.guarded_fork_regime (shared.append tail) genesis high window guard).2
+  -- The guard asks for a withdrawal delay of at least two epochs.
+  have delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat := by
+    have := guard.2.2.2.2.2.2.2.2.2.1
+    omega
+  have gained := activeStake_le_add_referenceGain_any_fork shared tail genesis caps delay
+    within keys regime noSlashing
+  unfold stateDrift at drift
+  unfold stakeMarginWith at margin
+  omega
+
+/-- Honest validators with two thirds of the active stake and the margin keep two thirds later.
+
+The margin and the guard take the Gloas flag; with the flag off, `w` must be before Gloas.
+
+The branch does not cross into PQ, under the assumptions of the a priori drift there. -/
 theorem quorum_of_stakeMarginWith {g x w : ForkedBeaconState preset}
     -- A run from a genesis state `g` reaches `x`, and a branch continues it to `w`.
     (shared : Run config checks g x) (tail : Run config checks x w)
@@ -497,6 +550,16 @@ theorem quorum_of_stakeMarginWith {g x w : ForkedBeaconState preset}
     (aligned : MaxEffectiveBalancesAligned preset) (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     -- With the Gloas flag off, `w` is before Gloas.
     (gloas : Bool) (flag : gloas = false → w.fork < .glamsterdam)
+    -- The branch does not cross into PQ, whose upgrade rewrites the key of every validator.
+    (within : PqUncrossed x.fork w.fork)
+    -- Assume that no two keys of the run to `x` derive one legacy key at that upgrade.
+    --
+    -- Such a pair would be a collision of Keccak-256.
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys)
+    -- From PQ, assume the delay for unregistered validators is at least the least withdrawal delay.
+    (delays : .pq ≤ x.fork → config.WithdrawalDelaysOrdered)
+    -- From PQ, assume that each consolidation backlog of the run to `x` fits that delay.
+    (backlog : .pq ≤ x.fork → shared.ConsolidationBacklogsBounded)
     -- Assume that from Gloas the registry at `w` has at most `2^40` keys.
     --
     -- Then no index carries the flag of a builder index.
@@ -520,23 +583,13 @@ theorem quorum_of_stakeMarginWith {g x w : ForkedBeaconState preset}
     -- Then at `w`, three times the honest stake is at least twice the active stake.
     2 * stake (fun i => balanceAt w.state i.toNat)
         (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).toFinset ≤
-      3 * stake (fun i => balanceAt w.state i.toNat) honest := by
-  have lost := stake_le_add_referenceLoss shared tail genesis active unslashed activeBefore
-  -- The guard keeps the whole window on one side of Electra.
-  have regime := Internal.regime_of_supportedWith shared tail
-    ⟨genesis, parameters, caps, aligned, flag, window, guard, room⟩
-  -- The guard asks for a withdrawal delay of at least two epochs.
-  have delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat := by
-    have := guard.2.2.2.2.2.2.2.2.2.1
-    omega
-  have gained := activeStake_le_add_referenceGain_any_fork shared tail genesis caps delay regime
-    noSlashing
+      3 * stake (fun i => balanceAt w.state i.toNat) honest :=
   -- The a priori drift of accountable safety bounds the movement, from the first state alone.
-  have drifted := stateDrift_le_driftWith shared tail genesis parameters caps aligned twoSlots
-    gloas flag room window guard
-  unfold stateDrift at drifted
-  unfold stakeMarginWith at margin
-  omega
+  quorum_of_stakeMarginWith_of_drift shared tail genesis caps gloas within keys
+    window guard active unslashed activeBefore noSlashing
+    (stateDrift_le_driftWith shared tail genesis parameters caps aligned twoSlots gloas flag room
+      within keys delays backlog window guard)
+    margin
 
 /-- Honest validators with two thirds of the active stake and the margin keep two thirds later.
 
@@ -574,13 +627,21 @@ theorem quorum_of_stakeMargin {g x w : ForkedBeaconState preset}
     2 * stake (fun i => balanceAt w.state i.toNat)
         (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).toFinset ≤
       3 * stake (fun i => balanceAt w.state i.toNat) honest :=
+  have xEarly : x.fork < .pq :=
+    Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) (Nat.lt_trans early (by decide))
   quorum_of_stakeMarginWith shared tail genesis parameters caps aligned twoSlots false
-    (fun _ => early) (fun gloas => absurd gloas (Nat.not_le_of_lt early)) window guard active
-    unslashed activeBefore noSlashing margin
+    (fun _ => early) (.of_lt_pq (Nat.lt_trans early (by decide)))
+    (shared.not_legacyKeyCollision_of_lt_pq xEarly)
+    (fun late => absurd xEarly (Nat.not_lt_of_le late))
+    (fun late => absurd xEarly (Nat.not_lt_of_le late))
+    (fun gloas => absurd gloas (Nat.not_le_of_lt early)) window guard active unslashed
+    activeBefore noSlashing margin
 
 /-- Honest validators with two thirds of the active stake and the margin keep two thirds later.
 
-This holds at every fork; the window sets the Gloas flag of the margin and the guard. -/
+This holds at every fork; the window sets the Gloas flag of the margin and the guard.
+
+The branch does not cross into PQ, under the assumptions of the a priori drift there. -/
 theorem quorum_of_forkStakeMargin {g x w : ForkedBeaconState preset}
     -- A run from a genesis state `g` reaches `x`, and a branch continues it to `w`.
     (shared : Run config checks g x) (tail : Run config checks x w)
@@ -588,6 +649,16 @@ theorem quorum_of_forkStakeMargin {g x w : ForkedBeaconState preset}
     -- The preset meets the parameters of the a priori drift, as its accountable safety asks.
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
     (aligned : MaxEffectiveBalancesAligned preset) (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
+    -- The branch does not cross into PQ, whose upgrade rewrites the key of every validator.
+    (within : PqUncrossed x.fork w.fork)
+    -- Assume that no two keys of the run to `x` derive one legacy key at that upgrade.
+    --
+    -- Such a pair would be a collision of Keccak-256.
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys)
+    -- From PQ, assume the delay for unregistered validators is at least the least withdrawal delay.
+    (delays : .pq ≤ x.fork → config.WithdrawalDelaysOrdered)
+    -- From PQ, assume that each consolidation backlog of the run to `x` fits that delay.
+    (backlog : .pq ≤ x.fork → shared.ConsolidationBacklogsBounded)
     -- Assume that from Gloas the registry at `w` has at most `2^40` keys.
     --
     -- Then no index carries the flag of a builder index.
@@ -613,7 +684,8 @@ theorem quorum_of_forkStakeMargin {g x w : ForkedBeaconState preset}
         (getActiveValidatorIndices w.state (getCurrentEpoch w.state)).toFinset ≤
       3 * stake (fun i => balanceAt w.state i.toNat) honest :=
   quorum_of_stakeMarginWith shared tail genesis parameters caps aligned twoSlots _
-    (fork_lt_glamsterdam_of_not_reachesGloas tail window) room window guard active unslashed
-    activeBefore noSlashing margin
+    (fork_lt_glamsterdam_of_not_reachesGloas tail window) within keys delays backlog room window
+    guard active
+    unslashed activeBefore noSlashing margin
 
 end EthLib.Consensus

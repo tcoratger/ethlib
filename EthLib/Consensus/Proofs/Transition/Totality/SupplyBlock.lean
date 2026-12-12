@@ -304,6 +304,13 @@ private theorem fixed_withdrawalRequest {s t : BeaconState preset fork}
   · exact fixed_exit exited
   · exact fixed_partialWithdrawal withdrawn
 
+private theorem fixed_voluntaryExitRequest {s t : BeaconState preset fork}
+    {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (ok : processVoluntaryExitRequest config s pq request = .ok t) : Fixed s t := by
+  rcases voluntaryExitRequest_cases ok with rfl | ⟨_, _, _, exited⟩
+  · exact Fixed.refl _
+  · exact fixed_exit exited
+
 private theorem fixed_queueConsolidation {s t : BeaconState preset fork}
     {electra : .pectra ≤ fork} {sourceIndex targetIndex : ValidatorIndex} {source : Validator}
     (ok : queueConsolidation config s electra sourceIndex source targetIndex = .ok t) :
@@ -378,15 +385,22 @@ theorem pendingDepositSum_of_push {s t : BeaconState preset fork}
 private theorem rise_depositRequest {s t : BeaconState preset fork} {electra : .pectra ≤ fork}
     {request : DepositRequest} (ok : processDepositRequest s electra request = .ok t) :
     Rise request.amount.toNat s t := by
-  obtain ⟨pushed, -, balances, start, pending, shape⟩ := processDepositRequest_ok ok
+  obtain ⟨added, -, balances, start, records, pending, shape⟩ := processDepositRequest_ok ok
   have slashings : t.slashings = s.slashings := by rw [shape]
   have summed : balanceSum t = balanceSum s := by
     unfold balanceSum
     rw [balances]
-  refine Rise.of_le slashings (Nat.le_of_eq ?_)
+  refine Rise.of_le slashings ?_
   unfold supply
-  rw [pendingDepositSum_of_push electra pushed, summed]
-  simp only [Nat.add_assoc]
+  rcases added with pushed | ⟨-, kept⟩
+  · rw [pendingDepositSum_of_push electra pushed, summed]
+    simp only [Nat.add_assoc, Nat.le_refl]
+  -- From PQ a deposit that its preregistration rejects keeps the queue.
+  · have same : pendingDepositSum t = pendingDepositSum s := by
+      unfold pendingDepositSum
+      rw [kept]
+    rw [same, summed]
+    exact Nat.le_add_right _ _
 
 /-- Moving the balance above the activation balance to the queue keeps the supply. -/
 private theorem rise_queueExcess {s t : BeaconState preset fork} {electra : .pectra ≤ fork}
@@ -473,12 +487,21 @@ private theorem rise_parentPayload {s t : BeaconState preset fork}
     Rise (((body.parentExecutionRequests gloas).deposits.data.toList.map
       (·.amount.toNat)).sum) s t := by
   rcases processParentExecutionPayload_ok ok with ⟨-, -, rfl⟩ |
-    ⟨-, settled, _, _, _, _, _, _, settledOk, depositsOk, withdrawalsOk, consolidationsOk,
-      buildersOk, exitsOk, -, rfl⟩
+    ⟨-, settled, _, _, _, _, exited, validatorRegistrations, builderRegistrations,
+      validatorRecords, builderRecords, _, _, settledOk, depositsOk, withdrawalsOk,
+      consolidationsOk, buildersOk, exitsOk, -, -, requestedOk, -, rfl⟩
   · exact (Rise.refl _).mono (Nat.zero_le _)
   have settle : Fixed s settled := by
     rw [settleParentPayment_eq settledOk]
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  -- From PQ the voluntary exits of validators follow the PQ registrations and preregistrations.
+  have voluntary : Fixed exited _ := (show Fixed exited { exited with
+      validatorPqRegistrations := validatorRegistrations
+      builderPqRegistrations := builderRegistrations
+      validatorPreregistrations := validatorRecords
+      builderPreregistrations := builderRecords } from ⟨rfl, rfl, rfl, rfl, rfl⟩).trans
+    (processParentVoluntaryExits_rel Fixed Fixed.refl (fun one two => one.trans two)
+      fixed_voluntaryExitRequest requestedOk)
   have deposits := Rise.foldlM (amount := fun request : DepositRequest => request.amount.toNat)
     (fun _ _ _ ok => rise_depositRequest ok) depositsOk
   have withdrawals := Rise.foldlM_zero (fun _ _ _ ok => (fixed_withdrawalRequest ok).rise)
@@ -486,13 +509,13 @@ private theorem rise_parentPayload {s t : BeaconState preset fork}
   have consolidations := Rise.foldlM_zero (fun _ _ _ ok => rise_consolidationRequest ok)
     consolidationsOk
   have builders := Rise.foldlM_zero (fun _ _ _ ok => by
-    obtain ⟨_, rfl⟩ := processBuilderDepositRequest_eq ok
+    obtain ⟨_, _, rfl⟩ := processBuilderDepositRequest_eq ok
     exact Fixed.rise ⟨rfl, rfl, rfl, rfl, rfl⟩) buildersOk
   have exits := Rise.foldlM_zero (fun _ _ _ ok => by
-    obtain ⟨_, rfl⟩ := processBuilderExitRequest_eq ok
+    obtain ⟨_, _, rfl⟩ := processBuilderExitRequest_builders ok
     exact Fixed.rise ⟨rfl, rfl, rfl, rfl, rfl⟩) exitsOk
   have whole := (settle.rise.trans deposits).trans <| withdrawals.trans <| consolidations.trans <|
-    builders.trans <| exits.trans (Fixed.rise ⟨rfl, rfl, rfl, rfl, rfl⟩)
+    builders.trans <| exits.trans <| voluntary.rise.trans (Fixed.rise ⟨rfl, rfl, rfl, rfl, rfl⟩)
   exact whole.mono (by simp)
 
 /-- Raising a balance adds the amount to the supply, and keeps the slashed balances. -/
@@ -581,7 +604,8 @@ private theorem rise_slashValidator {a b : BeaconState preset fork} {i : Validat
 It raises the sum of the balances by at most its amount. -/
 private theorem add_facts {s t : BeaconState preset fork} {key : Cryptography.Bls.BLSPubkey}
     {credentials : Bytes32} {amount : Gwei}
-    (ok : addValidatorToRegistry s key credentials amount = .ok t) :
+    {extras : DepositExtras}
+    (ok : addValidatorToRegistry s key credentials amount extras = .ok t) :
     t.slashings = s.slashings ∧ t.pendingDeposits = s.pendingDeposits ∧
       balanceSum t ≤ balanceSum s + amount.toNat := by
   have sum := balanceSum_addValidatorToRegistry_le ok
@@ -655,7 +679,7 @@ private theorem rise_deposit {s t : BeaconState preset fork} {before : fork < .h
     omega
 
 private theorem rise_proposerSlashing {a b : BeaconState preset fork}
-    {slashing : ProposerSlashing}
+    {slashing : ProposerSlashing _}
     (ok : processProposerSlashing config checks a slashing = .ok b) : Rise 0 a b := by
   have slashed := slashValidator_of_processProposerSlashing ok
   exact rise_slashValidator slashed
@@ -695,7 +719,7 @@ theorem flags_decrease {s t : BeaconState preset fork} {i : ValidatorIndex} {d :
 private theorem flags_depositRequest {s t : BeaconState preset fork} {electra : .pectra ≤ fork}
     {request : DepositRequest} (ok : processDepositRequest s electra request = .ok t) :
     ParticipationKept s t := by
-  obtain ⟨-, -, -, _, _, rfl⟩ := processDepositRequest_ok ok
+  obtain ⟨-, -, -, _, _, _, rfl⟩ := processDepositRequest_ok ok
   exact ⟨rfl, rfl⟩
 
 private theorem flags_queueExcess {s t : BeaconState preset fork} {electra : .pectra ≤ fork}
@@ -745,12 +769,21 @@ private theorem flags_parentPayload {s t : BeaconState preset fork}
     (ok : processParentExecutionPayload config checks s gloas body = .ok t) :
     ParticipationKept s t := by
   rcases processParentExecutionPayload_ok ok with ⟨-, -, rfl⟩ |
-    ⟨-, settled, _, _, _, _, _, _, settledOk, depositsOk, withdrawalsOk, consolidationsOk,
-      buildersOk, exitsOk, -, rfl⟩
+    ⟨-, settled, _, _, _, _, exited, validatorRegistrations, builderRegistrations,
+      validatorRecords, builderRecords, _, _, settledOk, depositsOk, withdrawalsOk,
+      consolidationsOk, buildersOk, exitsOk, -, -, requestedOk, -, rfl⟩
   · exact ParticipationKept.refl _
   have settle : ParticipationKept s settled := by
     rw [settleParentPayment_eq settledOk]
     exact ⟨rfl, rfl⟩
+  -- From PQ the voluntary exits of validators follow the PQ registrations and preregistrations.
+  have voluntary : Fixed exited _ := (show Fixed exited { exited with
+      validatorPqRegistrations := validatorRegistrations
+      builderPqRegistrations := builderRegistrations
+      validatorPreregistrations := validatorRecords
+      builderPreregistrations := builderRecords } from ⟨rfl, rfl, rfl, rfl, rfl⟩).trans
+    (processParentVoluntaryExits_rel Fixed Fixed.refl (fun one two => one.trans two)
+      fixed_voluntaryExitRequest requestedOk)
   exact settle.trans <|
     (ParticipationKept.foldlM (fun _ _ _ ok => flags_depositRequest ok) depositsOk).trans <|
     (ParticipationKept.foldlM (fun _ _ _ ok => (fixed_withdrawalRequest ok).flags)
@@ -758,11 +791,11 @@ private theorem flags_parentPayload {s t : BeaconState preset fork}
     (ParticipationKept.foldlM (fun _ _ _ ok => flags_consolidationRequest ok)
       consolidationsOk).trans <|
     (ParticipationKept.foldlM (fun _ _ _ ok => by
-      obtain ⟨_, rfl⟩ := processBuilderDepositRequest_eq ok
+      obtain ⟨_, _, rfl⟩ := processBuilderDepositRequest_eq ok
       exact ⟨rfl, rfl⟩) buildersOk).trans <|
     (ParticipationKept.foldlM (fun _ _ _ ok => by
-      obtain ⟨_, rfl⟩ := processBuilderExitRequest_eq ok
-      exact ⟨rfl, rfl⟩) exitsOk).trans ⟨rfl, rfl⟩
+      obtain ⟨_, _, rfl⟩ := processBuilderExitRequest_builders ok
+      exact ⟨rfl, rfl⟩) exitsOk).trans <| voluntary.flags.trans ⟨rfl, rfl⟩
 
 /-- From Electra to Fulu, the requests of a block keep both lists of flags. -/
 theorem flags_processExecutionRequests {body : BeaconBlockBody preset fork}
@@ -787,7 +820,7 @@ private theorem flags_slashValidator {a b : BeaconState preset fork} {i : Valida
 
 /-- A proposer slashing keeps both lists of flags. -/
 theorem flags_proposerSlashing {a b : BeaconState preset fork}
-    {slashing : ProposerSlashing}
+    {slashing : ProposerSlashing _}
     (ok : processProposerSlashing config checks a slashing = .ok b) : ParticipationKept a b := by
   have slashed := slashValidator_of_processProposerSlashing ok
   exact flags_slashValidator slashed
@@ -835,7 +868,8 @@ private theorem Tail.of_flags {a b : BeaconState preset fork}
 /-- A new validator takes the position at the end of the registry, and keeps the earlier flags. -/
 theorem flagsBelow_add {s t : BeaconState preset fork} {key : Cryptography.Bls.BLSPubkey}
     {credentials : Bytes32} {amount : Gwei}
-    (ok : addValidatorToRegistry s key credentials amount = .ok t) :
+    {extras : DepositExtras}
+    (ok : addValidatorToRegistry s key credentials amount extras = .ok t) :
     ParticipationKeptBelow s t := by
   intro altair j inside
   obtain ⟨run, rfl⟩ := addValidatorToRegistry_ok ok
@@ -858,10 +892,10 @@ theorem flagsBelow_deposit {s t : BeaconState preset fork} {before : fork < .heg
       ParticipationKeptBelow s v := by
     intro v later _ _ _
     exact ⟨by rw [later.1, flags.1], by rw [later.2, flags.2]⟩
-  have added : ∀ {v w : BeaconState preset fork} {amount : Gwei},
-      addValidatorToRegistry u deposit.data.pubkey deposit.data.withdrawalCredentials amount =
-        .ok v → ParticipationKept v w → ParticipationKeptBelow s w := by
-    intro v w amount addedOk later _ i below
+  have added : ∀ {v w : BeaconState preset fork} {amount : Gwei} {extras : DepositExtras},
+      addValidatorToRegistry u deposit.data.pubkey deposit.data.withdrawalCredentials amount
+        extras = .ok v → ParticipationKept v w → ParticipationKeptBelow s w := by
+    intro v w amount extras addedOk later _ i below
     have below' : i < u.validators.data.size := by rw [validators]; exact below
     have step := flagsBelow_add addedOk altair i below'
     exact ⟨by rw [later.1, step.1, flags.1], by rw [later.2, step.2, flags.2]⟩
@@ -1024,14 +1058,15 @@ private theorem baseAt_of_le {first : BeaconState preset fork} {perIncrement j :
 -/
 private theorem baseAt_of_getBaseReward (altair : .altair ≤ fork)
     {s first : BeaconState preset fork} (validators : s.validators = first.validators)
-    {total perIncrement : Gwei}
-    (perIncrementOk : getBaseRewardPerIncrement preset total = .ok perIncrement)
+    {total : Gwei} {perIncrement : Nat}
+    (perIncrementOk : ∀ value, getBaseRewardPerIncrement preset total = .ok value →
+      value.toNat = perIncrement)
     {index : ValidatorIndex} {base : Gwei} (computed : getBaseReward s total index = .ok base) :
-    base.toNat = baseAt first perIncrement.toNat index.toNat := by
+    base.toNat = baseAt first perIncrement index.toNat := by
   simp only [getBaseReward, altair, ↓reduceIte, bind_ok_iff, liftArith, mapError_ok_iff,
-    perIncrementOk, Uint64.mulChecked_ok_iff] at computed
-  obtain ⟨validator, found, _, same, -, value⟩ := computed
-  cases Except.ok.inj same
+    Uint64.mulChecked_ok_iff] at computed
+  obtain ⟨validator, found, read, readOk, -, value⟩ := computed
+  rw [← perIncrementOk read readOk]
   rw [getValidator_eq_getValidatorAt, getValidatorAt_eq_ok_iff] at found
   rw [validators] at found
   rw [value, UInt64.toNat_div]
@@ -1200,20 +1235,19 @@ private theorem potential_eq (altair : .altair ≤ fork) (first : BeaconState pr
 
 The state must have the fixed registry, and the total active balance given. -/
 private theorem rise_attestation (altair : .altair ≤ fork) {first s t : BeaconState preset fork}
-    {total perIncrement : Gwei} (validators : s.validators = first.validators)
-    (totalOk : getTotalActiveBalance s = .ok total)
-    (perIncrementOk : getBaseRewardPerIncrement preset total = .ok perIncrement)
+    {perIncrement : Nat} (validators : s.validators = first.validators)
+    (reads : ∀ total value, getTotalActiveBalance s = .ok total →
+      getBaseRewardPerIncrement preset total = .ok value → value.toNat = perIncrement)
     {parentSlot : Slot} {attestation : Attestation preset fork}
     (computed : processAttestation config checks s parentSlot attestation = .ok t) :
-    potential altair first perIncrement.toNat s ≤ potential altair first perIncrement.toNat t ∧
-      Rise ((potential altair first perIncrement.toNat t -
-        potential altair first perIncrement.toNat s) / 448) s t := by
+    potential altair first perIncrement s ≤ potential altair first perIncrement t ∧
+      Rise ((potential altair first perIncrement t -
+        potential altair first perIncrement s) / 448) s t := by
   rw [processAttestation_of_altair altair] at computed
   obtain ⟨run, rfl⟩ := processAttestationAltair_steps computed
-  -- The total active balance that the run reads is the one given.
-  obtain rfl : total = run.total := Except.ok.inj (totalOk.symm.trans run.totalOk)
   have flags := flagSum_foldlM_addAttesterFlags
-    (fun _ _ ok => baseAt_of_getBaseReward altair validators perIncrementOk ok) run.foldedOk
+    (fun _ _ ok => baseAt_of_getBaseReward altair validators (reads _ · run.totalOk) ok)
+    run.foldedOk
   dsimp only at flags
   have raisedFacts := increase_facts run.raisedOk
   -- Weighing a payment from Gloas changes only the pending payments of builders.
@@ -1243,8 +1277,8 @@ private theorem rise_attestation (altair : .altair ≤ fork) {first s t : Beacon
         run.updated).slashings = s.slashings := by
     rw [setEpochParticipation_eq]
     exact ⟨rfl, rfl⟩
-  have moved : run.numerator.toNat + potential altair first perIncrement.toNat s ≤
-      potential altair first perIncrement.toNat run.result := by
+  have moved : run.numerator.toNat + potential altair first perIncrement s ≤
+      potential altair first perIncrement run.result := by
     simp only [potential_eq]
     rw [tail.1, tail.2.1, kept.1, kept.2]
     by_cases current : (attestation.data.target.epoch == getCurrentEpoch s) = true
@@ -1257,8 +1291,8 @@ private theorem rise_attestation (altair : .altair ≤ fork) {first s t : Beacon
   refine ⟨by omega, Rise.of_le (tail.2.2.1.trans (raisedFacts.1.trans written.2)) ?_⟩
   rw [tail.2.2.2, raisedFacts.2, written.1]
   have := Nat.div_le_div_right (c := 448) (show run.numerator.toNat ≤
-    potential altair first perIncrement.toNat run.result -
-      potential altair first perIncrement.toNat s by omega)
+    potential altair first perIncrement run.result -
+      potential altair first perIncrement s by omega)
   omega
 
 /-- The flags of one epoch weigh at most 54 base rewards per increment of the registry. -/
@@ -1512,32 +1546,34 @@ They raise the supply by at most the rise of the flag sums, over 448.
 
 The flag sums read the base reward at the total active balance where the attestations start. -/
 private theorem rise_attestations (altair : .altair ≤ fork)
-    {first attested : BeaconState preset fork}
-    {total perIncrement : Gwei} (totalOk : getTotalActiveBalance first = .ok total)
-    (perIncrementOk : getBaseRewardPerIncrement preset total = .ok perIncrement)
+    {first attested : BeaconState preset fork} {perIncrement : Nat}
+    (reads : ∀ total value, getTotalActiveBalance first = .ok total →
+      getBaseRewardPerIncrement preset total = .ok value → value.toNat = perIncrement)
     {parentSlot : Slot} {attestations : List (Attestation preset fork)}
     (attestedOk :
       attestations.foldlM (processAttestation config checks · parentSlot ·) first = .ok attested) :
     attested.validators = first.validators ∧
-      potential altair first perIncrement.toNat first ≤
-        potential altair first perIncrement.toNat attested ∧
-      Rise ((potential altair first perIncrement.toNat attested -
-        potential altair first perIncrement.toNat first) / 448) first attested := by
+      potential altair first perIncrement first ≤
+        potential altair first perIncrement attested ∧
+      Rise ((potential altair first perIncrement attested -
+        potential altair first perIncrement first) / 448) first attested := by
   -- Along the attestations, the registry and the slot stay, and the flag sums only grow.
   have step : ∀ (b : BeaconState preset fork) (attestation : Attestation preset fork) c,
-      VotesKept altair first perIncrement.toNat b →
+      VotesKept altair first perIncrement b →
       processAttestation config checks b parentSlot attestation = .ok c →
-      VotesKept altair first perIncrement.toNat c := by
+      VotesKept altair first perIncrement c := by
     intro b attestation c ⟨validators, slot, low, rise⟩ ok
-    have totalAt : getTotalActiveBalance b = .ok total :=
-      (Steady.of_validators validators slot).total.trans totalOk
-    obtain ⟨up, stepRise⟩ := rise_attestation altair validators totalAt perIncrementOk ok
+    have readsAt : ∀ total value, getTotalActiveBalance b = .ok total →
+        getBaseRewardPerIncrement preset total = .ok value → value.toNat = perIncrement :=
+      fun total value totalAt =>
+        reads total value ((Steady.of_validators validators slot).total.symm.trans totalAt)
+    obtain ⟨up, stepRise⟩ := rise_attestation altair validators readsAt ok
     refine ⟨(processAttestation_registry ok).1.trans validators,
       (frame_processAttestation ok).slot.trans slot, Nat.le_trans low up,
       (rise.trans stepRise).mono ?_⟩
-    generalize potential altair first perIncrement.toNat first = x at low up ⊢
-    generalize potential altair first perIncrement.toNat b = y at low up ⊢
-    generalize potential altair first perIncrement.toNat c = z at low up ⊢
+    generalize potential altair first perIncrement first = x at low up ⊢
+    generalize potential altair first perIncrement b = y at low up ⊢
+    generalize potential altair first perIncrement c = z at low up ⊢
     have floors := Nat.div_add_div_le_add_div (x := y - x) (y := z - y) (z := 448)
     have sum : y - x + (z - y) = z - x := by omega
     rw [sum] at floors
@@ -1554,7 +1590,8 @@ private def participantReward (preset : Preset) (total perIncrement : Gwei) : Na
       preset.SYNC_COMMITTEE_SIZE.toNat
 
 /-- The sync aggregate pays each seat at most the participant reward and the proposer share. -/
-private theorem rise_syncAggregate {altair : .altair ≤ fork} {aggregate : SyncAggregate preset}
+private theorem rise_syncAggregate {altair : .altair ≤ fork ∧ fork < .pq}
+    {aggregate : SyncAggregate preset}
     {last after : BeaconState preset fork}
     (computed : processSyncAggregate config checks last altair aggregate = .ok after) :
     ∃ total perIncrement, getTotalActiveBalance last = .ok total ∧
@@ -1631,7 +1668,8 @@ private theorem attestationsStart_same {engine : ExecutionEngine preset fork}
       Steady a b :=
     ⟨processParentExecutionPayload_step_of ActiveStep ActiveStep.refl ActiveStep.trans
       (fun frame validators => ActiveStep.of_validators (congrArg (·.data) validators) frame.slot)
-      activeStep_processWithdrawalRequest activeStep_processConsolidationRequest ok,
+      activeStep_processWithdrawalRequest activeStep_processConsolidationRequest
+      activeStep_processVoluntaryExitRequest ok,
       effectiveKept_parentPayload ok⟩
   have head := started.step_of Steady Steady.refl Steady.trans paid
     (fun headed => by
@@ -1660,14 +1698,17 @@ private theorem attestationsStart_same {engine : ExecutionEngine preset fork}
 theorem syncStart_same {engine : ExecutionEngine preset fork}
     {state last after : BeaconState preset fork} {block : BeaconBlock preset fork}
     (computed : processBlock config checks engine state block = .ok after)
-    (altair : .altair ≤ fork)
-    (synced : processSyncAggregate config checks last altair (block.body.syncAggregate altair) =
-      .ok after) :
+    (synced : (if altair : .altair ≤ fork ∧ fork < .pq then
+        processSyncAggregate config checks last altair (block.body.syncAggregate altair)
+      else pure last) = .ok after) :
     getTotalActiveBalance last = getTotalActiveBalance state := by
   have whole := total_congr ⟨(frame_processBlock computed).slot, activeKept_processBlock computed⟩
     (effectiveKept_processBlock computed)
-  obtain ⟨_, rfl⟩ := processSyncAggregate_eq synced
-  exact whole
+  split at synced
+  · obtain ⟨_, rfl⟩ := processSyncAggregate_eq synced
+    exact whole
+  · cases synced
+    exact whole
 
 end Block
 
@@ -1742,24 +1783,24 @@ The flag sums at their start are the weight before the block.
 The tail keeps them below the weight after it. -/
 private theorem attestation_weights (altair : .altair ≤ fork)
     {state first attested after : BeaconState preset fork} {block : BeaconBlock preset fork}
-    {total perIncrement : Gwei}
+    {perIncrement : Nat}
     (steady : Steady state first) (flags : ParticipationKept state first)
-    (totalState : getTotalActiveBalance state = .ok total)
-    (perIncrementOk : getBaseRewardPerIncrement preset total = .ok perIncrement)
+    (reads : ∀ total value, getTotalActiveBalance state = .ok total →
+      getBaseRewardPerIncrement preset total = .ok value → value.toNat = perIncrement)
     (attestedOk : block.body.attestations.data.toList.foldlM
       (processAttestation config checks · state.latestBlockHeader.slot ·) first = .ok attested)
     (tail : Tail attested after) :
     attested.validators = first.validators ∧
-      flagRewardWeight preset perIncrement.toNat state =
-        potential altair first perIncrement.toNat first ∧
-      potential altair first perIncrement.toNat first ≤
-        potential altair first perIncrement.toNat attested ∧
-      potential altair first perIncrement.toNat attested ≤
-        flagRewardWeight preset perIncrement.toNat after ∧
-      Rise ((potential altair first perIncrement.toNat attested -
-        potential altair first perIncrement.toNat first) / 448) first attested := by
+      flagRewardWeight preset perIncrement state =
+        potential altair first perIncrement first ∧
+      potential altair first perIncrement first ≤
+        potential altair first perIncrement attested ∧
+      potential altair first perIncrement attested ≤
+        flagRewardWeight preset perIncrement after ∧
+      Rise ((potential altair first perIncrement attested -
+        potential altair first perIncrement first) / 448) first attested := by
   obtain ⟨validators, grown, votes⟩ := rise_attestations altair
-    (steady.total.trans totalState) perIncrementOk attestedOk
+    (fun total value totalAt => reads total value (steady.total.symm.trans totalAt)) attestedOk
   refine ⟨validators, ?_, grown, ?_, votes⟩
   · -- The flags and the registry where the attestations start are those before the block.
     rw [flagRewardWeight_eq altair]
@@ -1772,7 +1813,7 @@ private theorem attestation_weights (altair : .altair ≤ fork)
     have sameKept : EffectiveKept first attested :=
       effectiveKept_data (congrArg (·.data) validators)
     rw [flagRewardWeight_eq altair]
-    have later := potential_le_of_tail altair perIncrement.toNat tail
+    have later := potential_le_of_tail altair perIncrement tail
     simp only [potential_eq] at later ⊢
     rw [← flagSum_congr sameSize sameKept, ← flagSum_congr sameSize sameKept]
     exact later
@@ -1806,6 +1847,41 @@ private theorem attestations_slashings {s t : BeaconState preset fork} {parentSl
   foldlM_ok_rel (fun a b : BeaconState preset fork => b.slashings = a.slashings)
     (fun _ => rfl) (fun one two => two.trans one) (fun _ _ _ step => attestation_slashings step) ok
 
+/-- From Altair, the base reward per increment of a block is the one that its state reads. -/
+private theorem reads_blockPerIncrement (altair : .altair ≤ fork) (state : BeaconState preset fork)
+    (total value : Gwei) (totalOk : getTotalActiveBalance state = .ok total)
+    (valueOk : getBaseRewardPerIncrement preset total = .ok value) :
+    value.toNat = blockPerIncrement preset state := by
+  simp only [blockPerIncrement, altair, ↓reduceIte, totalOk, valueOk]
+
+/-- The sync step of a block pays at most its bound, and keeps the flags below the registry.
+
+Before PQ that step is the sync aggregate, and from PQ no step runs in its place. -/
+private theorem syncStep_rise {engine : ExecutionEngine preset fork}
+    {state last after : BeaconState preset fork} {block : BeaconBlock preset fork}
+    (computed : processBlock config checks engine state block = .ok after)
+    (synced : (if altair : .altair ≤ fork ∧ fork < .pq then
+        processSyncAggregate config checks last altair (block.body.syncAggregate altair)
+      else pure last) = .ok after) :
+    Rise (syncRewardCap preset state) last after ∧ Tail last after := by
+  have start := syncStart_same computed synced
+  split at synced
+  · rename_i during
+    obtain ⟨total, perIncrement, totalOk, perIncrementOk, syncRise⟩ := rise_syncAggregate synced
+    rw [start] at totalOk
+    -- The bound reads the total and the base reward that the sync aggregate reads.
+    have sync : syncRewardCap preset state = preset.SYNC_COMMITTEE_SIZE.toNat *
+        (participantReward preset total perIncrement +
+          participantReward preset total perIncrement * PROPOSER_WEIGHT.toNat /
+            (WEIGHT_DENOMINATOR.toNat - PROPOSER_WEIGHT.toNat)) := by
+      simp only [syncRewardCap, during.1, ↓reduceIte, totalOk, perIncrementOk,
+        participantReward]
+    refine ⟨syncRise.mono (Nat.le_of_eq sync.symm), ?_⟩
+    obtain ⟨_, rfl⟩ := processSyncAggregate_eq synced
+    exact ⟨Nat.le_refl _, effectiveKept_data rfl, fun _ _ _ => ⟨rfl, rfl⟩⟩
+  · cases synced
+    exact ⟨(Rise.refl last).mono (Nat.zero_le _), Tail.refl last⟩
+
 /-- The attestations of a block raise the balances and the pending deposits by a bounded amount.
 
 The bound is the rise of the weight of the flags over the block, over 448. -/
@@ -1834,30 +1910,28 @@ theorem attestations_supply_le {engine : ExecutionEngine preset fork}
   cases slashingsOk'.symm.trans slashingsOk
   cases attestedOk'.symm.trans attestedOk
   by_cases altair : .altair ≤ fork
-  · -- From Altair the sync aggregate runs, and gives the state after the block.
-    have synced : processSyncAggregate config checks run.operated altair
-        (block.body.syncAggregate altair) = .ok after := processed ▸ run.syncedOk altair
-    obtain ⟨total, perIncrement, totalOk, perIncrementOk, -⟩ := rise_syncAggregate synced
-    have totalState := (syncStart_same computed altair synced).symm.trans totalOk
-    have reads : blockPerIncrement preset state = perIncrement.toNat := by
-      simp only [blockPerIncrement, altair, ↓reduceIte, totalState, perIncrementOk]
+  · -- The sync aggregate before PQ gives the state after the block.
+    have synced : (if during : .altair ≤ fork ∧ fork < .pq then
+        processSyncAggregate config checks run.operated during
+          (block.body.syncAggregate during)
+      else pure run.operated) = .ok after := by
+      rw [processed]
+      exact run.syncAggregate_ok
     -- The weight reads the effective balances, which the steps before the attestations keep.
     obtain ⟨steady, flags⟩ := attestationsStart_same started proposersOk slashingsOk
     -- The tail of the block keeps the flags of the registry at the attestations.
-    have ends : Tail run.operated after := by
-      obtain ⟨_, rfl⟩ := processSyncAggregate_eq synced
-      exact ⟨Nat.le_refl _, effectiveKept_data rfl, fun _ _ _ => ⟨rfl, rfl⟩⟩
+    obtain ⟨-, ends⟩ := syncStep_rise computed synced
     obtain ⟨-, low, grown, high, votes⟩ := attestation_weights altair steady flags
-      totalState perIncrementOk attestedOk (tailKept.trans ends)
+      (reads_blockPerIncrement altair state) attestedOk (tailKept.trans ends)
     have bound := votes.2
     unfold supply quotient at bound
     rw [slashed, Nat.sub_self, Nat.zero_div] at bound
-    rw [reads, low]
+    rw [low]
     have share := Nat.div_le_div_right (c := 448) (show
-      potential altair first perIncrement.toNat attested -
-        potential altair first perIncrement.toNat first ≤
-      flagRewardWeight preset perIncrement.toNat after -
-        potential altair first perIncrement.toNat first by omega)
+      potential altair first (blockPerIncrement preset state) attested -
+        potential altair first (blockPerIncrement preset state) first ≤
+      flagRewardWeight preset (blockPerIncrement preset state) after -
+        potential altair first (blockPerIncrement preset state) first by omega)
     omega
   · have bound := (rise_attestations_of_lt (Nat.lt_of_not_le altair) attestedOk).2
     unfold supply quotient at bound
@@ -1888,22 +1962,16 @@ private theorem processBlock_rise {engine : ExecutionEngine preset fork}
   -- A block brings in the amounts of its deposits and of its deposit requests.
   rw [blockDepositAmount_eq]
   by_cases altair : .altair ≤ fork
-  · -- From Altair the sync aggregate runs, and gives the state after the block.
-    have synced : processSyncAggregate config checks run.operated altair
-        (block.body.syncAggregate altair) = .ok after := processed ▸ run.syncedOk altair
-    -- The sync committee members that sign earn a fixed reward.
+  · -- Before PQ the sync committee members that sign earn a fixed reward.
+    have synced : (if during : .altair ≤ fork ∧ fork < .pq then
+        processSyncAggregate config checks run.operated during
+          (block.body.syncAggregate during)
+      else pure run.operated) = .ok after := by
+      rw [processed]
+      exact run.syncAggregate_ok
     --
     -- The proposer earns a share of it.
-    obtain ⟨total, perIncrement, totalOk, perIncrementOk, syncRise⟩ := rise_syncAggregate synced
-    have totalState := (syncStart_same computed altair synced).symm.trans totalOk
-    have reads : blockPerIncrement preset state = perIncrement.toNat := by
-      simp only [blockPerIncrement, altair, ↓reduceIte, totalState, perIncrementOk]
-    have sync : syncRewardCap preset state = preset.SYNC_COMMITTEE_SIZE.toNat *
-        (participantReward preset total perIncrement +
-          participantReward preset total perIncrement * PROPOSER_WEIGHT.toNat /
-            (WEIGHT_DENOMINATOR.toNat - PROPOSER_WEIGHT.toNat)) := by
-      simp only [syncRewardCap, altair, ↓reduceIte, totalState, perIncrementOk,
-        participantReward]
+    obtain ⟨syncRise, ends⟩ := syncStep_rise computed synced
     -- The weight reads the effective balances, which the steps before the attestations keep.
     obtain ⟨steady, flags⟩ := attestationsStart_same started proposersOk slashingsOk
     -- From Altair, the proposer earns a share of the base rewards of each flag newly set.
@@ -1913,16 +1981,12 @@ private theorem processBlock_rise {engine : ExecutionEngine preset fork}
     -- So the proposer earns at most the rise of the weight of the flags, over 448.
     --
     -- The tail of the block keeps the flags of the registry at the attestations.
-    have ends : Tail run.operated after := by
-      obtain ⟨_, rfl⟩ := processSyncAggregate_eq synced
-      exact ⟨Nat.le_refl _, effectiveKept_data rfl, fun _ _ _ => ⟨rfl, rfl⟩⟩
     obtain ⟨validators, low, grown, high, votes⟩ := attestation_weights altair steady flags
-      totalState perIncrementOk attestedOk (tailKept.trans ends)
-    rw [reads, sync]
-    refine ⟨potential altair first perIncrement.toNat first,
-      potential altair first perIncrement.toNat attested, low.le, grown, high, ?_, ?_⟩
+      (reads_blockPerIncrement altair state) attestedOk (tailKept.trans ends)
+    refine ⟨potential altair first (blockPerIncrement preset state) first,
+      potential altair first (blockPerIncrement preset state) attested, low.le, grown, high, ?_, ?_⟩
     · rw [← steady.effectiveBalanceSum_eq]
-      exact potential_le altair first perIncrement.toNat attested
+      exact potential_le altair first (blockPerIncrement preset state) attested
     · have whole := head.trans (slashed.trans ((votes.trans tail).trans syncRise))
       refine whole.mono (Nat.le_of_eq ?_)
       omega
@@ -2095,7 +2159,7 @@ def RequestsStart (config : Config) (checks : SignatureChecks) (body : BeaconBlo
       slashingsDone = .ok attested ∧
     (body.deposits before).data.toList.foldlM (processDeposit config checks before) attested =
       .ok deposited ∧
-    body.voluntaryExits.data.toList.foldlM (processVoluntaryExit config checks) deposited =
+    body.exits.toList.foldlM (processVoluntaryExit config checks) deposited =
       .ok exited ∧
     processBlsToExecutionChanges config checks exited body = .ok changed
 
@@ -2148,14 +2212,15 @@ private theorem slashed_requestsStart {input last changed : BeaconState preset f
       at depositedOk
     simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at depositedOk
     subst depositedOk
+    -- The changes of credentials run as in the run.
     unfold processBlsToExecutionChanges at changesOk
-    have capella : .shapella ≤ fork := Nat.le_trans (by decide) gloas
-    simp only [capella, ↓reduceDIte, ← Array.foldlM_toList] at changesOk
+    rw [← Array.foldlM_toList] at changesOk
+    have changedOk := run.changedOk
     cases run.proposerSlashedOk.symm.trans proposersOk
     cases run.attesterSlashedOk.symm.trans attestersOk
     cases run.attestedOk.symm.trans attestedOk
     cases run.exitedOk.symm.trans exitsOk
-    cases run.changedOk.symm.trans changesOk
+    cases changedOk.symm.trans changesOk
     -- The operations end in the state after the changes, where the requests start.
     exact (congrArg slashedBalanceSum run.result_eq_changed).ge
   by_cases electra : .pectra ≤ fork
@@ -2206,20 +2271,23 @@ theorem processBlock_supply_le_cap_of_requestsStart {engine : ExecutionEngine pr
       preset.EFFECTIVE_BALANCE_INCREMENT.toNat) * blockPerIncrement preset state * 54 / 448)
       first attested ∧ slashedBalanceSum run.operated ≤ slashedBalanceSum after := by
     by_cases altair : .altair ≤ fork
-    · -- From Altair the sync aggregate runs, and gives the state after the block.
-      have synced : processSyncAggregate config checks run.operated altair
-          (block.body.syncAggregate altair) = .ok after := processed ▸ run.syncedOk altair
-      obtain ⟨total, perIncrement, totalOk, perIncrementOk, syncRise⟩ := rise_syncAggregate synced
-      have totalState := (syncStart_same computed altair synced).symm.trans totalOk
-      have reads : blockPerIncrement preset state = perIncrement.toNat := by
-        simp only [blockPerIncrement, altair, ↓reduceIte, totalState, perIncrementOk]
+    · -- The sync aggregate before PQ gives the state after the block.
+      have synced : (if during : .altair ≤ fork ∧ fork < .pq then
+          processSyncAggregate config checks run.operated during
+            (block.body.syncAggregate during)
+        else pure run.operated) = .ok after := by
+        rw [processed]
+        exact run.syncAggregate_ok
+      obtain ⟨syncRise, -⟩ := syncStep_rise computed synced
       obtain ⟨steady, -⟩ := attestationsStart_same started proposersOk slashingsOk
       obtain ⟨-, -, votes⟩ := rise_attestations altair
-        (steady.total.trans totalState) perIncrementOk attestedOk
+        (fun total value totalAt =>
+          reads_blockPerIncrement altair state total value (steady.total.symm.trans totalAt))
+        attestedOk
       refine ⟨votes.mono ?_, syncRise.1⟩
-      rw [reads, ← steady.effectiveBalanceSum_eq]
-      exact Nat.div_le_div_right
-        (Nat.le_trans (Nat.sub_le _ _) (potential_le altair first perIncrement.toNat attested))
+      rw [← steady.effectiveBalanceSum_eq]
+      exact Nat.div_le_div_right (Nat.le_trans (Nat.sub_le _ _)
+        (potential_le altair first (blockPerIncrement preset state) attested))
     · -- Before Altair no sync aggregate runs, so the block ends with the operations.
       have same : after = run.operated :=
         processed.trans (run.result_of_lt_altair (Nat.lt_of_not_le altair))

@@ -150,16 +150,18 @@ private theorem DepartureQueueTrace.cut_le {earliest epoch : Epoch} {available l
 
 /-- An exit after the epoch of `x` that is scheduled at `x` has a charge in the run from `w`.
 
-Every exit assigned at `w` falls at or before that epoch. -/
+Every exit assigned at `w` falls at or before that epoch.
+
+The run ends before PQ. -/
 private theorem scheduled_charge {w x : ForkedBeaconState preset}
-    (suffix : Run config checks w x)
+    (suffix : Run config checks w x) (beforePq : x.fork < .pq)
     (settled : ∀ (i : Nat) (v : Validator), w.state.validators.data[i]? = some v →
       v.exitEpoch ≠ FAR_FUTURE_EPOCH → v.exitEpoch.toNat ≤ (getCurrentEpoch x.state).toNat)
     (i : Nat) (v : Validator) (found : x.state.validators.data[i]? = some v)
     (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH)
     (late : (getCurrentEpoch x.state).toNat < v.exitEpoch.toNat) :
     ∃ c ∈ suffix.departureCharges, c.index = i ∧ c.epoch = v.exitEpoch.toNat := by
-  rcases suffix.exit_inherited_or_charged i v found assigned with
+  rcases suffix.exit_inherited_or_charged i v found assigned beforePq with
     ⟨old, initial, same⟩ | charged
   · -- An exit assigned at `w` is kept, so it falls at or before the epoch of `x`.
     have bound := settled i old initial (by rw [same]; exact assigned)
@@ -178,9 +180,11 @@ def chargedRise {w x : ForkedBeaconState preset} (suffix : Run config checks w x
 
 /-- The exits scheduled at `x` are at most their charges in the run from `w` and the rise.
 
-Every exit assigned at `w` falls at or before the epoch of `x`. -/
+Every exit assigned at `w` falls at or before the epoch of `x`.
+
+The run ends before PQ. -/
 private theorem scheduled_le_charges {w x : ForkedBeaconState preset}
-    (suffix : Run config checks w x)
+    (suffix : Run config checks w x) (beforePq : x.fork < .pq)
     (settled : ∀ (i : Nat) (v : Validator), w.state.validators.data[i]? = some v →
       v.exitEpoch ≠ FAR_FUTURE_EPOCH → v.exitEpoch.toNat ≤ (getCurrentEpoch x.state).toNat)
     (high : Nat) :
@@ -197,7 +201,8 @@ private theorem scheduled_le_charges {w x : ForkedBeaconState preset}
     (getCurrentEpoch x.state).toNat < c.epoch ∧ c.epoch ≤ high + 1
   let indices := (charges.map (·.index)).toFinset
   have unique : (charges.map (·.index)).Nodup :=
-    (departureCharges_run_indices suffix).sublist (List.filter_sublist.map _)
+    (departureCharges_run_indices suffix).sublist
+      (List.filter_sublist.map _)
   -- The carry is a sum over the positions of the registry.
   have carry : scheduledExitCarry x high = (vs.map weight).sum := by
     unfold scheduledExitCarry
@@ -225,7 +230,7 @@ private theorem scheduled_le_charges {w x : ForkedBeaconState preset}
         obtain ⟨⟨⟨_, late⟩, assigned⟩, bounded⟩ := chosen
         have late := UInt64.lt_iff_toNat_lt.mp late
         obtain ⟨c, member, index, epoch⟩ :=
-          scheduled_charge suffix settled i v found assigned late
+          scheduled_charge suffix beforePq settled i v found assigned late
         have inside : i ∈ indices := by
           refine List.mem_toFinset.mpr (List.mem_map.mpr ⟨c, ?_, index⟩)
           refine List.mem_filter.mpr ⟨member, ?_⟩
@@ -306,7 +311,9 @@ theorem exitCarryExcess_le_of_settled {g w x : ForkedBeaconState preset}
     exact consolidationRates step contained (forks siteElectra) rate (same rate computed)
   obtain ⟨exits, consolidations, -, matched, exitTrace, consolidationTrace, exitCalls,
     consolidationCalls, -⟩ :=
-    run_indexedTrace_sites_cap suffix electra xElectra consolidationCap exitCap
+    run_indexedTrace_sites_cap suffix electra xElectra
+      (.of_lt_pq (Nat.lt_trans early (by decide)))
+      consolidationCap exitCap
       (suffix.steps_indexable
         (BeaconState.RegistryWithinLimit.indexable (x.state.validators.size_le early)))
       (fun step contained => exitRates step contained) siteRates
@@ -325,7 +332,8 @@ theorem exitCarryExcess_le_of_settled {g w x : ForkedBeaconState preset}
   -- The charges after `e` inject into the calls after `e`, each of amount at most `most`.
   let charges := suffix.departureCharges.filter fun c => e < c.epoch ∧ c.epoch ≤ high + 1
   have unique : (charges.map (·.index)).Nodup :=
-    (departureCharges_run_indices suffix).sublist (List.filter_sublist.map _)
+    (departureCharges_run_indices suffix).sublist
+      (List.filter_sublist.map _)
   have injected := departureCharges_le_calls
     (calls := (exits ++ consolidations).filter fun called =>
       e < called.call.epoch.toNat ∧ called.call.amount.toNat ≤ most) unique (by
@@ -360,7 +368,8 @@ theorem exitCarryExcess_le_of_settled {g w x : ForkedBeaconState preset}
       intro called _ chosen
       simp only [Bool.and_eq_true, decide_eq_true_eq] at chosen ⊢
       omega)
-  have scheduled := scheduled_le_charges suffix settled high
+  have scheduled := scheduled_le_charges suffix (Nat.lt_trans early (by decide))
+    settled high
   -- The queues left at `x`, from Electra.
   have carry : queueCarry x high =
       (if (x.state.earliestExitEpoch xElectra).toNat ≤ high + 1 then

@@ -27,7 +27,7 @@ The module also proves these checks:
 
 namespace EthLib.Consensus
 
-open Base Uint64 Cryptography.Bls Serialization.Ssz SszType
+open Base Uint64 Cryptography.Bls Serialization.Ssz SszType Cryptography.Xmss Cryptography.Vrf
 
 variable {preset : Preset} {fork : Base.Fork}
 
@@ -115,6 +115,9 @@ private def ctorIdxOfCode : UInt32 → Nat
   | 87 => 79
   | 88 => 80
   | 89 => 81
+  | 90 => 82
+  | 91 => 83
+  | 92 => 84
   | _ => 0
 
 /-- Two errors with one code come from one constructor. -/
@@ -181,10 +184,6 @@ structure RandaoRun (config : Config) (checks : SignatureChecks) (state : Beacon
   index : ValidatorIndex
   /-- The record of the proposer. -/
   proposer : Validator
-  /-- The RANDAO domain of the current epoch. -/
-  domain : Domain
-  /-- The signing root of the current epoch in that domain. -/
-  signingRoot : Root
   /-- The mix of the current epoch before the step. -/
   mix : Bytes32
   /-- The mixes with the new mix of the current epoch written. -/
@@ -193,18 +192,14 @@ structure RandaoRun (config : Config) (checks : SignatureChecks) (state : Beacon
   indexOk : getBeaconProposerIndex state = .ok index
   /-- The record of the proposer is read. -/
   proposerOk : getValidator state index = .ok proposer
-  /-- The domain is computed. -/
-  domainOk : getDomain config state DOMAIN_RANDAO = .ok domain
-  /-- The signing root is computed. -/
-  signingRootOk : computeSigningRoot (getCurrentEpoch state) domain = .ok signingRoot
-  /-- The reveal is the proposer's signature of that root. -/
-  verified : checks.verify proposer.pubkey (bytesOfVector signingRoot) body.randaoReveal = true
+  /-- The reveal is valid for the proposer. -/
+  revealOk : randaoRevealValid config checks state body proposer = .ok true
   /-- The mix of the current epoch is read. -/
   mixOk : getRandaoMix state (getCurrentEpoch state) = .ok mix
-  /-- The hash of the reveal is mixed into it, and the result is written back. -/
-  randaoMixesOk : writeCircularRooted state.randaoMixes (getCurrentEpoch state)
-    (Vector.zipWith (· ^^^ ·) mix
-      (Cryptography.Hash.Sha256.hash32 (bytesOfVector body.randaoReveal))) = .ok randaoMixes
+  /-- The reveal is mixed into it, and the result is written back. -/
+  randaoMixesOk :
+    writeCircularRooted state.randaoMixes (getCurrentEpoch state) (body.mixReveal mix) =
+      .ok randaoMixes
 
 /-- The result of a successful RANDAO step: the state with the new mixes. -/
 abbrev RandaoRun.result {config : Config} {checks : SignatureChecks}
@@ -212,19 +207,51 @@ abbrev RandaoRun.result {config : Config} {checks : SignatureChecks}
     (run : RandaoRun config checks state body) : BeaconState preset fork :=
   { state with randaoMixes := run.randaoMixes }
 
-/-- The RANDAO step checks that the reveal is the proposer's signature of the current epoch.
+/-- The RANDAO step checks that the reveal is valid for the proposer.
 
-It then mixes the hash of the reveal into the mix of the epoch, and changes nothing else. -/
+It then mixes the reveal into the mix of the epoch, and changes nothing else. -/
 theorem processRandao_eq {config : Config} {checks : SignatureChecks}
     {state after : BeaconState preset fork} {body : BeaconBlockBody preset fork}
     (computed : processRandao config checks state body = .ok after) :
     ∃ run : RandaoRun config checks state body, after = run.result := by
-  simp only [processRandao, bind_ok_iff, ensure_ok_iff, liftAccessor_ok, liftSsz_ok, pure,
+  simp only [processRandao, bind_ok_iff, ensure_ok_iff, liftAccessor_ok, pure,
     Except.pure, Except.ok.injEq] at computed
-  obtain ⟨index, indexOk, proposer, found, domain, domainOk, signingRoot, rootOk, _, verified, mix,
-    mixOk, randaoMixes, written, stored⟩ := computed
-  exact ⟨⟨index, proposer, domain, signingRoot, mix, randaoMixes, indexOk, found, domainOk, rootOk,
-    verified, mixOk, written⟩, stored.symm⟩
+  obtain ⟨index, indexOk, proposer, found, valid, validOk, _, checked, mix, mixOk, randaoMixes,
+    written, stored⟩ := computed
+  subst checked
+  exact ⟨⟨index, proposer, mix, randaoMixes, indexOk, found, validOk, mixOk, written⟩,
+    stored.symm⟩
+
+/-- Before PQ the reveal is the proposer's signature of the current epoch, under the RANDAO domain.
+-/
+theorem randaoRevealValid_of_lt_pq {config : Config} {checks : SignatureChecks}
+    (before : fork < .pq) (state : BeaconState preset fork) (body : BeaconBlockBody preset fork)
+    (proposer : Validator) :
+    randaoRevealValid config checks state body proposer = (do
+      let domain ← liftAccessor (getDomain config state DOMAIN_RANDAO)
+      let signingRoot ← liftSsz (computeSigningRoot (getCurrentEpoch state) domain)
+      return checks.verify proposer.pubkey (bytesOfVector signingRoot)
+        (body.randaoReveal before)) := by
+  simp only [randaoRevealValid, before, ↓reduceDIte]
+
+/-- From PQ the reveal opens the leaf of the slot of the state under the proposer's VRF root. -/
+theorem randaoRevealValid_of_pq_le {config : Config} {checks : SignatureChecks}
+    (pq : .pq ≤ fork) (state : BeaconState preset fork) (body : BeaconBlockBody preset fork)
+    (proposer : Validator) :
+    randaoRevealValid config checks state body proposer =
+      .ok (isValidVrfProof proposer.vrfRoot state.slot (body.vrfReveal pq)) := by
+  have notBefore : ¬fork < .pq := Nat.not_lt.mpr pq
+  simp only [randaoRevealValid, notBefore, ↓reduceDIte]
+  rfl
+
+/-- From PQ the new mix is the SHA-256 hash of the mix, the revealed secret and the RANDAO domain.
+-/
+theorem mixReveal_of_pq_le (pq : .pq ≤ fork) (body : BeaconBlockBody preset fork) (mix : Bytes32) :
+    body.mixReveal mix = Cryptography.Hash.Sha256.hash32
+      (bytesOfVector mix ++ bytesOfVector (body.vrfReveal pq)[0] ++
+        bytesOfVector DOMAIN_RANDAO) := by
+  have notBefore : ¬fork < .pq := Nat.not_lt.mpr pq
+  simp only [BeaconBlockBody.mixReveal, notBefore, ↓reduceDIte]
 
 theorem sameSizes_processRandao {config : Config} {checks : SignatureChecks}
     {state after : BeaconState preset fork} {body : BeaconBlockBody preset fork}
@@ -341,15 +368,23 @@ theorem AttesterSlashings.size_le {preset : Preset} {fork : Fork} (electra : .pe
     slashings.data.size ≤ preset.MAX_ATTESTER_SLASHINGS_ELECTRA.toNat := by
   simpa [parameters, electra] using slashings.size_le_limit
 
-/-- From Electra, a block holds at most `MAX_ATTESTATIONS_ELECTRA` attestations. -/
+/-- From Electra until PQ, a block holds at most `MAX_ATTESTATIONS_ELECTRA` attestations. -/
 theorem Attestations.size_le {preset : Preset} {fork : Fork} (electra : .pectra ≤ fork)
-    (attestations : Attestations preset fork) :
+    (beforePq : fork < .pq) (attestations : Attestations preset fork) :
     attestations.data.size ≤ preset.MAX_ATTESTATIONS_ELECTRA.toNat := by
-  simpa [parameters, electra] using attestations.size_le_limit
+  have notPq : ¬.pq ≤ fork := Nat.not_le_of_lt beforePq
+  simpa [parameters, electra, notPq] using attestations.size_le_limit
+
+/-- From PQ, a block holds at most `MAX_ATTESTATIONS_PQ` attestations. -/
+theorem Attestations.size_le_of_pq_le {preset : Preset} {fork : Fork} (pq : .pq ≤ fork)
+    (attestations : Attestations preset fork) :
+    attestations.data.size ≤ preset.MAX_ATTESTATIONS_PQ.toNat := by
+  simpa [parameters, pq] using attestations.size_le_limit
 
 /-- A valid indexed attestation has nonempty, strictly increasing indices. -/
 theorem isValidIndexedAttestation_indices {config : Config} {checks : SignatureChecks}
-    {state : BeaconState preset fork} {attestation : IndexedAttestation preset fork}
+    {stateFork : Fork}
+    {state : BeaconState preset stateFork} {attestation : IndexedAttestation preset fork}
     (valid : isValidIndexedAttestation config checks state attestation = .ok true) :
     attestation.attestingIndices.data.toList ≠ [] ∧
       attestation.attestingIndices.data.toList.Pairwise (· < ·) := by
@@ -361,9 +396,12 @@ theorem isValidIndexedAttestation_indices {config : Config} {checks : SignatureC
     obtain ⟨nonempty, sorted⟩ := accepted
     exact ⟨nonempty, sorted ▸ sortedSet_sorted _⟩
 
-/-- A valid indexed attestation carries the aggregate signature of its validators on its data. -/
+/-- A valid indexed attestation carries the aggregate signature of its validators on its data.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem isValidIndexedAttestation_signature {config : Config} {checks : SignatureChecks}
     {state : BeaconState preset fork} {attestation : IndexedAttestation preset fork}
+    (before : fork < .pq)
     (valid : isValidIndexedAttestation config checks state attestation = .ok true) :
     ∃ pubkeys domain signingRoot,
       attestation.attestingIndices.data.toList.toArray.mapM
@@ -373,7 +411,7 @@ theorem isValidIndexedAttestation_signature {config : Config} {checks : Signatur
         .ok domain ∧
       computeSigningRoot attestation.data domain = .ok signingRoot ∧
       checks.fastAggregateVerify pubkeys (bytesOfVector signingRoot)
-          attestation.signature = true := by
+          (attestation.signature before) = true := by
   simp only [isValidIndexedAttestation] at valid
   split at valid
   · simp [pure, Except.pure] at valid
@@ -381,6 +419,39 @@ theorem isValidIndexedAttestation_signature {config : Config} {checks : Signatur
       Except.ok.injEq] at valid
     obtain ⟨pubkeys, pubkeysOk, domain, domainOk, signingRoot, rootOk, verified⟩ := valid
     exact ⟨pubkeys, domain, signingRoot, pubkeysOk, domainOk, rootOk, verified⟩
+
+/-- A key read for each index succeeds only when each index names a validator. -/
+private theorem getValidator_of_mapM {β : Type} {state : BeaconState preset fork}
+    {indices : List ValidatorIndex} (read : Validator → β) {keys : Array β}
+    (mapped : indices.toArray.mapM
+      (fun index => do return read (← liftAccessor (getValidator state index))) = .ok keys)
+    {index : ValidatorIndex} (member : index ∈ indices) :
+    ∃ validator, getValidator state index = .ok validator := by
+  rw [Array.mapM_eq_mapM_toList] at mapped
+  change (do
+    let keys ← indices.mapM
+      (fun index => do return read (← liftAccessor (getValidator state index)))
+    pure keys.toArray) = .ok _ at mapped
+  obtain ⟨keys, listed, -⟩ := bind_ok_iff.mp mapped
+  obtain ⟨key, computed⟩ := mapM_ok_of_mem listed index member
+  obtain ⟨validator, found, -⟩ := bind_ok_iff.mp computed
+  exact ⟨validator, liftAccessor_ok.mp found⟩
+
+/-- Each index of a valid indexed attestation names a validator, whose key the check reads. -/
+theorem isValidIndexedAttestation_getValidator {config : Config} {checks : SignatureChecks}
+    {state : BeaconState preset fork} {attestation : IndexedAttestation preset fork}
+    (valid : isValidIndexedAttestation config checks state attestation = .ok true) :
+    ∀ index ∈ attestation.attestingIndices.data.toList,
+      ∃ validator, getValidator state index = .ok validator := by
+  intro index member
+  simp only [isValidIndexedAttestation] at valid
+  split at valid
+  · simp [pure, Except.pure] at valid
+  · split at valid
+    · obtain ⟨keys, keysOk, -⟩ := bind_ok_iff.mp valid
+      exact getValidator_of_mapM Validator.pubkey keysOk member
+    · obtain ⟨keys, keysOk, -⟩ := bind_ok_iff.mp valid
+      exact getValidator_of_mapM Validator.xmssPubkey keysOk member
 
 /-- A valid indexed attestation names only validators of the registry.
 
@@ -391,37 +462,58 @@ theorem isValidIndexedAttestation_lt_size {config : Config} {checks : SignatureC
     ∀ index ∈ indexed.attestingIndices.data.toList,
       index.toNat < state.validators.data.size := by
   intro index member
-  obtain ⟨pubkeys, -, -, keysOk, -⟩ := isValidIndexedAttestation_signature valid
-  rw [Array.mapM_eq_mapM_toList] at keysOk
-  change (do
-    let keys ← indexed.attestingIndices.data.toList.mapM
-      (fun index => do return (← liftAccessor (getValidator state index)).pubkey)
-    pure keys.toArray) = .ok _ at keysOk
-  obtain ⟨keys, mapped, -⟩ := bind_ok_iff.mp keysOk
   -- The key of the index is read, so its validator is found.
-  obtain ⟨key, computed⟩ := mapM_ok_of_mem mapped index member
-  obtain ⟨validator, found, -⟩ := bind_ok_iff.mp computed
-  exact (Array.getElem?_eq_some_iff.mp (getValidator_eq_ok_iff.mp (liftAccessor_ok.mp found))).1
+  obtain ⟨validator, found⟩ := isValidIndexedAttestation_getValidator valid index member
+  exact (Array.getElem?_eq_some_iff.mp (getValidator_eq_ok_iff.mp found)).1
 
 /-! ## Proposer slashings -/
 
-/-- A header signature passes when the key signs the header in the epoch of its slot. -/
+/-- A header signature passes when the signer signs the header in the epoch of its slot.
+
+The signature is BLS before PQ, and leanXMSS from PQ. -/
 theorem checkHeaderSignature_ok {config : Config} {checks : SignatureChecks}
-    {state : BeaconState preset fork} {pubkey : BLSPubkey} {signed : SignedBeaconBlockHeader}
-    {u : Unit} (computed : checkHeaderSignature config checks state pubkey signed = .ok u) :
+    {state : BeaconState preset fork} {pubkey : BLSPubkey} {xmssPubkey : XMSSPubkey}
+    {signed : SignedBeaconBlockHeader fork} {u : Unit}
+    (computed : checkHeaderSignature config checks state pubkey xmssPubkey signed = .ok u) :
     ∃ domain signingRoot,
       getDomain config state DOMAIN_BEACON_PROPOSER
           (some (computeEpochAtSlot preset signed.message.slot)) = .ok domain ∧
       computeSigningRoot signed.message domain = .ok signingRoot ∧
-      checks.verify pubkey (bytesOfVector signingRoot) signed.signature = true := by
+      checks.verifyAt pubkey xmssPubkey signingRoot signed.signature signed.xmssSignature =
+        true := by
   simp only [checkHeaderSignature, bind_ok_iff, ensure_ok_iff, liftAccessor_ok,
     liftSsz_ok] at computed
   obtain ⟨domain, domainOk, signingRoot, rootOk, verified⟩ := computed
   exact ⟨domain, signingRoot, domainOk, rootOk, verified⟩
 
+/-- From PQ a header signature check does not read the BLS key it is given. -/
+theorem checkHeaderSignature_of_pq_le {config : Config} {checks : SignatureChecks}
+    {state : BeaconState preset fork} (pq : .pq ≤ fork) (pubkey other : BLSPubkey)
+    (xmssPubkey : XMSSPubkey) (signed : SignedBeaconBlockHeader fork) :
+    checkHeaderSignature config checks state pubkey xmssPubkey signed =
+      checkHeaderSignature config checks state other xmssPubkey signed := by
+  have notBefore : ¬fork < .pq := Nat.not_lt.mpr pq
+  simp only [checkHeaderSignature, SignatureChecks.verifyAt, notBefore, ↓reduceDIte]
+
+/-- From PQ the block signature check reads the leanXMSS key of the proposer, and no other key.
+
+The answer is the leanXMSS check of the signing root under that key. -/
+theorem verifyBlockSignature_of_pq_le {config : Config} {checks : SignatureChecks}
+    {state : BeaconState preset fork} (pq : .pq ≤ fork) {signed : SignedBeaconBlock preset fork}
+    {proposer : Validator}
+    (found : getValidator state signed.message.proposerIndex = .ok proposer) :
+    verifyBlockSignature config checks state signed = (do
+      let domain ← liftAccessor (getDomain config state DOMAIN_BEACON_PROPOSER)
+      let signingRoot ← liftSsz (computeSigningRoot signed.message domain)
+      return checks.xmss.verify proposer.xmssPubkey signingRoot (signed.xmssSignature pq)) := by
+  have notBefore : ¬fork < .pq := Nat.not_lt.mpr pq
+  simp only [verifyBlockSignature, found, liftAccessor, SignatureChecks.verifyAt, notBefore,
+    ↓reduceDIte]
+  rfl
+
 /-- The values that a successful proposer slashing computes, each with its fact, in order. -/
 structure ProposerSlashingRun (config : Config) (checks : SignatureChecks)
-    (state : BeaconState preset fork) (slashing : ProposerSlashing) where
+    (state : BeaconState preset fork) (slashing : ProposerSlashing fork) where
   /-- The record of the proposer of the two headers. -/
   proposer : Validator
   /-- The state after the proposer is slashed. -/
@@ -439,22 +531,24 @@ structure ProposerSlashingRun (config : Config) (checks : SignatureChecks)
   slashable : isSlashableValidator proposer (getCurrentEpoch state) = true
   /-- The proposer signed the first header. -/
   firstSigned :
-    checkHeaderSignature config checks state proposer.pubkey slashing.signedHeader1 = .ok ()
+    checkHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
+      slashing.signedHeader1 = .ok ()
   /-- The proposer signed the second header. -/
   secondSigned :
-    checkHeaderSignature config checks state proposer.pubkey slashing.signedHeader2 = .ok ()
+    checkHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
+      slashing.signedHeader2 = .ok ()
   /-- The proposer is slashed. -/
   nextOk : slashValidator config state slashing.signedHeader1.message.proposerIndex = .ok next
 
 /-- The result of a successful proposer slashing. -/
 abbrev ProposerSlashingRun.result {config : Config} {checks : SignatureChecks}
-    {state : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state : BeaconState preset fork} {slashing : ProposerSlashing fork}
     (run : ProposerSlashingRun config checks state slashing) : BeaconState preset fork :=
   run.next
 
 /-- The steps of a successful proposer slashing, in order. -/
 theorem processProposerSlashing_steps {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing fork}
     (computed : processProposerSlashing config checks state slashing = .ok after) :
     ∃ run : ProposerSlashingRun config checks state slashing, after = run.result := by
   simp only [processProposerSlashing, bind_ok_iff, ensure_ok_iff, liftAccessor_ok] at computed
@@ -464,7 +558,7 @@ theorem processProposerSlashing_steps {config : Config} {checks : SignatureCheck
 
 /-- A valid proposer slashing gives the state that slashing its proposer gives. -/
 theorem slashValidator_of_processProposerSlashing {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing fork}
     (computed : processProposerSlashing config checks state slashing = .ok after) :
     slashValidator config state slashing.signedHeader1.message.proposerIndex = .ok after := by
   obtain ⟨run, rfl⟩ := processProposerSlashing_steps computed
@@ -472,7 +566,7 @@ theorem slashValidator_of_processProposerSlashing {config : Config} {checks : Si
 
 /-- A valid proposer slashing slashes its proposer. -/
 theorem processProposerSlashing_slashed {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing fork}
     (computed : processProposerSlashing config checks state slashing = .ok after) :
     slashedFlag after slashing.signedHeader1.message.proposerIndex = .ok true := by
   have slashed := slashValidator_of_processProposerSlashing computed
@@ -484,7 +578,8 @@ Each validator slashed afterwards was slashed before, or is the proposer of the 
 
 In the second case it was slashable at the epoch of the state before the slashing. -/
 theorem processProposerSlashing_slashed_or_slashable {config : Config}
-    {checks : SignatureChecks} {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {checks : SignatureChecks} {state after : BeaconState preset fork}
+    {slashing : ProposerSlashing fork}
     (computed : processProposerSlashing config checks state slashing = .ok after)
     {index : ValidatorIndex} (slashed : slashedFlag after index = .ok true) :
     slashedFlag state index = .ok true ∨
@@ -502,7 +597,7 @@ theorem processProposerSlashing_slashed_or_slashable {config : Config}
     exact .inl (by rw [slashedFlag, ← kept]; exact slashed)
 
 theorem sameSizes_processProposerSlashing {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing fork}
     (computed : processProposerSlashing config checks state slashing = .ok after) :
     SameSizes state after := by
   have slashed := slashValidator_of_processProposerSlashing computed
@@ -510,7 +605,7 @@ theorem sameSizes_processProposerSlashing {config : Config} {checks : SignatureC
 
 /-- A valid proposer slashing changes no slashed flag at a position other than its proposer's. -/
 theorem slashedFlagAt_processProposerSlashing {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing fork}
     (computed : processProposerSlashing config checks state slashing = .ok after) (position : Nat)
     (other : slashing.signedHeader1.message.proposerIndex.toNat ≠ position) :
     slashedFlagAt after position = slashedFlagAt state position := by

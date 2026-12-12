@@ -27,20 +27,25 @@ variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureCh
   {e : Execution (honestForkChoice config checks sources anchorState anchorBlock assignment
     genesisTimeMs) J}
 
-/-- A state where a store counts votes has active stake above one and a half increments. -/
-private theorem counted_stake_large {anchor : Store preset fork} {g : ForkedBeaconState preset}
+/-- A state where a store counts votes has active stake above one and a half increments.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+private theorem counted_stake_large {anchor : Store preset} {g : ForkedBeaconState preset}
     {horizon : Epoch} {last : Nat}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (start : ∀ w ∈ J, e.start w = anchor) (anchorSlot : anchorBlock.slot = anchorState.slot)
-    (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (genesis : Genesis config checks g)
+    (pre : Run config checks g ⟨fork, anchorState⟩) (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (absent : AnchorParentAbsent (e := e) last) (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (enough : HeldRunStakeFloor (e := e) pre horizon last)
     (terminal : HeldTerminalStakeFloor (e := e) horizon last)
     {w : ValidatorIndex} (honest : w ∈ J) {k : ℕ} (bound : (e.world k).time ≤ last)
     {root : Root} {base counted : BeaconState preset fork}
-    (held : ((e.world k).state w).blockStates[root]? = some base)
+    (held : ((e.world k).state w).blockStates[root]? = some ⟨fork, base⟩)
     (shape : counted = base ∨
-      ∃ (state : BeaconState preset fork) (childRoot : Root) (child : BeaconBlock preset fork),
+      ∃ (state : BeaconState preset fork) (childRoot : Root) (child : ForkedBeaconBlock preset),
         ((e.world k).state w).blocks[childRoot]? = some child ∧ child.parentRoot = root ∧
         state.slot < child.slot ∧
         (state = base ∨ ∃ slot, processSlots config checks base slot = .ok state) ∧
@@ -56,7 +61,7 @@ private theorem counted_stake_large {anchor : Store preset fork} {g : ForkedBeac
     (fun u hu => (start u hu) ▸ Store.ForwardReachableWith.anchor anchored) k w honest
   have early : ∀ next ∈ config.nextConsensusFork fork, ∀ ⦃root : Root⦄
     ⦃state : BeaconState preset fork⦄,
-      ((e.world k).state w).blockStates[root]? = some state →
+      ((e.world k).state w).blockStates[root]? = some ⟨fork, state⟩ →
       state.slot.toNat < next.2.toNat * preset.SLOTS_PER_EPOCH.toNat :=
     fun next scheduled root state found =>
       heldEarly w honest k bound next scheduled root state found
@@ -68,18 +73,24 @@ private theorem counted_stake_large {anchor : Store preset fork} {g : ForkedBeac
   · -- A pull-up: the terminal floor, with distinct keys.
     have floor := terminal w honest k bound root counted held upper later
     rw [stake_activeKeys_eq (reached.pubkeysDistinct_of_blockState (UInt64.le_of_eq anchorSlot)
-      (absent w honest k bound) early pre genesis held)] at floor
+      (absent w honest k bound) early pre genesis
+        keys held)] at floor
     exact floor
   -- An epoch step on the way to a held child counts in an epoch call of the run to that child.
   --
   -- There the run floor bounds it.
   · -- An epoch step: the run floor at the epoch call.
     exact reached.countedRun_enoughStake (UInt64.le_of_eq anchorSlot) (absent w honest k bound)
-      early pre (enough w honest k bound) genesis held childFound parent before path boundary
+      early pre keys
+        (enough w honest k bound) genesis held childFound parent before path boundary
       countedOk later upper
 
-/-- A store's justified checkpoint after an epoch has a signer from a set the count can't miss. -/
-theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store preset fork}
+/-- A store's justified checkpoint after an epoch has a signer from a set the count can't miss.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store preset}
     {g : ForkedBeaconState preset} {epoch horizon : Epoch} {last : Nat}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (start : ∀ w ∈ J, e.start w = anchor) (anchorSlot : anchorBlock.slot = anchorState.slot)
@@ -91,7 +102,8 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
     (anchorZero : anchorState.latestBlockHeader.stateRoot = Vector.replicate 32 0)
     (slots : 0 < config.SLOT_DURATION_MS) (parameters : DirectSafety.Parameters preset)
     (delay : preset.InclusionDelayPositive)
-    (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (genesis : Genesis config checks g)
+    (pre : Run config checks g ⟨fork, anchorState⟩) (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (bounded : HonestStoreEpochsBounded (e := e) horizon last)
@@ -109,11 +121,11 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
     --
     -- That bound must hold for each state that the store counts in.
     (fewCounted : ∀ (root : Root) (base state : BeaconState preset fork) (total : Gwei),
-      ((e.world k).state w).blockStates[root]? = some base →
-      (state = base ∨ ∃ (slot : Slot) (childRoot : Root) (child : BeaconBlock preset fork),
+      ((e.world k).state w).blockStates[root]? = some ⟨fork, base⟩ →
+      (state = base ∨ ∃ (slot : Slot) (childRoot : Root) (child : ForkedBeaconBlock preset),
         ((e.world k).state w).blocks[childRoot]? = some child ∧ child.parentRoot = root ∧
         slot ≤ child.slot ∧ processSlots config checks base slot = .ok state) →
-      ((e.world k).state w).getCheckpointBlock root
+      ((e.world k).state w).getCheckpointBlock fork root
         ((e.world k).state w).justifiedCheckpoint.epoch =
           .ok ((e.world k).state w).justifiedCheckpoint.root →
       epoch < getCurrentEpoch state →
@@ -194,12 +206,13 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
     · exact ⟨state, path, .inr countedOk, (processSlot_slot countedOk).symm⟩
   -- The slots and the cached slot keep the backing.
   have backed : TargetFlagsVoted ({vote | vote.2.target.epoch ≤ getCurrentEpoch anchorState} ∪
-        ((e.world k).state w).votesBelow config checks root) counted ∧
-      PendingVoted ({vote | vote.2.target.epoch ≤ getCurrentEpoch anchorState} ∪
-        ((e.world k).state w).votesBelow config checks root) counted := by
+        ((e.world k).state w).votesBelow fork config checks root) counted ∧
+      PendingVoted config ({vote | vote.2.target.epoch ≤ getCurrentEpoch anchorState} ∪
+        ((e.world k).state w).votesBelow fork config checks root) counted := by
     rcases shape with rfl | ⟨state, -, -, -, -, -, path, -, countedOk⟩
     · exact ⟨baseFlags, basePending⟩
-    · obtain ⟨stateFlags, statePending, -⟩ : TargetFlagsVoted _ state ∧ PendingVoted _ state ∧
+    · obtain ⟨stateFlags, statePending, -⟩ : TargetFlagsVoted _ state ∧
+      PendingVoted config _ state ∧
           JustifiedEarly state := by
         rcases path with rfl | ⟨_, slotsOk⟩
         · exact ⟨baseFlags, basePending, baseEarly⟩
@@ -222,7 +235,7 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
     rcases path with same | ⟨reachedSlot, slotsOk⟩
     · exact ⟨0, .inl same⟩
     · exact ⟨reachedSlot, .inr slotsOk⟩
-  have walk : ((e.world k).state w).getCheckpointBlock root
+  have walk : ((e.world k).state w).getCheckpointBlock fork root
       ((e.world k).state w).justifiedCheckpoint.epoch =
         .ok ((e.world k).state w).justifiedCheckpoint.root :=
     (reached.counted_history anchorSlot anchorHeader anchorZero
@@ -250,7 +263,8 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
   have stateBound := reached.forwardReachable.blockState_epoch_le_current slots
     (UInt64.le_of_eq anchorSlot) epochOk
   have insideHeld : ∀ {r : Root} {s : BeaconState preset fork},
-      ((e.world k).state w).blockStates[r]? = some s → (getCurrentEpoch s).toNat ≤ horizon.toNat :=
+      ((e.world k).state w).blockStates[r]? = some ⟨fork, s⟩ →
+        (getCurrentEpoch s).toNat ≤ horizon.toNat :=
     fun found => Nat.le_trans (UInt64.le_iff_toNat_le.mp (stateBound _ _ found))
       (UInt64.le_iff_toNat_le.mp horizonBound)
   have few : ∀ total, getTotalActiveBalance counted = .ok total →
@@ -263,7 +277,9 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
         countedEpoch.1 (insideHeld held) totalOk
     · -- Caching a slot keeps the registry, the balances and the slot that the count reads.
       obtain ⟨_, rfl⟩ := processSlot_ok countedOk
-      obtain ⟨childState, childStored, -⟩ := reached.reachable.blockStatesFromParents childFound
+      obtain ⟨value, atFork⟩ := reached.reachable.block_of_fork childFound
+      obtain ⟨childState, childStored, -⟩ :=
+        reached.reachable.blockStatesFromParents (atFork ▸ childFound)
       have childSlot := reached.reachable.blockState_slot_eq anchorSlot childFound childStored
       rcases path with rfl | ⟨reachedSlot, slotsOk⟩
       · exact fewCounted root state state total held (.inl rfl) walk epochLt justifiedLe
@@ -284,7 +300,8 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
   -- The count reads the active stake above the floor of one increment, from the stake floors.
   --
   -- The count's active stake is above one and a half increments.
-  have large := counted_stake_large anchored start anchorSlot genesis pre absent heldEarly enough
+  have large := counted_stake_large anchored start anchorSlot genesis pre keys absent
+    heldEarly enough
     terminal honest high held shape countedLater upper
   -- The count passed, so a validator among the quorum voters of that set voted for the checkpoint.
   --
@@ -298,7 +315,7 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
     exact UInt64.lt_iff_toNat_lt.mpr (by omega)
   rcases member with earlier | below
   · exact absurd earlier (UInt64.not_le.mpr voteEpoch)
-  have voteWalk : ((e.world k).state w).getCheckpointBlock root vote.2.target.epoch =
+  have voteWalk : ((e.world k).state w).getCheckpointBlock fork root vote.2.target.epoch =
       .ok vote.2.target.root := by
     rw [target]
     exact walk
@@ -310,11 +327,16 @@ theorem Execution.justifiedSigned_at [DecidablePred (· ∈ J)] {anchor : Store 
   --
   -- The vote is a statement of a message sent by now, of a slot before the store's slot.
   obtain ⟨m, sent, signed, before⟩ := e.exists_sent_of_votesBelow anchored start anchorSlot slots
-    positive apart delay honest (absent w honest k high) below voteWalk slotOk
+    positive apart delay honest (absent w honest k high) (heldEarly w honest k high) below
+    voteWalk slotOk
   exact ⟨vote.1, voter, k, le_rfl, m, sent, vote.2, signed, target, before⟩
 
-/-- Each up-to-date honest store's justified checkpoint after an epoch has an honest signer. -/
-theorem Execution.justifiedHonestlySigned [DecidablePred (· ∈ J)] {anchor : Store preset fork}
+/-- Each up-to-date honest store's justified checkpoint after an epoch has an honest signer.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+theorem Execution.justifiedHonestlySigned [DecidablePred (· ∈ J)] {anchor : Store preset}
     {g : ForkedBeaconState preset} {epoch horizon : Epoch} {first last : Nat}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (start : ∀ w ∈ J, e.start w = anchor) (anchorSlot : anchorBlock.slot = anchorState.slot)
@@ -333,7 +355,8 @@ theorem Execution.justifiedHonestlySigned [DecidablePred (· ∈ J)] {anchor : S
     (slots : 0 < config.SLOT_DURATION_MS) (parameters : DirectSafety.Parameters preset)
     (delay : preset.InclusionDelayPositive)
     -- The anchor state ends a run from a deposited genesis.
-    (genesis : Genesis config checks g) (pre : Run config checks g ⟨fork, anchorState⟩)
+    (genesis : Genesis config checks g)
+    (pre : Run config checks g ⟨fork, anchorState⟩) (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (roots : HeldBlockStateRootsNonzero (e := e) last) (absent : AnchorParentAbsent (e := e) last)
     (heldEarly : HeldStatesBeforeUpgrade (e := e) last)
     (bounded : HonestStoreEpochsBounded (e := e) horizon last)
@@ -356,7 +379,8 @@ theorem Execution.justifiedHonestlySigned [DecidablePred (· ∈ J)] {anchor : S
   --
   -- The store reads that block's attestation with a valid signature, and the block was sent.
   exact Execution.justifiedSigned_at anchored start anchorSlot anchorHeader anchorZero slots
-    parameters delay genesis pre roots absent heldEarly bounded enough terminal afterAnchor honest
+    parameters delay genesis pre keys roots absent heldEarly bounded enough terminal
+    afterAnchor honest
     high slotOk later (· ∈ J)
     fun root base state total held shape _ epochLt _ _ _ totalOk =>
       byzantine w honest k state total low high upToDate

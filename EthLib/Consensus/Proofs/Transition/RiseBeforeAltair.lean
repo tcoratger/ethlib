@@ -190,7 +190,7 @@ private theorem active_of_getUnslashedAttestingIndices {state : BeaconState pres
     (sub : ∀ attestation ∈ attestations,
       attestation ∈ (state.previousEpochAttestations before).data)
     {attesters : List ValidatorIndex}
-    (listed : getUnslashedAttestingIndices state attestations = .ok attesters) :
+    (listed : getUnslashedAttestingIndices config state attestations = .ok attesters) :
     ∀ index ∈ attesters, isActiveAt state (getPreviousEpoch state) index.toNat = true := by
   intro index member
   obtain ⟨⟨attestation, pending, signers, ok, signed⟩, -⟩ :=
@@ -279,7 +279,7 @@ theorem processRewardsAndPenalties_credit_le_of_lt_altair {state after : BeaconS
   have vote {fewer : Array (PendingAttestation preset)} {votes misses : Array Gwei}
       (sub : ∀ attestation ∈ fewer,
         attestation ∈ (state.previousEpochAttestations before).data)
-      (deltas : getAttestationComponentDeltas state fewer = .ok (votes, misses))
+      (deltas : getAttestationComponentDeltas config state fewer = .ok (votes, misses))
       {j : ℕ} (inside : j < state.validators.data.size) :
       (votes.getD j 0).toNat ≤ base j * max num den / den := by
     obtain ⟨read, few, weight, readOk, fewListed, fewWeighed, deltaFacts⟩ :=
@@ -317,7 +317,7 @@ theorem processRewardsAndPenalties_credit_le_of_lt_altair {state after : BeaconS
   have sourceSub : ∀ attestation ∈ attestations,
       attestation ∈ (state.previousEpochAttestations before).data :=
     fun attestation member => sourceEq ▸ member
-  have sourceDeltas : getAttestationComponentDeltas state attestations =
+  have sourceDeltas : getAttestationComponentDeltas config state attestations =
       .ok (sourceRewards, sourcePenalties) := by
     unfold getSourceDeltas at sourceOk
     rw [matching] at sourceOk
@@ -329,7 +329,7 @@ theorem processRewardsAndPenalties_credit_le_of_lt_altair {state after : BeaconS
   have targetSub := mem_of_getMatchingTargetAttestations before matching targetMatching
   have headSub := mem_of_getMatchingHeadAttestations before targetMatching headMatching
   -- The attesters of the inclusion rewards are distinct, inside the registry and active.
-  have listed : getUnslashedAttestingIndices state attestations = .ok attesters := by
+  have listed : getUnslashedAttestingIndices config state attestations = .ok attesters := by
     unfold getUnslashedAttestingIndices
     rw [signersOk]
     exact among

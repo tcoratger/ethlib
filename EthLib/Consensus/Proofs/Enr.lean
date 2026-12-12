@@ -119,18 +119,19 @@ theorem consensusForkAtEpoch_nextDigestEpoch {config : Config} {epoch next : Epo
     (hnext : config.nextDigestEpoch epoch = some next)
     (notFork : next ∉ [config.ALTAIR_FORK_EPOCH, config.BELLATRIX_FORK_EPOCH,
       config.CAPELLA_FORK_EPOCH, config.DENEB_FORK_EPOCH, config.ELECTRA_FORK_EPOCH,
-      config.FULU_FORK_EPOCH, config.GLOAS_FORK_EPOCH, config.HEZE_FORK_EPOCH]) :
+      config.FULU_FORK_EPOCH, config.GLOAS_FORK_EPOCH, config.HEZE_FORK_EPOCH,
+      config.PQ_FORK_EPOCH]) :
     config.consensusForkAtEpoch next = config.consensusForkAtEpoch epoch := by
-  obtain ⟨altair, bellatrix, capella, deneb, electra, fulu, gloas, heze⟩ :=
+  obtain ⟨altair, bellatrix, capella, deneb, electra, fulu, gloas, heze, pq⟩ :=
     Config.forkEpochs_mem_digestEpochs (config := config)
   simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at notFork
-  obtain ⟨n1, n2, n3, n4, n5, n6, n7, n8⟩ := notFork
+  obtain ⟨n1, n2, n3, n4, n5, n6, n7, n8, n9⟩ := notFork
   -- Each fork epoch is on the same side of both epochs, so the fork reads the same.
   simp only [Config.consensusForkAtEpoch, le_next_iff hnext altair (Ne.symm n1),
     le_next_iff hnext bellatrix (Ne.symm n2), le_next_iff hnext capella (Ne.symm n3),
     le_next_iff hnext deneb (Ne.symm n4), le_next_iff hnext electra (Ne.symm n5),
     le_next_iff hnext fulu (Ne.symm n6), le_next_iff hnext gloas (Ne.symm n7),
-    le_next_iff hnext heze (Ne.symm n8)]
+    le_next_iff hnext heze (Ne.symm n8), le_next_iff hnext pq (Ne.symm n9)]
 
 /-- The next fork epoch of an `eth2` value is the next digest epoch, when one is planned. -/
 theorem nextForkEpoch_of_nextDigestEpoch {config : Config} {genesisValidatorsRoot : Root}
@@ -150,7 +151,8 @@ theorem nextForkVersion_of_nextDigestEpoch {config : Config} {genesisValidatorsR
     (hnext : config.nextDigestEpoch epoch = some next)
     (notFork : next ∉ [config.ALTAIR_FORK_EPOCH, config.BELLATRIX_FORK_EPOCH,
       config.CAPELLA_FORK_EPOCH, config.DENEB_FORK_EPOCH, config.ELECTRA_FORK_EPOCH,
-      config.FULU_FORK_EPOCH, config.GLOAS_FORK_EPOCH, config.HEZE_FORK_EPOCH]) :
+      config.FULU_FORK_EPOCH, config.GLOAS_FORK_EPOCH, config.HEZE_FORK_EPOCH,
+      config.PQ_FORK_EPOCH]) :
     e.nextForkVersion = config.computeForkVersion epoch := by
   unfold enrForkId at h
   obtain ⟨_, _, h⟩ := bind_ok_iff.mp h
@@ -163,7 +165,9 @@ theorem nextForkVersion_of_nextDigestEpoch {config : Config} {genesisValidatorsR
 
 /-- A record built from a node's consensus pairs reads back at the node's fork and subnet count.
 
-The sync committee subnets read back from Altair, the custody group count and `nfd` from Fulu. -/
+The sync committee subnets read back from Altair until PQ.
+
+The custody group count and `nfd` read back from Fulu. -/
 theorem readConsensusEntries_consensusPairs {config : Config} {genesisValidatorsRoot : Root}
     {epoch : Epoch}
     -- The SSZ laws of a bit vector assume at least one bit, so at least one attestation subnet.
@@ -177,7 +181,8 @@ theorem readConsensusEntries_consensusPairs {config : Config} {genesisValidators
     (hr : makeRecordV4 sk seq pairs = .ok r) :
     readConsensusEntries config.ATTESTATION_SUBNET_COUNT (config.consensusForkAtEpoch epoch) r =
       .ok ⟨eth2, some attnets,
-        if .altair ≤ config.consensusForkAtEpoch epoch then some syncnets else none,
+        if .altair ≤ config.consensusForkAtEpoch epoch ∧ config.consensusForkAtEpoch epoch < .pq
+        then some syncnets else none,
         if .fusaka ≤ config.consensusForkAtEpoch epoch then some cgc else none,
         if .fusaka ≤ config.consensusForkAtEpoch epoch then some nfd else none⟩ := by
   simp only [consensusPairs, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at hp
@@ -199,26 +204,37 @@ theorem readConsensusEntries_consensusPairs {config : Config} {genesisValidators
   -- Each key appears once among the pairs, which a comparison of byte literals shows.
   · have l := look .eth2
     cases hw : writesFuluEntries config epoch <;>
-      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch <;>
+      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch ∧
+          config.consensusForkAtEpoch epoch < Fork.pq <;>
       simp +decide [hw, ha] at l <;>
       exact readSsz_eq_ok_some_iff.mpr ⟨_, l, heb⟩
   · have l := look .attnets
     cases hw : writesFuluEntries config epoch <;>
-      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch <;>
+      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch ∧
+          config.consensusForkAtEpoch epoch < Fork.pq <;>
       simp +decide [hw, ha] at l <;>
       exact readSsz_eq_ok_some_iff.mpr ⟨_, l, hab⟩
-  -- The sync committee subnets are read and written from Altair.
-  · by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch
+  -- The sync committee subnets are read and written from Altair until PQ.
+  · by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch ∧
+        config.consensusForkAtEpoch epoch < Fork.pq
     · have l := look .syncnets
+      have present : ConsensusKey.syncnets.existsAt (config.consensusForkAtEpoch epoch) = true := by
+        simp [ConsensusKey.existsAt, ConsensusKey.since, ConsensusKey.removedAt?, ha.1, ha.2]
       cases hw : writesFuluEntries config epoch <;>
         simp +decide [hw, ha] at l <;>
-        simp only [readAt, ConsensusKey.since, ha, ↓reduceIte] <;>
+        simp only [readAt, present, ha, and_self, ↓reduceIte] <;>
         exact readSsz_eq_ok_some_iff.mpr ⟨_, l, hsb⟩
-    · simp [readAt, ConsensusKey.since, ha, pure, Except.pure]
+    · have absent : ConsensusKey.syncnets.existsAt (config.consensusForkAtEpoch epoch) = false := by
+        by_cases started : Fork.altair ≤ config.consensusForkAtEpoch epoch
+        · have late : ¬ config.consensusForkAtEpoch epoch < Fork.pq := fun lt => ha ⟨started, lt⟩
+          simp [ConsensusKey.existsAt, ConsensusKey.removedAt?, late]
+        · simp [ConsensusKey.existsAt, ConsensusKey.since, started]
+      simp [readAt, absent, ha, pure, Except.pure]
   -- The custody group count and the next fork digest are read and written from Fulu.
   · by_cases hf : Fork.fusaka ≤ config.consensusForkAtEpoch epoch
     · have l := look .cgc
-      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch <;>
+      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch ∧
+          config.consensusForkAtEpoch epoch < Fork.pq <;>
         simp +decide [fulu hf, ha] at l <;>
         simp only [hf, ↓reduceIte] <;>
         exact readRequiredAt_eq_ok_some_iff.mpr
@@ -226,7 +242,8 @@ theorem readConsensusEntries_consensusPairs {config : Config} {genesisValidators
     · simp [readRequiredAt, ConsensusKey.since, hf, pure, Except.pure]
   · by_cases hf : Fork.fusaka ≤ config.consensusForkAtEpoch epoch
     · have l := look .nfd
-      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch <;>
+      by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch ∧
+          config.consensusForkAtEpoch epoch < Fork.pq <;>
         simp +decide [fulu hf, ha] at l <;>
         simp only [hf, ↓reduceIte] <;>
         exact readRequiredAt_eq_ok_some_iff.mpr
@@ -251,7 +268,8 @@ private theorem lookup_fulu_of_consensusPairs {config : Config} {genesisValidato
   have lCgc := get_of_makeRecordV4 (key := ConsensusKey.cgc.name.toUTF8) hr (by decide) (by decide)
   have lNfd := get_of_makeRecordV4 (key := ConsensusKey.nfd.name.toUTF8) hr (by decide) (by decide)
   -- Each key appears once among the pairs, which a comparison of byte literals shows.
-  by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch <;>
+  by_cases ha : Fork.altair ≤ config.consensusForkAtEpoch epoch ∧
+      config.consensusForkAtEpoch epoch < Fork.pq <;>
     simp +decide [hw, ha] at lCgc lNfd <;>
     exact ⟨lCgc, lNfd⟩
 
@@ -282,6 +300,23 @@ theorem lookup_nfd_of_consensusPairs {config : Config} {genesisValidatorsRoot : 
     (scheduled : config.FULU_FORK_EPOCH ≠ FAR_FUTURE_EPOCH) :
     lookup r .nfd = some (.bytes ⟨nfd.toArray⟩) :=
   (lookup_fulu_of_consensusPairs hp hnfd hr scheduled).2
+
+/-- From PQ, a record built from the consensus pairs holds no sync committee subnets. -/
+theorem lookup_syncnets_of_consensusPairs {config : Config} {genesisValidatorsRoot : Root}
+    {epoch : Epoch} {attnets : Attnets config.ATTESTATION_SUBNET_COUNT} {syncnets : Syncnets}
+    {cgc : UInt64} {pairs : List (ByteArray × Serialization.Rlp.Item)} {sk : Fn} {seq : UInt64}
+    {r : Enr}
+    (hp : consensusPairs config genesisValidatorsRoot epoch attnets syncnets cgc = .ok pairs)
+    (hr : makeRecordV4 sk seq pairs = .ok r) (pq : .pq ≤ config.consensusForkAtEpoch epoch) :
+    lookup r .syncnets = none := by
+  simp only [consensusPairs, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at hp
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, hpairs⟩ := hp
+  subst hpairs
+  have late : ¬ config.consensusForkAtEpoch epoch < Fork.pq := Nat.not_lt.mpr pq
+  have l := get_of_makeRecordV4 (key := ConsensusKey.syncnets.name.toUTF8) hr (by decide)
+    (by decide)
+  -- No pair has the key: the other keys differ from it, which a comparison of byte literals shows.
+  cases hw : writesFuluEntries config epoch <;> simp +decide [hw, late] at l <;> exact l
 
 /-! ## Peers -/
 

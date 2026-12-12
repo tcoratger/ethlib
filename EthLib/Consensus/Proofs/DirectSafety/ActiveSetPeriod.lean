@@ -36,6 +36,9 @@ theorem departureCharges_le_departureBudgetAt_of_guard {g x y : ForkedBeaconStat
     {high : Nat} (guard : aprioriGuardAt config x high) :
     ((tail.departureCharges.filter fun c => c.epoch ≤ high).map (·.amount)).sum ≤
       departureBudgetAt (config := config) x high := by
+  -- The run starts before PQ, since it ends before Gloas.
+  have xPq : x.fork < .pq :=
+    Nat.lt_trans (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early) (by decide)
   -- The steps after epoch `high` charge only later exits.
   obtain ⟨m, cut, rest, rfl, inside, -, later, -⟩ := window_cut tail early high
   have cutEarly : m.fork < .glamsterdam :=
@@ -53,7 +56,7 @@ theorem departureCharges_le_departureBudgetAt_of_guard {g x y : ForkedBeaconStat
     -- The cut ends by epoch `high + 1`, the end of the window of the budget.
     have endpoint : (getCurrentEpoch m.state).toNat ≤ high + 1 :=
       (step.chainStep.epoch_le_succ).trans (by have := inside step (.last pre step); omega)
-    have unit := ceiling_unit_of_guard shared genesis aligned electra guard
+    have unit := ceiling_unit_of_guard shared genesis xPq aligned electra guard
     have budget := departures_le_budget shared (pre.snoc step) genesis caps cutEarly high guard
       -- From Electra no step of the cut is before Electra.
       (fun s member _ before => by
@@ -65,12 +68,16 @@ theorem departureCharges_le_departureBudgetAt_of_guard {g x y : ForkedBeaconStat
         obtain ⟨total, read⟩ := consolidationChurnLimit_total_any_fork computed
         have ceiling := stepTotal_le_ceiling shared genesis (pre.snoc step) electra false
           (fun _ => cutEarly) high endpoint guard aligned unit
-          (fun head headFlag within _ ok => otherCredit_le_allowanceWith_electra shared genesis
-            head caps aligned electra false headFlag twoSlots high within guard ok)
+          (fun head headFlag within endEpoch _ ok =>
+            have uPq := Nat.lt_trans (headFlag rfl) (show Fork.glamsterdam < .pq by decide)
+            otherCredit_le_allowanceWith_electra shared genesis head caps aligned electra false
+              headFlag within (shared.not_legacyKeyCollision_of_lt_pq xPq)
+              (fun late => absurd uPq (Nat.not_lt_of_le late))
+              (fun late => absurd uPq (Nat.not_lt_of_le late)) twoSlots high endEpoch guard ok)
           (fun head headFlag before total read => floor_all_runs_electra shared genesis
             parameters caps aligned guard electra twoSlots head (headFlag rfl) (by omega) total
             read)
-          s member read
+          s member (.of_lt_pq (Nat.lt_trans cutEarly (by decide))) read
         have flag : false = false → _ := fun _ => Nat.lt_of_le_of_lt
           (by obtain ⟨-, post, -⟩ := (pre.snoc step).contains_split s member
               exact Nat.le_trans s.chainStep.fork_le (fork_le_of_chainSteps post.chainSteps))

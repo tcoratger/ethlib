@@ -38,7 +38,7 @@ theorem PendingWellFormed.signer_active (wellFormed : PendingWellFormed state)
     (before : fork < .altair) {current : Bool} {attestation : PendingAttestation preset}
     (member : attestation ∈ recentPending state before current)
     {attesters : List ValidatorIndex}
-    (computed : getPendingAttestingIndices state attestation = .ok attesters)
+    (computed : getPendingAttestingIndices config state attestation = .ok attesters)
     {attester : ValidatorIndex} (signer : attester ∈ attesters) :
     isActiveAt state (if current then getCurrentEpoch state else getPreviousEpoch state)
       attester.toNat = true := by
@@ -386,7 +386,7 @@ theorem Run.pending_signer_active {g x : ForkedBeaconState preset}
     (before : x.fork < .altair) {current : Bool} {attestation : PendingAttestation preset}
     (member : attestation ∈ recentPending x.state before current)
     {attesters : List ValidatorIndex}
-    (computed : getPendingAttestingIndices x.state attestation = .ok attesters)
+    (computed : getPendingAttestingIndices config x.state attestation = .ok attesters)
     {attester : ValidatorIndex} (signer : attester ∈ attesters) :
     isActiveAt x.state
       (if current then getCurrentEpoch x.state else getPreviousEpoch x.state)

@@ -521,6 +521,20 @@ theorem reachable_balancesMatch {g x : ForkedBeaconState preset}
     BalancesMatch x.state :=
   (run.invariant genesis.invariant).balancesMatch
 
+/-- A state reached from genesis holds zero in the keys that the layout of its fork omits. -/
+theorem reachable_keysOfFork {g x : ForkedBeaconState preset}
+    (run : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g) :
+    KeysOfFork x.state :=
+  (run.invariant genesis.invariant).keysOfFork
+
+/-- A state reached from genesis holds each builder in the layout of its fork.
+
+From PQ the 48-byte key of each builder is then the request form of its leanXMSS key. -/
+theorem reachable_builderKeysOfFork {g x : ForkedBeaconState preset}
+    (run : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g) :
+    BuilderKeysOfFork x.state :=
+  (run.invariant genesis.invariant).builderKeysOfFork
+
 /-- From Capella, a state reached from genesis starts its next sweep of withdrawals at a validator.
 
 The registry of the state must hold a validator. -/
@@ -758,5 +772,74 @@ theorem Run.zeroPreimage_or_finalized_le_currentJustified {β : Type*} [Preorder
     ⟨forked, toForked, fromForked, hashed⟩ | links
   · exact absurd ⟨forked, toForked, fromForked.trans fromMiddle, hashed⟩ zero
   · exact links
+
+/-! ## The slots of the blocks along a run -/
+
+/-- Two signed blocks with a run between them have strictly increasing slots.
+
+The run leads from the state after the first block to the state before the second. -/
+theorem Run.block_slot_lt {fork₁ fork₂ : Fork}
+    {engine₁ : ExecutionEngine preset fork₁} {engine₂ : ExecutionEngine preset fork₂}
+    {before₁ after₁ : BeaconState preset fork₁} {before₂ after₂ : BeaconState preset fork₂}
+    {signed₁ : SignedBeaconBlock preset fork₁} {signed₂ : SignedBeaconBlock preset fork₂}
+    {validate₁ validate₂ : Bool}
+    (first : applySignedBlock config checks engine₁ before₁ signed₁ validate₁ = .ok after₁)
+    (between : Run config checks ⟨fork₁, after₁⟩ ⟨fork₂, before₂⟩)
+    (second : applySignedBlock config checks engine₂ before₂ signed₂ validate₂ = .ok after₂) :
+    signed₁.message.slot.toNat < signed₂.message.slot.toNat :=
+  block_slot_lt_of_chainSteps first between.chainSteps second
+
+/-- Two block steps of a run start at one state with one block, or come in order at two slots.
+
+The earlier step is followed by a run to the first state of the later one.
+
+The block of the earlier step has the lower slot. -/
+theorem Run.block_same_or_slot_lt {first last : ForkedBeaconState preset}
+    {run : Run config checks first last}
+    {fork : Fork} {before after : BeaconState preset fork} {engine : ExecutionEngine preset fork}
+    {signed : SignedBeaconBlock preset fork} {due : upgradeDue config ⟨fork, before⟩ = false}
+    {ok : applySignedBlock config checks engine before signed true = .ok after}
+    (contained : run.Contains (Step.block engine signed due ok))
+    {fork' : Fork} {before' after' : BeaconState preset fork'}
+    {engine' : ExecutionEngine preset fork'} {signed' : SignedBeaconBlock preset fork'}
+    {due' : upgradeDue config ⟨fork', before'⟩ = false}
+    {ok' : applySignedBlock config checks engine' before' signed' true = .ok after'}
+    (contained' : run.Contains (Step.block engine' signed' due' ok')) :
+    ((⟨fork, before⟩ : ForkedBeaconState preset) = ⟨fork', before'⟩ ∧
+        (⟨fork, signed⟩ : Σ fork, SignedBeaconBlock preset fork) = ⟨fork', signed'⟩) ∨
+      (Nonempty (Run config checks ⟨fork, after⟩ ⟨fork', before'⟩) ∧
+        signed.message.slot.toNat < signed'.message.slot.toNat) ∨
+      (Nonempty (Run config checks ⟨fork', after'⟩ ⟨fork, before⟩) ∧
+        signed'.message.slot.toNat < signed.message.slot.toNat) := by
+  rcases Run.contains_same_or_before contained contained' with ⟨starts, ends, steps⟩ |
+      between | between
+  · cases starts
+    cases ends
+    cases steps
+    exact .inl ⟨rfl, rfl⟩
+  · exact .inr (.inl ⟨between, Run.block_slot_lt ok between.some ok'⟩)
+  · exact .inr (.inr ⟨between, Run.block_slot_lt ok' between.some ok⟩)
+
+/-- A run applies at most one block per slot.
+
+Two block steps of a run at one slot start at one state and carry one signed block. -/
+theorem Run.block_eq_of_slot_eq {first last : ForkedBeaconState preset}
+    {run : Run config checks first last}
+    {fork : Fork} {before after : BeaconState preset fork} {engine : ExecutionEngine preset fork}
+    {signed : SignedBeaconBlock preset fork} {due : upgradeDue config ⟨fork, before⟩ = false}
+    {ok : applySignedBlock config checks engine before signed true = .ok after}
+    (contained : run.Contains (Step.block engine signed due ok))
+    {fork' : Fork} {before' after' : BeaconState preset fork'}
+    {engine' : ExecutionEngine preset fork'} {signed' : SignedBeaconBlock preset fork'}
+    {due' : upgradeDue config ⟨fork', before'⟩ = false}
+    {ok' : applySignedBlock config checks engine' before' signed' true = .ok after'}
+    (contained' : run.Contains (Step.block engine' signed' due' ok'))
+    (sameSlot : signed.message.slot = signed'.message.slot) :
+    (⟨fork, before⟩ : ForkedBeaconState preset) = ⟨fork', before'⟩ ∧
+      (⟨fork, signed⟩ : Σ fork, SignedBeaconBlock preset fork) = ⟨fork', signed'⟩ := by
+  rcases Run.block_same_or_slot_lt contained contained' with same | lower | higher
+  · exact same
+  · exact absurd (congrArg UInt64.toNat sameSlot) (Nat.ne_of_lt lower.2)
+  · exact absurd (congrArg UInt64.toNat sameSlot).symm (Nat.ne_of_lt higher.2)
 
 end EthLib.Consensus

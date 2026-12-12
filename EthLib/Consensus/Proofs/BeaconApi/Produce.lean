@@ -70,7 +70,7 @@ theorem consensusBlockValue_balance {config : Config} {checks : SignatureChecks}
     (unswitched : ∀ electra : .pectra ≤ fork ∧ fork < .glamsterdam,
       ∀ request ∈ (block.body.executionRequests electra).consolidations.data,
         request.sourcePubkey ≠ validator.pubkey)
-    (unseated : ∀ altair : .altair ≤ fork,
+    (unseated : ∀ altair : .altair ≤ fork ∧ fork < .pq,
       validator.pubkey ∉ (state.currentSyncCommittee altair).value.pubkeys.toList) :
     ∃ start balance final, stateBeforeOperations config checks engine state block = .ok start ∧
       start.balances.data[block.proposerIndex.toNat]? = some balance ∧
@@ -368,14 +368,14 @@ Those preferences, for the slot of the bid and its dependent root, exist once th
 
 The candidate takes the parent gas limit that the checks read. -/
 theorem bidEligible_ofBid_of_validateBid {config : Config} {checks : SignatureChecks}
-    {store : Store preset fork} {gloas : .glamsterdam ≤ fork} {parentHash : Hash32}
+    {store : Store preset} {gloas : .glamsterdam ≤ fork} {parentHash : Hash32}
     {preferences : Slot × Root → Option ProposerPreferences} {parentGasLimit : UInt64}
     {parentRequests : ExecutionRequests preset fork}
     {signed : SignedExecutionPayloadBid preset fork} {terms : BidTerms} {bid : CandidateBid}
     {dependentRoot : Root} {known : ProposerPreferences}
     (valid : BuilderApi.validateBid config checks store state gloas parentHash preferences
       parentGasLimit parentRequests signed = .ok ())
-    (root : store.getShufflingDependentRoot signed.message.parentBlockRoot
+    (root : store.getShufflingDependentRoot fork signed.message.parentBlockRoot
       (computeEpochAtSlot preset signed.message.slot) = .ok dependentRoot)
     (found : preferences (signed.message.slot, dependentRoot) = some known)
     (candidate : CandidateBid.ofBid state gloas signed terms parentGasLimit = .ok bid) :

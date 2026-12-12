@@ -1300,7 +1300,7 @@ theorem signingRoot_eq_of_importAndSignBlocks_of_processProposerSlashing
     {start finish : Interchange} {steps : List BlockSignerStep}
     (signed : importAndSignBlocks signingRootOf pubkey start steps = .ok finish)
     {config : Config} {checks : SignatureChecks} {state after : BeaconState preset fork}
-    {slashing : ProposerSlashing}
+    {slashing : ProposerSlashing _}
     (valid : processProposerSlashing config checks state slashing = .ok after)
     (member1 : .signBlock slashing.signedHeader1.message ∈ steps)
     (member2 : .signBlock slashing.signedHeader2.message ∈ steps) :
@@ -1357,7 +1357,7 @@ theorem processProposerSlashing_ne_ok_of_importAndSignBlocks
     (nonempty : start.blocksOf pubkey ≠ []) {old : BeaconBlockHeader}
     (older : ∀ block ∈ start.blocksOf pubkey, old.slot < block.slot) {header : BeaconBlockHeader}
     (member : .signBlock header ∈ steps) {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing _}
     (pair : slashing.signedHeader1.message = old ∧ slashing.signedHeader2.message = header ∨
       slashing.signedHeader1.message = header ∧ slashing.signedHeader2.message = old) :
     processProposerSlashing config checks state slashing ≠ .ok after := by
@@ -1479,7 +1479,7 @@ theorem signingRoot_eq_of_processProposerSlashing {signingRootOf : BeaconBlockHe
     {pubkey : BLSPubkey} {start finish : Interchange} {headers : List BeaconBlockHeader}
     (signed : signBlocks signingRootOf pubkey start headers = .ok finish) {config : Config}
     {checks : SignatureChecks} {state after : BeaconState preset fork}
-    {slashing : ProposerSlashing}
+    {slashing : ProposerSlashing _}
     (valid : processProposerSlashing config checks state slashing = .ok after)
     (member1 : slashing.signedHeader1.message ∈ headers)
     (member2 : slashing.signedHeader2.message ∈ headers) :
@@ -1515,7 +1515,7 @@ theorem processProposerSlashing_ne_ok_of_signBlocks {signingRootOf : BeaconBlock
     (nonempty : start.blocksOf pubkey ≠ []) {old : BeaconBlockHeader}
     (older : ∀ block ∈ start.blocksOf pubkey, old.slot < block.slot) {header : BeaconBlockHeader}
     (member : header ∈ headers) {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing _}
     (pair : slashing.signedHeader1.message = old ∧ slashing.signedHeader2.message = header ∨
       slashing.signedHeader1.message = header ∧ slashing.signedHeader2.message = old) :
     processProposerSlashing config checks state slashing ≠ .ok after :=

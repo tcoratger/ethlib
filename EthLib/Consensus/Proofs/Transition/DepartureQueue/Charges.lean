@@ -4,6 +4,7 @@ public import EthLib.Consensus.Proofs.Transition.RegistryLifecycle
 public import EthLib.Consensus.Proofs.Churn
 public import EthLib.Consensus.Proofs.Transition.EffectiveKept
 import EthLib.Consensus.Proofs.Transition.ActiveKept
+import EthLib.Consensus.Proofs.Transition.ExitStep
 import EthLib.Consensus.Proofs.Transition.Committees
 import Batteries.Data.UInt
 
@@ -81,8 +82,87 @@ theorem _root_.EthLib.Consensus.Step.mem_departureCharges {x y : ForkedBeaconSta
   · simpa only [List.mem_zipIdx_iff_getElem?, Array.getElem?_toList] using before
   · simp [after, unset, assigned]
 
-/-- An existing validator whose exit becomes assigned has a charge at that exit epoch. -/
-theorem _root_.EthLib.Consensus.Run.departure_charge_of_assigned
+/-- An existing validator whose exit becomes assigned over a run has a charge, at every fork.
+
+The step that assigns its exit charges it, and the upgrade to PQ is part of a step. -/
+theorem _root_.EthLib.Consensus.Run.departure_charged_of_assigned
+    {x y : ForkedBeaconState preset} (tail : Run config checks x y)
+    (i : Nat) (old current : Validator)
+    (before : x.state.validators.data[i]? = some old)
+    (after : y.state.validators.data[i]? = some current)
+    (unset : old.exitEpoch = FAR_FUTURE_EPOCH)
+    (assigned : current.exitEpoch ≠ FAR_FUTURE_EPOCH) :
+    ∃ charge ∈ tail.departureCharges, charge.index = i := by
+  induction tail generalizing current with
+  | nil =>
+    have same : old = current := Option.some.inj (before.symm.trans after)
+    exact False.elim (assigned (same ▸ unset))
+  | @snoc middle last pre step ih =>
+    -- The registry never shrinks, so the validator is present before the last step too.
+    have present : i < middle.state.validators.data.size :=
+      Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp before).1 pre.validators_size_le
+    have found : middle.state.validators.data[i]? = some middle.state.validators.data[i] := by
+      simp [present]
+    by_cases pending : middle.state.validators.data[i].exitEpoch = FAR_FUTURE_EPOCH
+    · refine ⟨⟨i, current.exitEpoch.toNat, middle.state.validators.data[i].effectiveBalance.toNat⟩,
+        List.mem_append_right _ ?_, rfl⟩
+      apply List.mem_filterMap.mpr
+      refine ⟨(middle.state.validators.data[i], i), ?_, ?_⟩
+      · simpa only [List.mem_zipIdx_iff_getElem?, Array.getElem?_toList] using found
+      · simp [after, pending, assigned]
+    · obtain ⟨charge, member, index⟩ := ih _ found pending
+      exact ⟨charge, List.mem_append_left _ member, index⟩
+
+/-- Every recorded charge names a validator whose exit stays assigned, no later than the charge.
+
+This holds at every fork.
+
+The upgrade to PQ can lower the exit after the charge, but it never raises or unsets it.
+
+So the charge bounds the exit from above only.
+
+Across PQ it does not bound how early the stake leaves. -/
+theorem _root_.EthLib.Consensus.Run.departure_charge_exit_le
+    {x y : ForkedBeaconState preset} (tail : Run config checks x y)
+    (charge : DepartureCharge) (member : charge ∈ tail.departureCharges) :
+    ∃ v, y.state.validators.data[charge.index]? = some v ∧
+      v.exitEpoch ≠ FAR_FUTURE_EPOCH ∧ v.exitEpoch.toNat ≤ charge.epoch := by
+  induction tail with
+  | nil => simp [Run.departureCharges] at member
+  | snoc pre step ih =>
+    rcases List.mem_append.mp member with earlier | latest
+    · -- An earlier charge: the step keeps the exit assigned and can only lower it.
+      obtain ⟨v, found, set, epoch⟩ := ih earlier
+      obtain ⟨w, foundLater, -, lowered⟩ := step.loweredLifecycle.validators charge.index v found
+      exact ⟨w, foundLater, (lowered set).1,
+        (UInt64.le_iff_toNat_le.mp (lowered set).2).trans epoch⟩
+    · -- A charge of the step: the exit is the one the step assigns.
+      obtain ⟨⟨old, i⟩, _, added⟩ := List.mem_filterMap.mp latest
+      dsimp only at added
+      split at added
+      · cases added
+      · rename_i v found
+        split at added
+        · rename_i set
+          cases Option.some.inj added
+          simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at set
+          exact ⟨v, found, set.2, Nat.le_refl _⟩
+        · cases added
+
+/-- Every recorded charge names a validator whose exit stays assigned, at every fork.
+
+The upgrade to PQ can lower that exit, but it never unsets it. -/
+theorem _root_.EthLib.Consensus.Run.departure_charge_assigned
+    {x y : ForkedBeaconState preset} (tail : Run config checks x y)
+    (charge : DepartureCharge) (member : charge ∈ tail.departureCharges) :
+    ∃ v, y.state.validators.data[charge.index]? = some v ∧ v.exitEpoch ≠ FAR_FUTURE_EPOCH :=
+  let ⟨v, found, set, _⟩ := tail.departure_charge_exit_le charge member
+  ⟨v, found, set⟩
+
+/-- An existing validator whose exit becomes assigned has a charge at that exit epoch or later.
+
+This holds at every fork: by the lemma above, a charge bounds its exit from above. -/
+theorem _root_.EthLib.Consensus.Run.departure_charge_ge_of_assigned
     {x y : ForkedBeaconState preset} (tail : Run config checks x y)
     (i : Nat) (old current : Validator)
     (before : x.state.validators.data[i]? = some old)
@@ -90,36 +170,73 @@ theorem _root_.EthLib.Consensus.Run.departure_charge_of_assigned
     (unset : old.exitEpoch = FAR_FUTURE_EPOCH)
     (assigned : current.exitEpoch ≠ FAR_FUTURE_EPOCH) :
     ∃ charge ∈ tail.departureCharges,
+      charge.index = i ∧ current.exitEpoch.toNat ≤ charge.epoch := by
+  obtain ⟨charge, member, index⟩ :=
+    tail.departure_charged_of_assigned i old current before after unset assigned
+  obtain ⟨v, found, -, epoch⟩ := tail.departure_charge_exit_le charge member
+  rw [index, after, Option.some.injEq] at found
+  subst found
+  exact ⟨charge, member, index, epoch⟩
+
+/-- An existing validator whose exit becomes assigned has a charge at that exit epoch.
+
+The run must not cross into PQ.
+
+Its upgrade lowers to the fork epoch the exit of an unregistered validator that exits later.
+
+A charge made before then keeps the exit epoch it assigned.
+-/
+theorem _root_.EthLib.Consensus.Run.departure_charge_of_assigned
+    {x y : ForkedBeaconState preset} (tail : Run config checks x y)
+    (i : Nat) (old current : Validator)
+    (before : x.state.validators.data[i]? = some old)
+    (after : y.state.validators.data[i]? = some current)
+    (unset : old.exitEpoch = FAR_FUTURE_EPOCH)
+    (assigned : current.exitEpoch ≠ FAR_FUTURE_EPOCH)
+    (within : PqUncrossed x.fork y.fork) :
+    ∃ charge ∈ tail.departureCharges,
       charge.index = i ∧ charge.epoch = current.exitEpoch.toNat := by
   induction tail generalizing current with
   | nil =>
     have same : old = current := Option.some.inj (before.symm.trans after)
     exact False.elim (assigned (same ▸ unset))
   | snoc pre step ih =>
-    obtain ⟨middle, found, _⟩ := pre.registryLifecycle.validators i old before
+    obtain ⟨preWithin, stepWithin⟩ :=
+      within_pq_split (fork_le_of_chainSteps pre.chainSteps) step.chainStep.fork_le within
+    obtain ⟨middle, found, _⟩ := (pre.registryLifecycle preWithin).validators i old before
     by_cases pending : middle.exitEpoch = FAR_FUTURE_EPOCH
     · exact ⟨_, List.mem_append_right _ (step.mem_departureCharges found after pending assigned),
         rfl, rfl⟩
-    · obtain ⟨charge, member, index, epoch⟩ := ih middle found pending
+    · obtain ⟨charge, member, index, epoch⟩ := ih middle found pending preWithin
       obtain ⟨last, lastFound, kept⟩ :=
-        (RegistryLifecycle.chainStep step.chainStep).validators i middle found
+        (RegistryLifecycle.chainStep step.chainStep stepWithin).validators i middle found
       have same : last = current := Option.some.inj (lastFound.symm.trans after)
       refine ⟨charge, List.mem_append_left _ member, index, ?_⟩
       rw [epoch, ← kept.exitEpoch pending, same]
 
-/-- Every recorded charge names an exit that remains assigned at the interval endpoint. -/
+/-- Every recorded charge names an exit that remains assigned at the interval endpoint.
+
+The run must not cross into PQ.
+
+Its upgrade lowers to the fork epoch the exit of an unregistered validator that exits later.
+
+A charge made before then keeps the exit epoch it assigned.
+-/
 theorem _root_.EthLib.Consensus.Run.departure_charge_exit
     {x y : ForkedBeaconState preset} (tail : Run config checks x y)
-    (charge : DepartureCharge) (member : charge ∈ tail.departureCharges) :
+    (charge : DepartureCharge) (member : charge ∈ tail.departureCharges)
+    (within : PqUncrossed x.fork y.fork) :
     ∃ v, y.state.validators.data[charge.index]? = some v ∧
       v.exitEpoch ≠ FAR_FUTURE_EPOCH ∧ v.exitEpoch.toNat = charge.epoch := by
   induction tail with
   | nil => simp [Run.departureCharges] at member
   | snoc pre step ih =>
+    obtain ⟨preWithin, stepWithin⟩ :=
+      within_pq_split (fork_le_of_chainSteps pre.chainSteps) step.chainStep.fork_le within
     rcases List.mem_append.mp member with earlier | latest
-    · obtain ⟨v, found, assigned, epoch⟩ := ih earlier
+    · obtain ⟨v, found, assigned, epoch⟩ := ih earlier preWithin
       obtain ⟨w, foundLater, kept⟩ :=
-        (RegistryLifecycle.chainStep step.chainStep).validators charge.index v found
+        (RegistryLifecycle.chainStep step.chainStep stepWithin).validators charge.index v found
       exact ⟨w, foundLater, by simpa [kept.exitEpoch assigned] using assigned,
         by simpa [kept.exitEpoch assigned] using epoch⟩
     · obtain ⟨⟨old, i⟩, _, added⟩ := List.mem_filterMap.mp latest
@@ -134,7 +251,9 @@ theorem _root_.EthLib.Consensus.Run.departure_charge_exit
           exact ⟨v, found, assigned.2, rfl⟩
         · cases added
 
-/-- An exit already assigned at the reference state is never charged again. -/
+/-- An exit already assigned at the reference state is never charged again, at every fork.
+
+The upgrade to PQ can lower an assigned exit, but it never unsets it. -/
 theorem _root_.EthLib.Consensus.Run.departure_charge_ne_of_assigned
     {x y : ForkedBeaconState preset} (tail : Run config checks x y)
     (i : Nat) (v : Validator) (found : x.state.validators.data[i]? = some v)
@@ -146,7 +265,8 @@ theorem _root_.EthLib.Consensus.Run.departure_charge_ne_of_assigned
   | snoc pre step ih =>
     rcases List.mem_append.mp member with earlier | latest
     · exact ih earlier
-    · obtain ⟨w, foundLater, kept⟩ := pre.registryLifecycle.validators i v found
+    · obtain ⟨w, foundLater, -, exit⟩ := pre.loweredLifecycle.validators i v found
+      have still := (exit assigned).1
       obtain ⟨⟨old, index⟩, present, added⟩ := List.mem_filterMap.mp latest
       dsimp only at added
       split at added
@@ -160,9 +280,9 @@ theorem _root_.EthLib.Consensus.Run.departure_charge_ne_of_assigned
           have oldFound : _ = some old :=
             (List.mem_zipIdx_iff_getElem?.mp present)
           rw [Array.getElem?_toList] at oldFound
-          have same : old = w := Option.some.inj (oldFound.symm.trans foundLater)
+          have same := Option.some.inj (oldFound.symm.trans foundLater)
           simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at pending
-          exact assigned ((kept.exitEpoch assigned).symm.trans (same ▸ pending.1))
+          exact still (same ▸ pending.1)
         · cases added
 
 /-- A departure charge of a run splits the run at the step that assigns its exit.
@@ -203,19 +323,24 @@ theorem _root_.EthLib.Consensus.Run.departure_charge_site {x y : ForkedBeaconSta
 
 /-- Every assigned exit at the end of a run was assigned at its start or charged.
 
-Each step of the run that appends a validator at the position gives it no exit. -/
+Each step of the run that appends a validator at the position gives it no exit.
+
+The run must not cross into PQ, whose upgrade lowers some assigned exits. -/
 private theorem _root_.EthLib.Consensus.Run.departure_origin_of_fresh
     {x y : ForkedBeaconState preset} (tail : Run config checks x y) (i : Nat)
     (fresh : ∀ {u w : ForkedBeaconState preset} (step : Step config checks u w),
       tail.Contains step → ∀ v, u.state.validators.data.size ≤ i →
         w.state.validators.data[i]? = some v → v.exitEpoch = FAR_FUTURE_EPOCH)
     (v : Validator) (found : y.state.validators.data[i]? = some v)
-    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH) :
+    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH)
+    (within : PqUncrossed x.fork y.fork) :
     (∃ old, x.state.validators.data[i]? = some old ∧ old.exitEpoch = v.exitEpoch) ∨
       ∃ charge ∈ tail.departureCharges, charge.index = i ∧ charge.epoch = v.exitEpoch.toNat := by
   induction tail generalizing v with
   | nil => exact Or.inl ⟨v, found, rfl⟩
   | @snoc middle last pre step ih =>
+    obtain ⟨preWithin, stepWithin⟩ :=
+      within_pq_split (fork_le_of_chainSteps pre.chainSteps) step.chainStep.fork_le within
     by_cases present : i < middle.state.validators.data.size
     · let old := middle.state.validators.data[i]
       have oldFound : middle.state.validators.data[i]? = some old := by simp [old, present]
@@ -223,14 +348,15 @@ private theorem _root_.EthLib.Consensus.Run.departure_origin_of_fresh
       · -- The last step assigns the exit, so it charges the validator.
         obtain ⟨charge, member, index, epoch⟩ :=
           (Run.nil.snoc step).departure_charge_of_assigned i old v oldFound found pending assigned
+            stepWithin
         exact Or.inr ⟨charge, List.mem_append_right _ member, index, epoch⟩
       · -- The last step keeps the exit, which the run before it accounts for.
         obtain ⟨w, current, kept⟩ :=
-          (RegistryLifecycle.chainStep step.chainStep).validators i old oldFound
+          (RegistryLifecycle.chainStep step.chainStep stepWithin).validators i old oldFound
         have same : w = v := Option.some.inj (current.symm.trans found)
         have exit : v.exitEpoch = old.exitEpoch := same ▸ kept.exitEpoch pending
         rcases ih (fun step' member => fresh step' (.earlier member step)) old oldFound
-          pending with inherited | charged
+          pending preWithin with inherited | charged
         · obtain ⟨initial, initialFound, epoch⟩ := inherited
           exact Or.inl ⟨initial, initialFound, epoch.trans exit.symm⟩
         · obtain ⟨charge, member, index, epoch⟩ := charged
@@ -239,28 +365,44 @@ private theorem _root_.EthLib.Consensus.Run.departure_origin_of_fresh
     · -- The last step appends the validator, with no exit.
       exact absurd (fresh step (.last pre step) v (Nat.le_of_not_lt present) found) assigned
 
-/-- Every assigned exit of a validator present at the start was inherited or charged. -/
+/-- Every assigned exit of a validator present at the start was inherited or charged.
+
+The run must not cross into PQ.
+
+Its upgrade lowers to the fork epoch the exit of an unregistered validator that exits later.
+
+A charge made before then keeps the exit epoch it assigned.
+-/
 private theorem _root_.EthLib.Consensus.Run.departure_origin
     {x y : ForkedBeaconState preset} (tail : Run config checks x y)
     (i : Nat) (inside : i < x.state.validators.data.size)
     (v : Validator) (found : y.state.validators.data[i]? = some v)
-    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH) :
+    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH)
+    (within : PqUncrossed x.fork y.fork) :
     (∃ old, x.state.validators.data[i]? = some old ∧ old.exitEpoch = v.exitEpoch) ∨
       ∃ charge ∈ tail.departureCharges, charge.index = i ∧ charge.epoch = v.exitEpoch.toNat :=
   -- The registry never shrinks, so no step of the run appends at the position.
   tail.departure_origin_of_fresh i (fun step member _ large _ => by
     obtain ⟨pre, -, -⟩ := tail.contains_split step member
-    have := pre.registryLifecycle.size_le
-    omega) v found assigned
+    have := pre.validators_size_le
+    omega) v found assigned within
 
 /-- The baseline lookup either selects this exit's charge or falls back to an inherited exit.
 
-The validator must be present at the start of the run. -/
+The validator must be present at the start of the run.
+
+The run must not cross into PQ.
+
+Its upgrade lowers to the fork epoch the exit of an unregistered validator that exits later.
+
+A charge made before then keeps the exit epoch it assigned.
+-/
 theorem _root_.EthLib.Consensus.Run.departure_baseline
     {x y : ForkedBeaconState preset} (tail : Run config checks x y)
     (i : Nat) (inside : i < x.state.validators.data.size) (v : Validator)
     (found : y.state.validators.data[i]? = some v)
-    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH) :
+    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH)
+    (within : PqUncrossed x.fork y.fork) :
     match tail.departureCharges.find? (fun c => c.index == i) with
     | some charge => charge.index = i ∧ charge.epoch = v.exitEpoch.toNat
     | none => ∃ old, x.state.validators.data[i]? = some old ∧ old.exitEpoch = v.exitEpoch := by
@@ -268,28 +410,38 @@ theorem _root_.EthLib.Consensus.Run.departure_baseline
   | some charge =>
     have index : charge.index = i := by simpa using List.find?_some selected
     obtain ⟨w, present, _, epoch⟩ :=
-      tail.departure_charge_exit charge (List.mem_of_find?_eq_some selected)
+      tail.departure_charge_exit charge (List.mem_of_find?_eq_some selected) within
     rw [index] at present
     have same : w = v := Option.some.inj (present.symm.trans found)
     exact ⟨index, by simpa [same] using epoch.symm⟩
   | none =>
-    rcases tail.departure_origin i inside v found assigned with inherited | charged
+    rcases tail.departure_origin i inside v found assigned within with inherited | charged
     · exact inherited
     · obtain ⟨charge, member, index, _⟩ := charged
       exact False.elim ((List.find?_eq_none.mp selected charge member) (by simp [index]))
 
-/-- At every fork, every assigned exit at the end of a run was assigned at its start or charged.
+/-- Every assigned exit at the end of a run was assigned at its start or charged.
 
-The charge has the position of the validator and its exit epoch. -/
+The charge has the position of the validator and its exit epoch.
+
+The run ends before PQ, whose upgrade lowers some assigned exits.
+
+Before PQ a step gives each validator that it appends no exit. -/
 theorem _root_.EthLib.Consensus.Run.exit_inherited_or_charged
     {x y : ForkedBeaconState preset} (tail : Run config checks x y) (i : Nat) (v : Validator)
     (found : y.state.validators.data[i]? = some v)
-    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH) :
+    (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH)
+    (beforePq : y.fork < .pq) :
     (∃ old, x.state.validators.data[i]? = some old ∧ old.exitEpoch = v.exitEpoch) ∨
       ∃ charge ∈ tail.departureCharges, charge.index = i ∧ charge.epoch = v.exitEpoch.toNat :=
   -- A step gives each validator that it appends no exit.
   tail.departure_origin_of_fresh i
-    (fun step _ w large read => (step.new_validators_unassigned i w large read).2) v found assigned
+    (fun step contained w large read => by
+      -- The step ends no later than the run, so before PQ.
+      obtain ⟨-, post, -⟩ := tail.contains_split step contained
+      exact (step.new_validators_unassigned
+        (Nat.lt_of_le_of_lt (fork_le_of_chainSteps post.chainSteps) beforePq) i w large read).2)
+    v found assigned (.of_lt_pq beforePq)
 
 /-- Queueing deposits keeps the queue fields and the effective balances of activated validators. -/
 private structure ElectraQueuesKept (a b : BeaconState preset .pectra) : Prop where

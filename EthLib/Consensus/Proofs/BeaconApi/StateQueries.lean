@@ -35,7 +35,7 @@ open Base Serialization.Ssz
 
 variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureChecks}
   {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
-  {store : Store preset fork}
+  {store : Store preset}
 
 /-- A store built from an anchor has an anchor state with the state root of the anchor block. -/
 private theorem anchor_stateRoot
@@ -46,20 +46,23 @@ private theorem anchor_stateRoot
 
 /-- In a reachable store, the anchor state has the state root of the anchor block. -/
 private theorem reachable_anchor_stateRoot
-    (reachable : Store.Reachable config anchorState anchorBlock store) :
+    (reachable : Store.ReachableAt config anchorState anchorBlock store) :
     stateRoot anchorState = .ok anchorBlock.stateRoot := by
   induction reachable with
   | anchor made => exact anchor_stateRoot made
   | _ => assumption
 
 /-- In a reachable store, the state after a known block has the state root of the block. -/
-theorem stateRoot_blockStates (reachable : Store.Reachable config anchorState anchorBlock store)
-    {root : Root} {state : BeaconState preset fork} {block : BeaconBlock preset fork}
-    (stateFound : store.blockStates[root]? = some state)
+theorem stateRoot_blockStates (reachable : Store.ReachableAt config anchorState anchorBlock store)
+    {root : Root} {state : BeaconState preset fork} {block : ForkedBeaconBlock preset}
+    (stateFound : store.blockStates[root]? = some ⟨fork, state⟩)
     (blockFound : store.blocks[root]? = some block) :
     stateRoot state = .ok block.stateRoot := by
+  obtain ⟨block, rfl⟩ := reachable.block_of_fork blockFound
   obtain ⟨kept, keptFound, isAnchor, notAnchor⟩ := reachable.blockStatesFromParents blockFound
-  rw [stateFound, Option.some.injEq] at keptFound
+  rw [stateFound, Option.some.injEq, ForkedBeaconState.mk.injEq] at keptFound
+  obtain ⟨-, keptFound⟩ := keptFound
+  have keptFound := eq_of_heq keptFound
   subst keptFound
   by_cases same : block = anchorBlock
   · rw [isAnchor same, same]
@@ -72,10 +75,10 @@ theorem stateRoot_blockStates (reachable : Store.Reachable config anchorState an
 
 /-- In a reachable store, a state named by its root has that root. -/
 theorem stateRoot_resolveStateId_root
-    (reachable : Store.Reachable config anchorState anchorBlock store)
-    {root blockRoot : Root} {state : BeaconState preset fork}
-    (resolved : resolveStateId config store (.root root) = some (blockRoot, state)) :
-    stateRoot state = .ok root := by
+    (reachable : Store.ReachableAt config anchorState anchorBlock store)
+    {root blockRoot : Root} {state : ForkedBeaconState preset}
+    (resolved : resolveStateId config fork store (.root root) = some (blockRoot, state)) :
+    stateRoot state.state = .ok root := by
   simp only [resolveStateId, blockOfStateRoot, stateAfterBlock, Option.bind_eq_some_iff,
     Option.map_eq_some_iff] at resolved
   obtain ⟨found, ⟨⟨key, block⟩, hfind, rfl⟩, stateFound, eq⟩ := resolved
@@ -85,6 +88,7 @@ theorem stateRoot_resolveStateId_root
   obtain ⟨hst, pair⟩ := eq
   simp only [Prod.mk.injEq] at pair
   obtain ⟨-, rfl⟩ := pair
+  obtain ⟨value, rfl⟩ := reachable.blockState_of_fork hst
   have := stateRoot_blockStates reachable hst mem
   have hr : block.stateRoot = root := of_decide_eq_true hroot
   rw [hr] at this
@@ -142,7 +146,7 @@ From the third epoch on, they may justify the previous or the current epoch, bot
 Each other checkpoint that they write is one of the state before. -/
 private theorem GenesisCheckpointsZero.of_processJustificationAndFinalization
     {state after : BeaconState preset fork} (holds : GenesisCheckpointsZero state)
-    (computed : processJustificationAndFinalization state = .ok after) :
+    (computed : processJustificationAndFinalization config state = .ok after) :
     GenesisCheckpointsZero after := by
   rcases processJustificationAndFinalization_reads computed with ⟨-, rfl⟩ |
     ⟨late, _, _, _, _, _, -, -, -, -, -, weighed⟩

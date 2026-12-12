@@ -20,7 +20,7 @@ A counting state C of another honest store may lie on another branch since the f
 
 The two branches leave one split state, at or after the finalized checkpoint's epoch.
 
-The pin reserve bounds quorum drift from R to C at every fork from Altair.
+The pin reserve bounds quorum drift from R to C at every fork from Altair before PQ.
 -/
 
 @[expose] public section
@@ -52,17 +52,26 @@ private theorem slashingEvidence_key {x y : ForkedBeaconState preset} (st : Step
     · exact ⟨_, v, found, key⟩
     · exact ⟨_, v, found, key⟩
 
-/-- A validator that first appears in a step, at a position the first state lacks, is unslashed. -/
+/-- A validator that first appears in a step, at a position the first state lacks, is unslashed.
+
+The step must not cross into PQ, whose upgrade rewrites the key of every validator.
+
+It assumes that no two different keys of the run to the first state derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
 theorem fresh_unslashed {g m n : ForkedBeaconState preset}
     (toM : Run config checks g m) (step : Step config checks m n)
-    (genesis : Genesis config checks g) {i : ℕ} (fresh : m.state.validators.data.size ≤ i)
+    (genesis : Genesis config checks g) (keys : ¬ LegacyKeyCollision toM.legacyKeys)
+    (within : PqUncrossed m.fork n.fork) {i : ℕ}
+    (fresh : m.state.validators.data.size ≤ i)
     {w : Validator} (found : n.state.validators.data[i]? = some w) : w.slashed = false := by
   by_contra not
   have slashed : w.slashed = true := by simpa using not
   -- The keys of a run from genesis are distinct.
-  have unique : PubkeysDistinct n.state := (toM.snoc step).pubkeysDistinct genesis
+  have unique : PubkeysDistinct n.state := (toM.snoc step).pubkeysDistinct_of_keys genesis
+    (toM.not_legacyKeyCollision_append (Run.nil.snoc step) keys within)
   have kept := (validatorKeys_prefix_and_distinct_of_chainSteps
-    (Relation.ReflTransGen.single step.chainStep)).1
+    (Relation.ReflTransGen.single step.chainStep) within).1
   have taken : ∀ (j : ℕ) (v : Validator), m.state.validators.data[j]? = some v →
       v.pubkey = w.pubkey → False := by
     intro j v read key
@@ -78,7 +87,7 @@ theorem fresh_unslashed {g m n : ForkedBeaconState preset}
   -- Otherwise the step carries a slashing that names its key.
   --
   -- Either way a validator of the first state holds that key.
-  rcases (Run.nil.snoc step).slashed_evidence w member slashed with
+  rcases (Run.nil.snoc step).slashed_evidence w member slashed within with
     ⟨v, memberV, key, -⟩ | ⟨a, b, st, contained, evidence⟩
   · obtain ⟨j, read⟩ := List.mem_iff_getElem?.mp memberV
     exact taken j v (by simpa using read) key
@@ -88,10 +97,15 @@ theorem fresh_unslashed {g m n : ForkedBeaconState preset}
       exact taken j v read key
     | earlier inner _ => cases inner
 
-/-- A key that R slashed and C did not has waited the slashings vector. -/
+/-- A key that R slashed and C did not has waited the slashings vector.
+
+It assumes that no two different keys of the run to the split derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
 theorem slashed_waits {g : ForkedBeaconState preset}
     {split pulled counted : BeaconState preset fork}
     (toSplit : Run config checks g ⟨fork, split⟩) (genesis : Genesis config checks g)
+    (keys : ¬ LegacyKeyCollision toSplit.legacyKeys)
     (toPulled : Run config checks ⟨fork, split⟩ ⟨fork, pulled⟩)
     (toCounted : Run config checks ⟨fork, split⟩ ⟨fork, counted⟩)
     (caps : CapOrder preset)
@@ -124,8 +138,14 @@ theorem slashed_waits {g : ForkedBeaconState preset}
       (Array.getElem?_eq_some_iff.mp found).1
     obtain ⟨w, arrivedFound⟩ : ∃ w, n.state.validators.data[i]? = some w :=
       ⟨_, Array.getElem?_eq_getElem arrived⟩
+    -- The registry run stays at one fork, so its steps do not cross into PQ.
+    have nLe : n.fork ≤ fork := fork_le_of_chainSteps post.chainSteps
+    have mLe : m.fork ≤ n.fork := step.chainStep.fork_le
+    have geM : fork ≤ m.fork := fork_le_of_chainSteps pre.chainSteps
     have unslashedAtN := PinDrift.Internal.fresh_unslashed (toSplit.append pre) step genesis
-      (Nat.le_of_not_lt notYet) arrivedFound
+      (toSplit.not_legacyKeyCollision_append pre keys
+        ((PqUncrossed.refl fork).prefix (Nat.le_trans mLe nLe)))
+      (((PqUncrossed.refl fork).suffix geM).prefix nLe) (Nat.le_of_not_lt notYet) arrivedFound
     have delayed := (post.newly_slashed_withdrawableEpoch caps
       withdrawDelay i w validator arrivedFound found unslashedAtN slashed).2
     have forward : (getCurrentEpoch split).toNat ≤ (getCurrentEpoch n.state).toNat :=
@@ -189,12 +209,12 @@ theorem segment_passDebit_le_guarded {m n : ForkedBeaconState preset}
   · -- A segment inside its epoch runs only blocks, which record no penalty.
     --
     -- So a segment that stays in its epoch pays nothing.
-    have free := (epoch_sync_data mid altair same high replayed).2.1
+    have free := epoch_penaltyFree mid same high replayed
     rw [penaltyDebit_sum_zero_of_free free]
     exact Nat.zero_le _
   -- The slot that ends the epoch runs the rewards pass, read at its last state.
   rw [ite_eq_left (uEpoch ▸ crossing)]
-  have free := (epoch_sync_data inner altair uEpoch high duringOk).2.1
+  have free := epoch_penaltyFree inner uEpoch high duringOk
   rcases kind with rfl | ⟨just, pass, rewarded, later, justified, scored, rewardedOk, rfl,
     laterSources, -⟩
   · simp only [List.map_append, List.sum_append, penaltyDebit_sum_zero_of_free free,
@@ -330,7 +350,9 @@ theorem Run.balanceFloor_events_of_route {g x y : ForkedBeaconState preset}
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     -- From Gloas the registry at the end has at most `2^40` keys.
-    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) (high : ℕ)
+    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    -- The run does not cross into PQ.
+    (within : PqUncrossed x.fork y.fork) (high : ℕ)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (v : ValidatorIndex) (val : Validator) (initial : x.state.validators.data[v.toNat]? = some val)
     -- A key without an assigned activation is allowed from Electra or on a fixed fork.
@@ -362,7 +384,8 @@ theorem Run.balanceFloor_events_of_route {g x y : ForkedBeaconState preset}
     · obtain ⟨w, read, marked⟩ := tail.slashedPersistence v.toNat val initial flag
       simp [stays w read] at marked
   obtain ⟨last, trace, balance, debt, -, w, final, -, used, -⟩ :=
-    FloorTrace.run_of_le_cap_of_route_any_fork shared tail genesis caps delay small high endEpoch v
+    FloorTrace.run_of_le_cap_of_route_any_fork shared tail genesis caps delay small within high
+      endEpoch v
       val
       initial
       unslashed
@@ -390,6 +413,8 @@ theorem Run.partialDebit_net {x y : ForkedBeaconState preset}
     (tail : Run config checks x y) (electra : .pectra ≤ x.fork)
     -- Each position of the registry at the end fits a 64-bit index.
     (indexable : y.state.RegistryIndexable)
+    -- The run does not cross into PQ.
+    (within : PqUncrossed x.fork y.fork)
     (high cutoff : ℕ) (endpoint : (getCurrentEpoch y.state).toNat ≤ cutoff)
     -- The cutoff is less than the start epoch plus the minimum withdrawability delay.
     --
@@ -409,7 +434,7 @@ theorem Run.partialDebit_net {x y : ForkedBeaconState preset}
         fun entry => decide (entry.validatorIndex = v)).filter
           (fun entry => entry.withdrawableEpoch.toNat ≤ cutoff)).map (·.amount.toNat)).sum := by
   obtain ⟨added, late, bound⟩ :=
-    run_partial_queue_net_any_fork (partialCost_key v) high cutoff electra tail
+    run_partial_queue_net_any_fork (partialCost_key v) high cutoff electra tail within
       (fun _ => partialCostGloas_key v)
       (Run.steps_indexable tail indexable)
       replayed endpoint
@@ -434,6 +459,8 @@ theorem Run.partialDebit_le {x y : ForkedBeaconState preset}
     (tail : Run config checks x y) (electra : .pectra ≤ x.fork)
     -- Each position of the registry at the end fits a 64-bit index.
     (indexable : y.state.RegistryIndexable)
+    -- The run does not cross into PQ.
+    (within : PqUncrossed x.fork y.fork)
     (high cutoff : ℕ) (endpoint : (getCurrentEpoch y.state).toNat ≤ cutoff)
     (short : cutoff < (getCurrentEpoch x.state).toNat +
       config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
@@ -443,7 +470,8 @@ theorem Run.partialDebit_le {x y : ForkedBeaconState preset}
       ((((x.state.pendingPartialWithdrawals electra).data.toList.filter
         fun entry => decide (entry.validatorIndex = v)).filter
           (fun entry => entry.withdrawableEpoch.toNat ≤ cutoff)).map (·.amount.toNat)).sum :=
-  Nat.le_of_add_right_le (PinDrift.Internal.Run.partialDebit_net tail electra indexable high cutoff
+  Nat.le_of_add_right_le (PinDrift.Internal.Run.partialDebit_net tail electra indexable within high
+    cutoff
     endpoint short v
     replayed)
 
@@ -586,6 +614,8 @@ theorem ratio_of_pinGuard {x : ForkedBeaconState preset} {high : ℕ}
 
 It is before Gloas if the guarded state is, and from Gloas its registry has at most `2^40` keys.
 
+The run to it meets the PQ guard.
+
 Its total is between the floor and the ceiling of the window at the state's index.
 
 From Gloas the floor and the ceiling read the churns of Gloas. -/
@@ -596,6 +626,7 @@ theorem total_within_guard {g x z : ForkedBeaconState preset} {high : ℕ}
     (guard : pinGuardAt config x high)
     (run : Run config checks x z) (flag : x.fork < .glamsterdam → z.fork < .glamsterdam)
     (small : .glamsterdam ≤ z.fork → z.state.validators.data.size ≤ 2 ^ 40)
+    (pq : DirectSafety.Apriori.Internal.PqGuard shared run)
     (within : (getCurrentEpoch z.state).toNat ≤ high + 1) {total : Gwei}
     (totalOk : getTotalActiveBalance z.state = .ok total) :
     stakeFloorAtWith config (decide (.glamsterdam ≤ x.fork)) x high (ix x z) ≤ total.toNat ∧
@@ -609,8 +640,9 @@ theorem total_within_guard {g x z : ForkedBeaconState preset} {high : ℕ}
     rw [on] at apriori ⊢
     obtain ⟨ceiling, -, floor⟩ := ceilingFloor_electraWith shared run high true
       ⟨genesis, parameters, caps, aligned, fun off => absurd off (by decide), within, apriori,
-        small⟩ twoSlots electra
-    have unit := (ceiling_unit_of_guardWith shared genesis aligned electra apriori).trans
+        small, pq⟩ twoSlots electra
+    have unit := (ceiling_unit_of_guardWith shared genesis pq.sharedKeys aligned electra
+      apriori).trans
       (stakeCeilingAtWith_mono (Nat.zero_le (ix x z)))
     refine ⟨floor total totalOk, ?_⟩
     rw [value]
@@ -623,14 +655,14 @@ theorem total_within_guard {g x z : ForkedBeaconState preset} {high : ℕ}
     obtain ⟨ceiling, -, floor⟩ := DirectSafety.ceilingFloor shared run high
       ⟨genesis, parameters, caps, aligned, flag early, within, apriori⟩ twoSlots
     have unit := (DirectSafety.increment_le_ceiling_of_guard shared genesis caps aligned
-      apriori).trans (stakeCeilingAt_mono (Nat.zero_le (ix x z)))
+      apriori pq.sharedKeys).trans (stakeCeilingAt_mono (Nat.zero_le (ix x z)))
     refine ⟨floor total totalOk, ?_⟩
     rw [value]
     exact max_le unit ceiling
 
 /-- Take two states reached from a state in its window, under the pin's guard.
 
-They are before Gloas if the guarded state is.
+They are before Gloas if the guarded state is, and the runs to them meet the PQ guard.
 
 From Gloas their registries have at most `2^40` keys.
 
@@ -644,10 +676,13 @@ theorem total_band_of_guard {g x y z : ForkedBeaconState preset} {high : ℕ}
     (guard : pinGuardAt config x high)
     (toY : Run config checks x y) (yFlag : x.fork < .glamsterdam → y.fork < .glamsterdam)
     (ySmall : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (yPq : DirectSafety.Apriori.Internal.PqGuard shared toY)
     (yWithin : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (toZ : Run config checks x z) (zFlag : x.fork < .glamsterdam → z.fork < .glamsterdam)
     (zSmall : .glamsterdam ≤ z.fork → z.state.validators.data.size ≤ 2 ^ 40)
-    (zWithin : (getCurrentEpoch z.state).toNat ≤ high + 1) {yTotal zTotal : Gwei}
+    (zPq : DirectSafety.Apriori.Internal.PqGuard shared toZ)
+    (zWithin : (getCurrentEpoch z.state).toNat ≤ high + 1)
+    {yTotal zTotal : Gwei}
     (yOk : getTotalActiveBalance y.state = .ok yTotal)
     (zOk : getTotalActiveBalance z.state = .ok zTotal) :
     2 * zTotal.toNat ≤ 3 * yTotal.toNat := by
@@ -655,9 +690,9 @@ theorem total_band_of_guard {g x y z : ForkedBeaconState preset} {high : ℕ}
   have ratio := PinDrift.Internal.ratio_of_pinGuard guard
   -- Both totals lie between the window's last floor and ceiling.
   obtain ⟨yLow, -⟩ := PinDrift.Internal.total_within_guard shared genesis parameters caps aligned
-    twoSlots guard toY yFlag ySmall yWithin yOk
+    twoSlots guard toY yFlag ySmall yPq yWithin yOk
   obtain ⟨-, zHigh⟩ := PinDrift.Internal.total_within_guard shared genesis parameters caps aligned
-    twoSlots guard toZ zFlag zSmall zWithin zOk
+    twoSlots guard toZ zFlag zSmall zPq zWithin zOk
   -- Both indices are at most the window's last index.
   have yAnti := PinDrift.Internal.stakeFloorAtWith_anti (config := config)
     (gloas := decide (.glamsterdam ≤ x.fork)) (x := x) (high := high)
@@ -824,11 +859,15 @@ namespace PinDrift.Internal
 
 The first floor is at least two thirds of an increment.
 
-It holds at every fork from Altair, with the churns of Gloas from Gloas. -/
+It holds at every fork from Altair, with the churns of Gloas from Gloas.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of Keccak-256. -/
 theorem first_floor_of_guard {g x : ForkedBeaconState preset} {high : ℕ}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
     (caps : CapOrder preset) (aligned : MaxEffectiveBalancesAligned preset)
-    (guard : pinGuardAt config x high)
+    (guard : pinGuardAt config x high) (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     (facts : PinPresetFacts preset) :
     -- The window is shorter than the slashings vector, and an increment is at least 900 vectors.
     600 * (high + 2 - (getCurrentEpoch x.state).toNat) ≤
@@ -847,11 +886,11 @@ theorem first_floor_of_guard {g x : ForkedBeaconState preset} {high : ℕ}
     by_cases gloas : .glamsterdam ≤ x.fork
     · have apriori := guard.1
       rw [decide_eq_true gloas] at apriori ⊢
-      exact ceiling_unit_of_guardWith shared genesis aligned (Nat.le_trans (by decide) gloas)
+      exact ceiling_unit_of_guardWith shared genesis keys aligned (Nat.le_trans (by decide) gloas)
         apriori
     · rw [decide_eq_false gloas]
       exact DirectSafety.increment_le_ceiling_of_guard shared genesis caps aligned
-        (guard.apriori (Nat.lt_of_not_le gloas))
+        (guard.apriori (Nat.lt_of_not_le gloas)) keys
   -- The ceiling grows and the floor falls with the epoch of the window.
   have unit := first.trans (PinDrift.Internal.stakeCeilingAtWith_mono
     (Nat.zero_le (high + 1 - (getCurrentEpoch x.state).toNat)))
@@ -872,31 +911,104 @@ namespace PinDrift.Internal
 
 /-! ## Credits to exiting keys -/
 
-/-- A pending deposit leaves a balance alone unless its key is first found at that position.
+/-- A pending deposit leaves a balance and a validator alone unless its key first finds them.
 
-The validators only grow at the end. -/
+A new validator goes at the end of the registry. -/
 private theorem applyPendingDeposit_frame {s s' : BeaconState preset fork}
-    {deposit : PendingDeposit}
-    (altair : .altair ≤ fork)
+    {deposit : PendingDeposit} (altair : .altair ≤ fork)
     (computed : applyPendingDeposit config checks s deposit = .ok s') {i : ℕ}
     (inside : i < s.validators.data.size)
-    (other : s.validators.data.findIdx? (·.pubkey == deposit.pubkey) ≠ some i) :
+    (other : s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) ≠
+      some i) :
     s'.balances.data[i]? = s.balances.data[i]? ∧
-      ∃ suffix : List Validator,
-        s'.validators.data.toList = s.validators.data.toList ++ suffix := by
-  cases hf : s.validators.data.findIdx? (·.pubkey == deposit.pubkey) with
-  | some j =>
-    have ne : i ≠ j := fun same => other (same ▸ hf)
-    exact ⟨(applyPendingDeposit_known_balances hf computed).2 i ne, [], by
-      rw [(applyPendingDeposit_known hf computed).2, List.append_nil]⟩
+      s'.validators.data[i]? = s.validators.data[i]? := by
+  cases found : s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey)
+    with
+  | some position =>
+    -- A top-up raises the balance at the position of the key only.
+    have ne : i ≠ position := fun same => other (same ▸ found)
+    exact ⟨applyPendingDeposit_known_others found computed i ne,
+      by rw [(applyPendingDeposit_known_registry found computed).1]⟩
   | none =>
-    refine ⟨DirectSafety.Apriori.Internal.applyPendingDeposit_absent_balances altair hf computed
-      inside, ?_⟩
+    refine ⟨DirectSafety.Apriori.Internal.applyPendingDeposit_absent_balances altair found
+      computed inside, ?_⟩
     rcases applyPendingDeposit_cases computed with rfl | ⟨_, raised⟩ | ⟨_, added⟩
-    · exact ⟨[], by simp⟩
-    · exact ⟨[], by rw [increaseBalance_validators raised, List.append_nil]⟩
-    · exact ⟨[getValidatorFromDeposit preset fork deposit.pubkey deposit.withdrawalCredentials
-        deposit.amount], by rw [addValidatorToRegistry_validators_eq_push added, Array.toList_push]⟩
+    · rfl
+    · rw [increaseBalance_validators raised]
+    · rw [addValidatorToRegistry_validators_eq_push added, Array.getElem?_push_lt inside,
+        Array.getElem?_eq_getElem inside]
+
+/-- A pass over pending deposits leaves a balance alone while its key exits and is not withdrawn.
+
+The pass postpones each deposit whose key first finds that validator. -/
+private theorem passPendingDeposits_exited_balance (altair : .altair ≤ fork) {i : ℕ}
+    {v : Validator} (exited : v.exitEpoch.toNat < 2 ^ 64 - 1) {nextEpoch : Epoch}
+    (held : nextEpoch.toNat ≤ v.withdrawableEpoch.toNat) {stop : PendingDeposit → Bool}
+    {available : Gwei} :
+    ∀ {deposits : List PendingDeposit} {s : BeaconState preset fork} {processed : Gwei}
+      {count : ℕ} {postponed : Array PendingDeposit} {pass},
+      passPendingDeposits config checks stop nextEpoch available s processed count postponed
+        deposits = .ok pass →
+      s.validators.data[i]? = some v →
+      pass.1.state.balances.data[i]? = s.balances.data[i]? ∧
+        pass.1.state.validators.data[i]? = some v
+  | [], _, _, _, _, _, computed, at_i => by
+    simp only [passPendingDeposits, pure, Except.pure, Except.ok.injEq] at computed
+    subst computed
+    exact ⟨rfl, at_i⟩
+  | deposit :: rest, s, processed, count, postponed, pass, computed, at_i => by
+    unfold passPendingDeposits at computed
+    split at computed
+    · simp only [pure, Except.pure, Except.ok.injEq] at computed
+      subst computed
+      exact ⟨rfl, at_i⟩
+    simp only [bind_ok_iff, pure, Except.pure] at computed
+    obtain ⟨⟨exits, withdrawn⟩, statusOk, computed⟩ := computed
+    dsimp only at computed
+    have inside : i < s.validators.data.size := (Array.getElem?_eq_some_iff.mp at_i).1
+    -- A deposit whose key first finds the position reads that it exits and is not withdrawn.
+    have target (hit : s.validators.data.findIdx?
+        (·.pubkey == depositRegistryKey fork deposit.pubkey) = some i) :
+        exits = true ∧ withdrawn = false := by
+      have status := depositTargetStatus_of_ok (liftAccessor_ok.mp statusOk)
+      simp only [Array.find?_eq_bind_findIdx?_getElem?, hit, Option.bind_some, at_i,
+        Prod.mk.injEq] at status
+      obtain ⟨rfl, rfl⟩ := status
+      exact ⟨decide_eq_true exited, decide_eq_false (by omega)⟩
+    -- A deposit applied there goes to another position, so it keeps this one.
+    have applied {t : BeaconState preset fork}
+        (step : applyPendingDeposit config checks s deposit = .ok t)
+        (cond : exits = false ∨ withdrawn = true) :
+        t.balances.data[i]? = s.balances.data[i]? ∧ t.validators.data[i]? = some v := by
+      obtain ⟨kept, same⟩ := applyPendingDeposit_frame altair step inside fun hit => by
+        obtain ⟨one, two⟩ := target hit
+        rcases cond with c | c <;> simp [one, two] at c
+      exact ⟨kept, same.trans at_i⟩
+    split at computed
+    · rename_i isWithdrawn
+      obtain ⟨t, step, next, recurse, ret⟩ := bind_ok_iff.mp computed |>.imp fun _ =>
+        And.imp_right bind_ok_iff.mp
+      obtain rfl := (Except.ok.inj ret)
+      obtain ⟨one, at_t⟩ := applied step (.inr isWithdrawn)
+      obtain ⟨two, final⟩ := passPendingDeposits_exited_balance altair exited held recurse at_t
+      exact ⟨two.trans one, final⟩
+    split at computed
+    · -- A deposit to a validator that exits and is not withdrawn waits.
+      obtain ⟨next, recurse, ret⟩ := bind_ok_iff.mp computed
+      obtain rfl := (Except.ok.inj ret)
+      have final := passPendingDeposits_exited_balance altair exited held recurse at_i
+      exact final
+    rename_i notExits
+    obtain ⟨total, -, rest⟩ := bind_ok_iff.mp computed
+    split at rest
+    · obtain rfl := (Except.ok.inj rest)
+      exact ⟨rfl, at_i⟩
+    obtain ⟨t, step, next, recurse, ret⟩ := bind_ok_iff.mp rest |>.imp fun _ =>
+      And.imp_right bind_ok_iff.mp
+    obtain rfl := (Except.ok.inj ret)
+    obtain ⟨one, at_t⟩ := applied step (.inl (by simpa using notExits))
+    obtain ⟨two, final⟩ := passPendingDeposits_exited_balance altair exited held recurse at_t
+    exact ⟨two.trans one, final⟩
 
 /-- From Electra, the pending deposits of an epoch leave a key's balance alone.
 
@@ -910,51 +1022,15 @@ theorem processPendingDeposits_exited_balance {state after : BeaconState preset 
     (exited : v.exitEpoch.toNat < 2 ^ 64 - 1)
     (held : (getCurrentEpoch state).toNat < v.withdrawableEpoch.toNat) :
     after.balances.data[i]? = state.balances.data[i]? := by
-  obtain ⟨read, rest, next, pending, carried, -, -, -, folded, rfl⟩ :=
-    processPendingDeposits_postponed_epochs computed
-  have inside : i < state.validators.data.size := (Array.getElem?_eq_some_iff.mp found).1
-  have vAt : state.validators.data[i] = v := (Array.getElem?_eq_some_iff.mp found).2
-  let P : BeaconState preset fork → Prop := fun s =>
-    s.balances.data[i]? = state.balances.data[i]? ∧
-      ∃ suffix : List Validator, s.validators.data.toList = state.validators.data.toList ++ suffix
-  have final : P next := by
-    refine foldlM_ok_invariant_of_mem P (fun s d s' member ⟨bal, suffix, pre⟩ step => ?_)
-      ⟨rfl, [], by simp⟩ folded
-    have sizeV : state.validators.data.size ≤ s.validators.data.size := by
-      have := congrArg List.length pre
-      simp only [Array.length_toList, List.length_append] at this
-      omega
-    have get : ∀ j (hj : j < state.validators.data.size) (hs : j < s.validators.data.size),
-        s.validators.data[j] = state.validators.data[j] := by
-      intro j hj hs
-      have := congrArg (·[j]?) pre
-      rw [List.getElem?_append_left (by rw [Array.length_toList]; exact hj),
-        Array.getElem?_toList, Array.getElem?_toList, Array.getElem?_eq_getElem hs,
-        Array.getElem?_eq_getElem hj] at this
-      exact Option.some.inj this
-    -- The deposit does not go to position `i`: its key would find `v`, which is postponed.
-    have other : s.validators.data.findIdx? (·.pubkey == d.pubkey) ≠ some i := by
-      intro hit
-      obtain ⟨h, hitMatch, before⟩ := Array.findIdx?_eq_some_iff_getElem.mp hit
-      have atI : s.validators.data[i] = v := (get i inside h).trans vAt
-      have firstMatch : state.validators.data.find? (·.pubkey == d.pubkey) = some v := by
-        rw [← Array.find?_toList, List.find?_eq_some_iff_getElem]
-        refine ⟨atI ▸ hitMatch, i, by rw [Array.length_toList]; exact inside,
-          by simp [vAt], fun j hj => ?_⟩
-        have hjs : j < state.validators.data.size := by omega
-        have := before j hj
-        rw [get j hjs (by omega)] at this
-        simpa using this
-      have kept := (List.mem_filter.mp member).2
-      rw [firstMatch] at kept
-      simp only [Option.any_some, Bool.not_eq_true', Bool.and_eq_false_iff,
-        decide_eq_false_iff_not] at kept
-      omega
-    obtain ⟨bal', suffix', pre2⟩ := applyPendingDeposit_frame
-      (Nat.le_trans (show Fork.altair ≤ Fork.pectra by decide) electra) step
-      (Nat.lt_of_lt_of_le inside sizeV) other
-    exact ⟨bal'.trans bal, suffix ++ suffix', by rw [pre2, pre, List.append_assoc]⟩
-  exact final.1
+  obtain ⟨nextEpoch, churn, available, finalizedSlot, pass, nextOk, churnOk, availableOk,
+    finalizedOk, passed, -, balances, -, -⟩ :=
+    processPendingDeposits_pass computed
+  -- The pass reads the epoch after the current one.
+  have next := (addChecked_ok_iff.mp (mapError_ok_iff.mp nextOk)).2
+  have one : (1 : UInt64).toNat = 1 := rfl
+  rw [balances]
+  exact (passPendingDeposits_exited_balance (Nat.le_trans (by decide) electra) exited
+    (by omega) passed found).1
 
 end PinDrift.Internal
 

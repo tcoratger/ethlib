@@ -42,7 +42,7 @@ def Quiet (state : BeaconState preset fork) : Prop :=
     ∀ altair : .altair ≤ fork, ∀ flags ∈ (state.previousEpochParticipation altair).data, flags = 0
 
 /-- When no validator has signed, the signers hold at most the total active balance. -/
-theorem Quiet.signers (quiet : Quiet state) : SignersWithinActive state :=
+theorem Quiet.signers (quiet : Quiet state) : SignersWithinActive config state :=
   .of_quiet (fun before => ⟨quiet.2.1 before, quiet.1.1 before⟩)
     fun altair => ⟨quiet.2.2 altair, quiet.1.2 altair⟩
 
@@ -191,7 +191,7 @@ private theorem kept_of_eq {xs ys : Array ParticipationFlags} (same : ys = xs) :
   fun _ _ found => .inl (same ▸ found)
 
 /-- Each upgrade keeps the absence of signers, and of signers in the current epoch. -/
-private theorem upgradeNext_quiet {pre : ForkedBeaconState preset}
+theorem upgradeNext_quiet {pre : ForkedBeaconState preset}
     {post : {post : ForkedBeaconState preset // pre.fork < post.fork}}
     (computed : upgradeNext config checks pre = .ok post) :
     (QuietCurrent pre.state → QuietCurrent post.val.state) ∧
@@ -273,6 +273,12 @@ private theorem upgradeNext_quiet {pre : ForkedBeaconState preset}
     obtain ⟨after, afterOk, rfl⟩ := computed
     obtain rfl := upgradeToHeze_ok_iff.mp afterOk
     exact quiet_of_flags (fork := .glamsterdam) (fork' := .hegota) (by decide) (by decide)
+      (kept_of_eq rfl) (kept_of_eq rfl)
+  | hegota =>
+    simp only [upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at computed
+    obtain ⟨after, afterOk, rfl⟩ := computed
+    obtain ⟨_, _, _, _, _, -, -, -, -, -, rfl⟩ := upgradeToPq_ok_iff.mp afterOk
+    exact quiet_of_flags (fork := .hegota) (fork' := .pq) (by decide) (by decide)
       (kept_of_eq rfl) (kept_of_eq rfl)
   | _ => cases computed
 

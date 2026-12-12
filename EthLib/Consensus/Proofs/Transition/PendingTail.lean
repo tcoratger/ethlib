@@ -103,7 +103,7 @@ private theorem pendingTail_initiateValidatorExit {config : Config}
   obtain ⟨validator, found, unchanged | ⟨_, queued, _, _, queue, _, set⟩⟩ :=
     initiateValidatorExit_ok run
   · rw [unchanged.2]; exact tail
-  · have same := (exitEpochAndUpdateChurnAtFork_validators queue).1
+  · have same := (exitEpochAndUpdateChurnAtFork_validators_removed queue).1
     rw [setValidator_eq_setValidatorAt] at set
     have queuedFound : getValidatorAt queued index.toNat = .ok validator := by
       rw [← getValidator_eq_getValidatorAt, getValidator_of_validators_eq same]
@@ -131,7 +131,7 @@ private theorem pendingTail_slashValidator {config : Config}
 
 /-- A proposer slashing preserves the pending activation suffix. -/
 private theorem pendingTail_processProposerSlashing {config : Config} {checks : SignatureChecks}
-    {state after : BeaconState preset fork} {slashing : ProposerSlashing}
+    {state after : BeaconState preset fork} {slashing : ProposerSlashing _}
     {count : Nat} {epoch : Epoch}
     (run : processProposerSlashing config checks state slashing = .ok after)
     (tail : PendingTail count epoch state) : PendingTail count epoch after := by
@@ -291,7 +291,8 @@ private theorem pendingTail_processRegistryUpdates {config : Config}
 private theorem pendingTail_addValidator {state after : BeaconState preset fork}
     {count : Nat} {epoch : Epoch} {pubkey : Cryptography.Bls.BLSPubkey}
     {credentials : Bytes32} {amount : Gwei}
-    (run : addValidatorToRegistry state pubkey credentials amount = .ok after)
+    {extras : DepositExtras}
+    (run : addValidatorToRegistry state pubkey credentials amount extras = .ok after)
     (finite : epoch < FAR_FUTURE_EPOCH) (tail : PendingTail count epoch state) :
     PendingTail count epoch after := by
   have added := addValidatorToRegistry_validators_eq_push run
@@ -373,6 +374,15 @@ private theorem pendingTail_processWithdrawalRequest {config : Config}
   · exact pendingTail_initiateValidatorExit exited tail
   · exact pendingTail_of_validators
       (congrArg (·.data) (requestPartialWithdrawal_kept withdrawn).1) tail
+
+private theorem pendingTail_processVoluntaryExitRequest {config : Config}
+    {state after : BeaconState preset fork} {pq : .pq ≤ fork}
+    {request : VoluntaryExitRequest} {count : Nat} {epoch : Epoch}
+    (run : processVoluntaryExitRequest config state pq request = .ok after)
+    (tail : PendingTail count epoch state) : PendingTail count epoch after := by
+  rcases voluntaryExitRequest_cases run with rfl | ⟨_, _, _, exited⟩
+  · exact tail
+  · exact pendingTail_initiateValidatorExit exited tail
 
 /-- Switching credentials and queueing excess balance preserve pending activation fields. -/
 private theorem pendingTail_switchToCompoundingValidator
@@ -514,7 +524,8 @@ private theorem pendingTail_processBlock {config : Config} {checks : SignatureCh
         (fun _ tail => tail) (fun one two tail => two (one tail))
         (fun _ same tail => pendingTail_of_validators (congrArg (·.data) same) tail)
         (fun ok tail => pendingTail_processWithdrawalRequest ok tail)
-        (fun ok tail => pendingTail_processConsolidationRequest ok tail) ok)
+        (fun ok tail => pendingTail_processConsolidationRequest ok tail)
+        (fun ok tail => pendingTail_processVoluntaryExitRequest ok tail) ok)
       (fun headed tail => by
         obtain ⟨_, _, rfl⟩ := processBlockHeader_eq headed
         exact tail)

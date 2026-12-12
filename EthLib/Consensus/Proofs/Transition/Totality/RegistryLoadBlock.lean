@@ -112,7 +112,7 @@ private theorem loadKept_slashValidator {slashedIndex : ValidatorIndex}
   exact LoadKept.of_validators
 
 /-- A proposer slashing keeps the count. -/
-theorem loadKept_processProposerSlashing {slashing : ProposerSlashing}
+theorem loadKept_processProposerSlashing {slashing : ProposerSlashing _}
     (computed : processProposerSlashing config checks state slashing = .ok after) :
     LoadKept state after := by
   have slashed := slashValidator_of_processProposerSlashing computed
@@ -263,7 +263,9 @@ private theorem registryLoad_addPendingDeposit {electra : .pectra ≤ fork}
 
 /-- A new validator raises the count by one. -/
 private theorem registryLoad_addValidatorToRegistry {pubkey withdrawalCredentials amount}
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras =
+      .ok after) :
     registryLoad after = registryLoad state + 1 := by
   have size : after.validators.data.size = state.validators.data.size + 1 := by
     rw [addValidatorToRegistry_validators_eq_push computed, Array.size_push]
@@ -330,9 +332,12 @@ private theorem processDepositRequest_registryLoad_le {electra : .pectra ≤ for
     {request : DepositRequest}
     (computed : processDepositRequest state electra request = .ok after) :
     registryLoad after ≤ registryLoad state + 1 := by
-  obtain ⟨pushed, validators, -, -⟩ := processDepositRequest_ok computed
-  simp only [registryLoad, electra, ↓reduceDIte, pushed, validators, Array.size_push]
-  omega
+  obtain ⟨pushed | ⟨-, kept⟩, validators, -, -⟩ := processDepositRequest_ok computed
+  · simp only [registryLoad, electra, ↓reduceDIte, pushed, validators, Array.size_push]
+    omega
+  -- From PQ a deposit that its preregistration rejects keeps the queue.
+  · simp only [registryLoad, electra, ↓reduceDIte, kept, validators]
+    omega
 
 /-- Queueing the excess balance of a validator raises the count by at most one. -/
 private theorem queueExcessActiveBalance_registryLoad_le {electra : .pectra ≤ fork}
@@ -404,8 +409,9 @@ private theorem processParentExecutionPayload_registryLoad_le {gloas : .glamster
       ((body.parentExecutionRequests gloas).deposits.data.size +
         (body.parentExecutionRequests gloas).consolidations.data.size) := by
   rcases processParentExecutionPayload_ok computed with ⟨-, -, rfl⟩ |
-    ⟨-, settled, _, _, _, _, exited, _, settledOk, depositsOk, withdrawalsOk, consolidationsOk,
-      buildersOk, exitsOk, -, final⟩
+    ⟨-, settled, _, _, _, _, exited, validatorRegistrations, builderRegistrations,
+      validatorRecords, builderRecords, _, _, settledOk, depositsOk, withdrawalsOk,
+      consolidationsOk, buildersOk, exitsOk, -, -, requestedOk, -, final⟩
   · omega
   have zero : LoadKept state settled := by
     rw [settleParentPayment_eq settledOk]
@@ -417,13 +423,21 @@ private theorem processParentExecutionPayload_registryLoad_le {gloas : .glamster
   have three := foldlM_registryLoad_le
     (fun _ _ _ ok => processConsolidationRequest_registryLoad_le ok) _ consolidationsOk
   have four := (LoadKept.foldlM (fun _ _ _ ok => by
-    obtain ⟨_, rfl⟩ := processBuilderDepositRequest_builders ok
+    obtain ⟨_, _, rfl⟩ := processBuilderDepositRequest_builders ok
     exact LoadKept.of_validators) buildersOk).registryLoad_eq
   have five := (LoadKept.foldlM (fun _ _ _ ok => by
-    obtain ⟨_, rfl⟩ := processBuilderExitRequest_builders ok
+    obtain ⟨_, _, rfl⟩ := processBuilderExitRequest_builders ok
     exact LoadKept.of_validators) exitsOk).registryLoad_eq
+  -- From PQ the voluntary exits of validators follow the PQ registrations and preregistrations.
   have six : LoadKept exited after := by
     rw [final]
+    refine (LoadKept.of_validators (after := { exited with
+      validatorPqRegistrations := validatorRegistrations
+      builderPqRegistrations := builderRegistrations
+      validatorPreregistrations := validatorRecords
+      builderPreregistrations := builderRecords })).trans
+      ((processParentVoluntaryExits_rel LoadKept LoadKept.refl (fun one two => one.trans two)
+        loadKeptLaws.processVoluntaryExitRequest requestedOk).trans ?_)
     exact LoadKept.of_validators
   have seven := zero.registryLoad_eq
   have eight := six.registryLoad_eq

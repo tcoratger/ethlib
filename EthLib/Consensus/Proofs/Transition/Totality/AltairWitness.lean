@@ -26,6 +26,8 @@ def witnessKey : BLSPubkey := Signatures.pointToPubkey (G1.mul G1.generator 1)
 It is active from genesis with no exit set, and its effective balance is 32 ETH. -/
 def witnessValidator : Validator where
   pubkey := witnessKey
+  xmssPubkey := Validator.zeroXmssPubkey
+  vrfRoot := ZERO_HASH
   withdrawalCredentials := Vector.replicate 32 0
   effectiveBalance := 32 * 10 ^ 9
   slashed := false
@@ -109,6 +111,11 @@ def altairWitnessState : BeaconState Preset.mainnet .altair where
   latestExecutionPayloadBid := fun since => absurd since (by decide)
   payloadExpectedWithdrawals := fun since => absurd since (by decide)
   ptcWindow := fun since => absurd since (by decide)
+  validatorPqRegistrations := fun since => absurd since (by decide)
+  builderPqRegistrations := fun since => absurd since (by decide)
+  validatorPreregistrations := fun since => absurd since (by decide)
+  builderPreregistrations := fun since => absurd since (by decide)
+  aggregationCommitteeWindow := fun since => absurd since (by decide)
 
 /-- The key of the witness passes validation. -/
 theorem witnessKey_valid :
@@ -174,7 +181,11 @@ theorem runHolds_altairWitnessState :
         ⟨witness_quiet.2.2 altair, witness_quiet.1.2 altair⟩ }
   · refine ⟨?_, ?_, ?_, ?_, ?_, fun capella => (notCapella capella).elim,
       fun gloas => absurd gloas (by decide), fun electra => (notElectra electra).elim,
-      by unfold BeaconState.RegistryIndexable; rw [witness_validators]; decide⟩
+      by unfold BeaconState.RegistryIndexable; rw [witness_validators]; decide,
+      fun validator member => by
+        rw [witness_validators, Array.mem_singleton] at member
+        subst member
+        exact ⟨rfl, rfl⟩, fun gloas => absurd gloas (by decide)⟩
     · unfold BalancesMatch
       rw [witness_balances, witness_validators]
       rfl

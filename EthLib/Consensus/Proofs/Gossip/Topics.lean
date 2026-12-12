@@ -15,8 +15,7 @@ Properties of the gossip topics and of the subnets of messages.
 - Every subnet of a topic of a fork is below the number of subnets of its kind.
 - Each subnet that a message is sent on is below that number.
 - A node subscribes to as many attestation subnets as the configuration says.
-- The topics of Gloas are those of Fulu, then the four topics that Gloas adds.
-- The topics of Heze are those of Gloas, then the topic of inclusion lists.
+- The topics of Gloas and later forks are those of Fulu, then the four topics that Gloas adds.
 -/
 
 @[expose] public section
@@ -111,7 +110,7 @@ theorem parseTopic_topicString_name (digest : ForkDigest) (topic : GossipTopic) 
 /-- Every attestation subnet topic of a fork is below the number of attestation subnets. -/
 theorem gossipTopics_beaconAttestation {config : Config} {fork : Fork} {subnet : SubnetID}
     (member : .beaconAttestation subnet ∈ config.gossipTopics fork) :
-    subnet < config.ATTESTATION_SUBNET_COUNT := by
+    subnet < config.attestationSubnetCount fork := by
   unfold Config.gossipTopics at member
   -- Only the attestation subnets hold an attestation topic.
   simp only [subnetTopics, List.mem_append, List.mem_cons, List.mem_map, List.mem_range,
@@ -121,43 +120,33 @@ theorem gossipTopics_beaconAttestation {config : Config} {fork : Fork} {subnet :
     exact Base.Uint64.toUInt64_lt_of_lt lt
   all_goals simp [GossipTopic.gloasTopics] at other
 
-/-- The topics of Gloas are those of Fulu, then the four topics that Gloas adds. -/
+/-- From Gloas, the topics are those of Fulu, then the four topics that Gloas adds.
+
+The fork is before PQ, whose topics differ. -/
 theorem gossipTopics_gloas {config : Config} {fork : Fork} (gloas : .glamsterdam ≤ fork)
-    (beforeHeze : fork < .hegota) :
+    (beforePq : fork < .pq) :
     config.gossipTopics fork = config.gossipTopics .fusaka ++ GossipTopic.gloasTopics := by
-  have notHeze : ¬ (.hegota ≤ fork) := Nat.not_le_of_lt beforeHeze
   have altair : Fork.altair ≤ fork := Nat.le_trans (by decide) gloas
   have shapella : Fork.shapella ≤ fork := Nat.le_trans (by decide) gloas
   have fusaka : Fork.fusaka ≤ fork := Nat.le_trans (by decide) gloas
   have blobs : config.blobSidecarSubnetCount fork = config.blobSidecarSubnetCount .fusaka := by
     simp (config := { decide := true }) [Config.blobSidecarSubnetCount, fusaka]
-  simp only [Config.gossipTopics, notHeze, altair, shapella, fusaka, gloas, blobs,
+  have notPq : ¬ (.pq ≤ fork) := Nat.not_le_of_lt beforePq
+  have subnets : config.attestationSubnetCount fork = config.attestationSubnetCount .fusaka := by
+    simp (config := { decide := true }) [Config.attestationSubnetCount, notPq]
+  simp only [Config.gossipTopics, altair, shapella, fusaka, gloas, blobs, subnets, beforePq,
     ↓reduceIte, List.append_assoc]
-  simp (config := { decide := true }) [List.append_assoc]
+  simp +decide [List.append_assoc]
 
-/-- The topics of Heze are those of Gloas, then the topic of inclusion lists. -/
-theorem gossipTopics_heze {config : Config} {fork : Fork} (heze : .hegota ≤ fork) :
-    config.gossipTopics fork = config.gossipTopics .glamsterdam ++ [.inclusionList] := by
-  have altair : Fork.altair ≤ fork := Nat.le_trans (by decide) heze
-  have shapella : Fork.shapella ≤ fork := Nat.le_trans (by decide) heze
-  have fusaka : Fork.fusaka ≤ fork := Nat.le_trans (by decide) heze
-  have gloas : Fork.glamsterdam ≤ fork := Nat.le_trans (by decide) heze
-  have blobs :
-      config.blobSidecarSubnetCount fork = config.blobSidecarSubnetCount .glamsterdam := by
-    simp (config := { decide := true }) [Config.blobSidecarSubnetCount, fusaka]
-  simp only [Config.gossipTopics, heze, altair, shapella, fusaka, gloas, blobs,
-    ↓reduceIte, List.append_assoc]
-  simp (config := { decide := true }) [List.append_assoc]
-
-/-- An attestation is sent on a subnet below the number of attestation subnets. -/
-theorem computeSubnetForAttestation_lt {preset : Preset} {config : Config}
+/-- An attestation is sent on a subnet below the number of attestation subnets of its fork. -/
+theorem computeSubnetForAttestation_lt {preset : Preset} {config : Config} {fork : Fork}
     {committeesPerSlot : UInt64} {slot : Slot} {committeeIndex : CommitteeIndex}
     {subnet : SubnetID}
-    (computed : computeSubnetForAttestation preset config committeesPerSlot slot committeeIndex =
-      .ok subnet) :
-    subnet < config.ATTESTATION_SUBNET_COUNT := by
+    (computed : computeSubnetForAttestation preset config fork committeesPerSlot slot
+      committeeIndex = .ok subnet) :
+    subnet < config.attestationSubnetCount fork := by
   unfold computeSubnetForAttestation at computed
-  by_cases zero : config.ATTESTATION_SUBNET_COUNT = 0
+  by_cases zero : config.attestationSubnetCount fork = 0
   · simp [zero, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at computed
   · simp only [zero, ite_false, bind, Except.bind, Except.mapError, pure, Except.pure] at computed
     repeat' split at computed
@@ -202,26 +191,33 @@ theorem computeShuffledIndex_bounded (preset : Preset) :
 /--
 A node gets the subnets per node, each below the number of attestation subnets.
 
-The counts must be positive, and the prefix must have at most 40 bits.
+Both numbers are those of the fork of the epoch.
+
+The number of subnets of that fork and `EPOCHS_PER_SUBNET_SUBSCRIPTION` must not be 0.
+
+The prefix must have at most 40 bits.
 
 The epoch must leave room for one subscription period.
 
-The subnets per node must be at most 2^63.
+The subnets per node of that fork must be at most 2^63.
 -/
 theorem computeSubscribedSubnets_ok {preset : Preset} {config : Config}
     {nodeId : NodeID} {epoch : Epoch}
-    (count : config.ATTESTATION_SUBNET_COUNT ≠ 0)
+    (count : config.attestationSubnetCount (config.consensusForkAtEpoch epoch) ≠ 0)
     (epochs : config.EPOCHS_PER_SUBNET_SUBSCRIPTION ≠ 0)
-    (bits : Serialization.Ssz.depthFor config.ATTESTATION_SUBNET_COUNT.toNat +
-      config.ATTESTATION_SUBNET_EXTRA_BITS.toNat ≤ 40)
+    (bits :
+      Serialization.Ssz.depthFor
+          (config.attestationSubnetCount (config.consensusForkAtEpoch epoch)).toNat +
+        config.ATTESTATION_SUBNET_EXTRA_BITS.toNat ≤ 40)
     (period : epoch.toNat + config.EPOCHS_PER_SUBNET_SUBSCRIPTION.toNat ≤ 2 ^ 64)
-    (perNode : config.SUBNETS_PER_NODE.toNat ≤ 2 ^ 63) :
+    (perNode : (config.subnetsPerNode (config.consensusForkAtEpoch epoch)).toNat ≤ 2 ^ 63) :
     ∃ subnets, computeSubscribedSubnets preset config nodeId epoch = .ok subnets ∧
-      subnets.length = config.SUBNETS_PER_NODE.toNat ∧
-      ∀ subnet ∈ subnets, subnet < config.ATTESTATION_SUBNET_COUNT := by
+      subnets.length = (config.subnetsPerNode (config.consensusForkAtEpoch epoch)).toNat ∧
+      ∀ subnet ∈ subnets,
+        subnet < config.attestationSubnetCount (config.consensusForkAtEpoch epoch) := by
   obtain ⟨subnets, chosen⟩ := Networking.Proofs.Gossip.Subnet.computeSubscribedSubnets_exists
-    (config := config.toSubnetParameters) (nodeId := nodeId) (epoch := epoch)
-    count epochs (by omega) period
+    (config := config.subnetParametersAt epoch) (nodeId := nodeId) (epoch := epoch)
+    count epochs (by simp only [Config.subnetParametersAt]; omega) period
     (fun i n seed lt fits => computeShuffledIndex_bounded preset i n seed lt
       (Nat.le_trans fits (Nat.pow_le_pow_right (by decide) bits)))
     perNode

@@ -7,9 +7,11 @@ import EthLib.Consensus.Proofs.Transition.ParentPayload
 /-!
 # Proofs: the honest block within the limits on a block
 
-The honest block of the liveness model carries no slashing and no request, and from Fulu no deposit.
+The honest block of the liveness model carries no slashing, and before PQ no request.
 
-So it is within limits that bound its deposits, and from Fulu within any limits.
+From Fulu it carries no deposit.
+
+So before PQ it is within limits that bound its deposits, and from Fulu within any limits.
 -/
 
 @[expose] public section
@@ -21,31 +23,34 @@ open Base Cryptography.Bls
 variable {preset : Preset} {config : Config}
 
 variable {fork : Fork} {state : BeaconState preset fork} {key : Signatures.SecretKey}
-  {block : BeaconBlock preset fork}
+  {vrfSeed : Bytes32} {block : BeaconBlock preset fork}
 
 /-- An honest block names no validator in a slashing. -/
-theorem HonestBlock.blockSlashingCount_eq_zero (honest : HonestBlock config state key block) :
+theorem HonestBlock.blockSlashingCount_eq_zero
+    (honest : HonestBlock config state key vrfSeed block) :
     blockSlashingCount block.body = 0 := by
   simp [blockSlashingCount, honest.proposerSlashings, honest.attesterSlashings]
 
-/-- An honest block carries no withdrawal request.
+/-- Before PQ, an honest block carries no withdrawal request.
 
 From Gloas the requests are those of the payload of its parent, and it carries none of them. -/
-theorem HonestBlock.blockWithdrawalRequests_eq_nil (honest : HonestBlock config state key block) :
-    blockWithdrawalRequests block.body = [] := by
+theorem HonestBlock.blockWithdrawalRequests_eq_nil
+    (honest : HonestBlock config state key vrfSeed block)
+    (beforePq : fork < .pq) : blockWithdrawalRequests block.body = [] := by
   unfold blockWithdrawalRequests
   split
   · rename_i gloas
-    obtain ⟨-, withdrawals, -⟩ := ExecutionRequests.isEmpty_iff.mp (honest.parentRequests gloas)
+    obtain ⟨-, withdrawals, -⟩ :=
+      ExecutionRequests.isEmpty_iff.mp (honest.parentRequests gloas (.inl beforePq))
     simp [withdrawals]
   · split
     · rename_i gloas electra
       simp [(honest.requests ⟨electra, Nat.lt_of_not_le gloas⟩).2.1]
     · rfl
 
-/-- An honest block runs no deposit request and no consolidation request. -/
-theorem HonestBlock.blockRequestCount_eq_zero (honest : HonestBlock config state key block) :
-    blockRequestCount block.body = 0 := by
+/-- Before PQ, an honest block runs no deposit request and no consolidation request. -/
+theorem HonestBlock.blockRequestCount_eq_zero (honest : HonestBlock config state key vrfSeed block)
+    (beforePq : fork < .pq) : blockRequestCount block.body = 0 := by
   unfold blockRequestCount
   split
   · rename_i electra
@@ -53,13 +58,14 @@ theorem HonestBlock.blockRequestCount_eq_zero (honest : HonestBlock config state
   · split
     · rename_i gloas
       obtain ⟨deposits, -, consolidations, -⟩ :=
-        ExecutionRequests.isEmpty_iff.mp (honest.parentRequests gloas)
+        ExecutionRequests.isEmpty_iff.mp (honest.parentRequests gloas (.inl beforePq))
       simp [deposits, consolidations]
     · rfl
 
-/-- From Fulu, an honest block brings in no Gwei of deposits. -/
+/-- From Fulu and before PQ, an honest block brings in no Gwei of deposits. -/
 theorem HonestBlock.blockDepositAmount_eq_zero_of_fusaka
-    (honest : HonestBlock config state key block) (fulu : .fusaka ≤ fork) :
+    (honest : HonestBlock config state key vrfSeed block) (fulu : .fusaka ≤ fork)
+    (beforePq : fork < .pq) :
     blockDepositAmount block.body = 0 := by
   have electra : Fork.pectra ≤ fork := Nat.le_trans (by decide) fulu
   unfold blockDepositAmount
@@ -74,14 +80,15 @@ theorem HonestBlock.blockDepositAmount_eq_zero_of_fusaka
   -- It carries no deposit request, of its own payload or of the payload of its parent.
   split
   · rename_i gloas
-    obtain ⟨deposits, -⟩ := ExecutionRequests.isEmpty_iff.mp (honest.parentRequests gloas)
+    obtain ⟨deposits, -⟩ :=
+      ExecutionRequests.isEmpty_iff.mp (honest.parentRequests gloas (.inl beforePq))
     simp [deposits]
   · rename_i gloas
     simp [(honest.requests ⟨electra, Nat.lt_of_not_le gloas⟩).1]
 
 /-- From Fulu, an honest block applies no deposit of the deposit contract. -/
 theorem HonestBlock.blockDepositCount_eq_zero_of_fusaka
-    (honest : HonestBlock config state key block) (fulu : .fusaka ≤ fork) :
+    (honest : HonestBlock config state key vrfSeed block) (fulu : .fusaka ≤ fork) :
     blockDepositCount block.body = 0 := by
   unfold blockDepositCount
   split
@@ -89,15 +96,15 @@ theorem HonestBlock.blockDepositCount_eq_zero_of_fusaka
     simp [honest.deposits_eq_empty_of_fusaka fulu (Nat.lt_trans before (by decide))]
   · rfl
 
-/-- An honest block is within limits that bound its deposits.
+/-- Before PQ, an honest block is within limits that bound its deposits.
 
 It assumes that the limits bound the Gwei of its deposits and their count.
 
 It assumes that the limit on the load is at least that count, or twice it from Electra.
 
 Its slashings and its withdrawal requests meet any limit. -/
-theorem HonestBlock.blockBounded_of_deposits (honest : HonestBlock config state key block)
-    {limits : BlockLimits}
+theorem HonestBlock.blockBounded_of_deposits (honest : HonestBlock config state key vrfSeed block)
+    (beforePq : fork < .pq) {limits : BlockLimits}
     (gwei : blockDepositAmount block.body ≤ limits.deposits)
     (joins : blockDepositCount block.body ≤ limits.joins)
     (load : (if .pectra ≤ fork then 2 else 1) * blockDepositCount block.body ≤ limits.load) :
@@ -105,48 +112,52 @@ theorem HonestBlock.blockBounded_of_deposits (honest : HonestBlock config state 
   refine ⟨gwei, joins, ?_, ?_, ?_⟩
   -- The load counts each deposit once, or twice from Electra, and the block runs no request.
   · unfold blockLoadBound
-    rw [honest.blockRequestCount_eq_zero, Nat.add_zero]
+    rw [honest.blockRequestCount_eq_zero beforePq, Nat.add_zero]
     exact load
   · rw [honest.blockSlashingCount_eq_zero]
     exact Nat.zero_le _
-  · rw [honest.blockWithdrawalRequests_eq_nil]
+  · rw [honest.blockWithdrawalRequests_eq_nil beforePq]
     exact Nat.zero_le _
 
-/-- An honest block is within limits that leave room for the deposits of one block.
+/-- Before PQ, an honest block is within limits that leave room for the deposits of one block.
 
 It assumes that the limits bound the Gwei of its deposits.
 
 It assumes that they allow `MAX_DEPOSITS` deposits, and a load of twice that.
 
 The load of the block is at most twice its deposits, and before Electra it is their count. -/
-theorem HonestBlock.blockBounded (honest : HonestBlock config state key block)
-    {limits : BlockLimits}
+theorem HonestBlock.blockBounded (honest : HonestBlock config state key vrfSeed block)
+    (beforePq : fork < .pq) {limits : BlockLimits}
     (gwei : blockDepositAmount block.body ≤ limits.deposits)
     (joins : preset.MAX_DEPOSITS.toNat ≤ limits.joins)
     (load : 2 * preset.MAX_DEPOSITS.toNat ≤ limits.load) :
     BlockBounded limits block.body :=
-  honest.blockBounded_of_deposits gwei
+  honest.blockBounded_of_deposits beforePq gwei
     (Nat.le_trans (blockDepositCount_le block.body) joins)
     (Nat.le_trans
       (Nat.mul_le_mul (by split <;> decide) (blockDepositCount_le block.body)) load)
 
-/-- From Fulu, an honest block is within any limits. -/
-theorem HonestBlock.blockBounded_of_fusaka (honest : HonestBlock config state key block)
-    (fulu : .fusaka ≤ fork) (limits : BlockLimits) : BlockBounded limits block.body :=
-  honest.blockBounded_of_deposits
-    (by rw [honest.blockDepositAmount_eq_zero_of_fusaka fulu]; exact Nat.zero_le _)
+/-- From Fulu and before PQ, an honest block is within any limits. -/
+theorem HonestBlock.blockBounded_of_fusaka (honest : HonestBlock config state key vrfSeed block)
+    (fulu : .fusaka ≤ fork) (beforePq : fork < .pq) (limits : BlockLimits) :
+    BlockBounded limits block.body :=
+  honest.blockBounded_of_deposits beforePq
+    (by rw [honest.blockDepositAmount_eq_zero_of_fusaka fulu beforePq]; exact Nat.zero_le _)
     (by rw [honest.blockDepositCount_eq_zero_of_fusaka fulu]; exact Nat.zero_le _)
     (by rw [honest.blockDepositCount_eq_zero_of_fusaka fulu]; exact Nat.zero_le _)
 
-/-- From Fulu, an honest block spends nothing: it brings in no deposit and raises no load. -/
-theorem HonestBlock.blockSpend_eq_zero_of_fusaka (honest : HonestBlock config state key block)
-    (fulu : .fusaka ≤ fork) : blockSpend block.body = 0 := by
+/-- From Fulu and before PQ, an honest block spends nothing.
+
+It brings in no deposit and raises no load. -/
+theorem HonestBlock.blockSpend_eq_zero_of_fusaka
+    (honest : HonestBlock config state key vrfSeed block)
+    (fulu : .fusaka ≤ fork) (beforePq : fork < .pq) : blockSpend block.body = 0 := by
   have load : blockLoadBound block.body = 0 := by
     unfold blockLoadBound
-    rw [honest.blockRequestCount_eq_zero, honest.blockDepositCount_eq_zero_of_fusaka fulu,
+    rw [honest.blockRequestCount_eq_zero beforePq, honest.blockDepositCount_eq_zero_of_fusaka fulu,
       Nat.mul_zero]
   unfold blockSpend
-  rw [honest.blockDepositAmount_eq_zero_of_fusaka fulu, load]
+  rw [honest.blockDepositAmount_eq_zero_of_fusaka fulu beforePq, load]
   rfl
 
 end EthLib.Consensus

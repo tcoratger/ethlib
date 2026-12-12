@@ -37,9 +37,12 @@ The sets are read at a state that a chain reaches from the end of the run.
 
 It assumes each charge is at most `big`, and the exit churn at each step start at most `exitCap`.
 
-It assumes each consolidation churn it reads is at most `cap`, and 64-bit positions at the end. -/
+It assumes each consolidation churn it reads is at most `cap`, and 64-bit positions at the end.
+
+The state of the sets is before PQ. -/
 theorem stake_sdiff_activeSetAt_le_of_rates {x forked last : ForkedBeaconState preset}
     (toLast : Relation.ReflTransGen (ChainStep config checks) forked last)
+    (beforePq : last.fork < .pq)
     (tail : Run config checks x forked)
     (electra : .pectra ≤ x.fork)
     -- An epoch has at least two slots, so the epoch after the current one is not the far future.
@@ -81,10 +84,12 @@ theorem stake_sdiff_activeSetAt_le_of_rates {x forked last : ForkedBeaconState p
   -- The chain from the end of the run keeps the activity of both epochs.
   have same (e : Epoch) (near : e.toNat ≤ (getCurrentEpoch forked.state).toNat + 1) :
       activeSetAt last.state e.toNat = activeSetAt forked.state e.toNat :=
-    (activeSetAt_eq_of_chainSteps .refl toLast (le_activityFixedEpoch maxLookahead near)).symm
+    (activeSetAt_eq_of_chainSteps .refl toLast (.refl _) (.of_lt_pq beforePq)
+      (le_activityFixedEpoch maxLookahead near)).symm
   rw [← next, same epoch (by omega), same (epoch + 1) (by omega), activeSetAt_toNat,
     activeSetAt_toNat]
-  exact DirectSafety.stake_sdiff_getActiveValidatorIndices_le_of_rates tail electra exitCap cap big
+  exact DirectSafety.stake_sdiff_getActiveValidatorIndices_le_of_rates tail electra
+    (Nat.lt_of_le_of_lt (fork_le_of_chainSteps toLast) beforePq) exitCap cap big
     indexable exitRates rates bounded next (fun far => by rw [far] at next; omega)
 
 /-- Before Gloas, a run from Electra bounds the slack of a recent checkpoint at its end.
@@ -93,9 +98,12 @@ The slack is the stake of the validators active in the epoch and not in the next
 
 The sets are read at a state that a chain reaches from the end of the run.
 
-Each charge of the run must be at most `big`. -/
+Each charge of the run must be at most `big`.
+
+The state of the sets is before PQ. -/
 theorem stake_sdiff_activeSetAt_le_of_run {x forked last : ForkedBeaconState preset}
     (toLast : Relation.ReflTransGen (ChainStep config checks) forked last)
+    (beforePq : last.fork < .pq)
     (tail : Run config checks x forked)
     (electra : .pectra ≤ x.fork) (early : forked.fork < .glamsterdam)
     -- An epoch has at least two slots, so the epoch after the current one is not the far future.
@@ -120,7 +128,7 @@ theorem stake_sdiff_activeSetAt_le_of_run {x forked last : ForkedBeaconState pre
               old.exitEpoch.toNat = (epoch + 1).toNat) +
       tail.departureAllowance electra config.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT.toNat cap
         big (epoch + 1).toNat :=
-  stake_sdiff_activeSetAt_le_of_rates toLast tail electra twoSlots maxLookahead
+  stake_sdiff_activeSetAt_le_of_rates toLast beforePq tail electra twoSlots maxLookahead
     config.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT.toNat cap big
     (BeaconState.RegistryWithinLimit.indexable (forked.state.validators.size_le early))
     (tail.exitChurn_le_of_lt_glamsterdam early) rates bounded recent
@@ -133,11 +141,14 @@ Any run from Electra to that state, with each exit churn at most `exitCap`, boun
 
 It also assumes 64-bit registry positions at that state.
 
-It also assumes each consolidation churn at most `cap` and each charge at most `big`. -/
+It also assumes each consolidation churn at most `cap` and each charge at most `big`.
+
+The last state is before PQ. -/
 theorem slack_le_of_mem_justifyingBalances_of_rates {β : Type*} {block : Root → β}
     {first last : ForkedBeaconState preset} {c : Models.Ffg.Checkpoint β}
     {weights : ValidatorIndex → ℕ}
     (member : weights ∈ justifyingBalances config checks block first last c)
+    (beforePq : last.fork < .pq)
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (maxLookahead : 1 ≤ preset.MAX_SEED_LOOKAHEAD.toNat) :
     ∃ forked, Relation.ReflTransGen (ChainStep config checks) first forked ∧
@@ -173,18 +184,21 @@ theorem slack_le_of_mem_justifyingBalances_of_rates {β : Type*} {block : Root �
   refine ⟨forked, toForked, rfl, epoch, recent, epochEq, ?_⟩
   intro x tail electra exitCap cap big indexable exitRates rates bounded
   rw [epochEq]
-  exact stake_sdiff_activeSetAt_le_of_rates (.head step toLast) tail electra twoSlots
+  exact stake_sdiff_activeSetAt_le_of_rates (.head step toLast) beforePq tail electra twoSlots
     maxLookahead exitCap cap big indexable exitRates rates bounded recent
 
 /-- Before Gloas, departures bound the slack of a checkpoint along a chain under each weight.
 
 Each weight is the effective balances of a state whose epoch step may justify the checkpoint.
 
-Any run from Electra to that state bounds the slack under it by its departures. -/
+Any run from Electra to that state bounds the slack under it by its departures.
+
+The last state is before PQ. -/
 theorem slack_le_of_mem_justifyingBalances {β : Type*} {block : Root → β}
     {first last : ForkedBeaconState preset} {c : Models.Ffg.Checkpoint β}
     {weights : ValidatorIndex → ℕ}
     (member : weights ∈ justifyingBalances config checks block first last c)
+    (beforePq : last.fork < .pq)
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (maxLookahead : 1 ≤ preset.MAX_SEED_LOOKAHEAD.toNat) :
     ∃ forked, Relation.ReflTransGen (ChainStep config checks) first forked ∧
@@ -209,7 +223,7 @@ theorem slack_le_of_mem_justifyingBalances {β : Type*} {block : Root → β}
             tail.departureAllowance electra config.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT.toNat
               cap big (epoch + 1).toNat := by
   obtain ⟨forked, reach, rfl, epoch, recent, epochEq, bound⟩ :=
-    slack_le_of_mem_justifyingBalances_of_rates member twoSlots maxLookahead
+    slack_le_of_mem_justifyingBalances_of_rates member beforePq twoSlots maxLookahead
   refine ⟨forked, reach, rfl, epoch, recent, epochEq, ?_⟩
   intro x tail electra early cap big rates bounded
   exact bound tail electra config.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT.toNat cap big

@@ -69,7 +69,7 @@ private theorem kept_exit {index : ValidatorIndex}
     (ok : initiateValidatorExit config s index = .ok t) : Kept s t := by
   obtain ⟨_, _, ⟨_, rfl⟩ | ⟨_, _, _, _, queue, _, set⟩⟩ := initiateValidatorExit_ok ok
   · rfl
-  · exact (kept_setValidator set).trans (kept_exitEpochAndUpdateChurnAtFork queue)
+  · exact ((kept_setValidator set).trans (kept_exitEpochAndUpdateChurnAtFork queue) :)
 
 /-- The epoch steps keep the deposit balance to consume. -/
 theorem depositCarryLaws : EpochStepLaws (fork := fork) (preset := preset)
@@ -91,6 +91,8 @@ theorem depositCarryLaws : EpochStepLaws (fork := fork) (preset := preset)
   syncCommittees _ _ _ := rfl
   proposerLookahead _ _ := rfl
   ptcWindow _ _ := rfl
+  aggregationWindow _ _ := rfl
+  preregistrations _ _ _ := rfl
 
 /-- Every epoch stage other than the pending deposits keeps the deposit balance to consume. -/
 theorem EpochStage.Edge.depositCarry {stage : EpochStage}
@@ -150,13 +152,16 @@ private theorem kept_upgradeNext {s : ForkedBeaconState preset}
       Except.ok.injEq] at upgraded
     obtain ⟨_, _, rfl⟩ := upgraded
     rfl
-  -- Onboarding the builders at Gloas leaves the carry alone, and Heze carries every field.
+  -- Onboarding the builders at Gloas leaves the carry alone, and Heze and PQ carry it.
   · obtain ⟨_, upgraded, rfl⟩ := ok
     simp only [show Fork.pectra ≤ .glamsterdam from by decide,
       show Fork.pectra ≤ .fusaka from by decide, ↓reduceDIte]
     rw [(upgradeToGloas_kept upgraded).2.2]
   · obtain ⟨_, upgraded, rfl⟩ := ok
     obtain rfl := upgradeToHeze_ok_iff.mp upgraded
+    rfl
+  · obtain ⟨_, upgraded, rfl⟩ := ok
+    obtain ⟨_, _, _, _, _, -, -, -, -, -, rfl⟩ := upgradeToPq_ok_iff.mp upgraded
     rfl
 
 /-- The upgrades of a slot keep the deposit carry, at every fork. -/

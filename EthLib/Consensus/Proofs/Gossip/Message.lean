@@ -23,8 +23,8 @@ namespace EthLib.Consensus
 open Base Networking.Gossip Cryptography.Kzg
 
 variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureChecks}
-  {setup : TrustedSetup} {blockHashOf : BlockHashOf preset fork} {seen : Seen} {store : Store preset
-      fork} {statuses : PayloadStatuses}
+  {setup : TrustedSetup} {blockHashOf : BlockHashOf preset fork} {seen : Seen}
+  {store : Store preset} {statuses : PayloadStatuses}
   {currentTimeMs : UInt64} {message : GossipMessage preset fork}
 
 /-- The outcome of the dispatch is the outcome of the validator of the topic. -/
@@ -98,7 +98,7 @@ theorem GossipMessage.recordSeen_of_accept
     | some attester =>
       refine ⟨seen.recordAttestation attestation.data.target.epoch attester, ?_⟩
       simp only [GossipMessage.recordSeen, beaconAttestationAttester, head, bind, Except.bind]
-      cases h : getBeaconCommittee state attestation.data.slot attestation.data.index with
+      cases h : getBeaconCommittee config state attestation.data.slot attestation.data.index with
       | error e => rw [h] at committeeOf; cases committeeOf
       | ok c =>
         rw [h] at committeeOf
@@ -132,8 +132,8 @@ theorem validateGossipMessage_eq_error {e : ForkChoiceError}
     (failed : validateGossipMessage config checks setup blockHashOf seen store statuses
         currentTimeMs
       message = .error e) :
-    message.validate config checks setup blockHashOf seen store statuses currentTimeMs = .error e :=
-        by
+    message.validate config checks setup blockHashOf seen store statuses currentTimeMs =
+      .error e := by
   unfold validateGossipMessage at failed
   cases validated : message.validate config checks setup blockHashOf seen store statuses
       currentTimeMs with

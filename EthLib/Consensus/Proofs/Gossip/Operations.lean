@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Consensus.Gossip.Operations
+public import EthLib.Consensus.Proofs.Transition.AttesterSlashingEpoch
 public import EthLib.Networking.Proofs.Gossip.Validation
 
 /-!
@@ -22,7 +23,7 @@ namespace EthLib.Consensus
 open Base Uint64 Networking.Gossip Networking.Gossip.ValidationResult
 
 variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureChecks}
-  {seen : Seen} {store : Store preset fork} {currentTimeMs : UInt64}
+  {seen : Seen} {store : Store preset} {currentTimeMs : UInt64}
   {state : BeaconState preset fork}
 
 /-- A set of seen keys answers false for a key exactly when the key is not in it. -/
@@ -40,13 +41,13 @@ variable {signed : SignedVoluntaryExit} {future : Bool} {validator : Validator}
 /-- An exit whose validator has a valid exit already is ignored. -/
 theorem validateVoluntaryExit_of_seen
     (known : signed.message.validatorIndex ∈ seen.voluntaryExitIndices) :
-    validateVoluntaryExit config checks seen store signed currentTimeMs =
+    validateVoluntaryExit config fork checks seen store signed currentTimeMs =
       .ok (.ignore "already seen voluntary exit for this validator") := by
   simp [validateVoluntaryExit, seenKeys_contains_eq_false, known, pure, Except.pure]
 
 /-- A valid exit records its validator, so the same exit is then ignored. -/
 theorem validateVoluntaryExit_recordVoluntaryExit :
-    validateVoluntaryExit config checks (seen.recordVoluntaryExit signed) store signed
+    validateVoluntaryExit config fork checks (seen.recordVoluntaryExit signed) store signed
         currentTimeMs =
       .ok (.ignore "already seen voluntary exit for this validator") :=
   validateVoluntaryExit_of_seen (by simp [Seen.recordVoluntaryExit])
@@ -56,9 +57,9 @@ theorem validateVoluntaryExit_recordVoluntaryExit :
 That check comes after the checks of the seen keys and of the clock. -/
 theorem validateVoluntaryExit_of_missing
     (clock : store.isFutureEpoch config signed.message.epoch currentTimeMs = .ok future)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (missing : state.validators.data[signed.message.validatorIndex.toNat]? = none) :
-    validateVoluntaryExit config checks seen store signed currentTimeMs =
+    validateVoluntaryExit config fork checks seen store signed currentTimeMs =
       .ok ((ignoreUnless (!seen.voluntaryExitIndices.contains signed.message.validatorIndex)
           "already seen voluntary exit for this validator").andThen fun _ =>
         (ignoreUnless (!future) "voluntary exit epoch is in the future").andThen fun _ =>
@@ -73,13 +74,13 @@ It holds once the clock, head state, eligible epoch, pending balance and signatu
 -/
 theorem validateVoluntaryExit_eq
     (clock : store.isFutureEpoch config signed.message.epoch currentTimeMs = .ok future)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[signed.message.validatorIndex.toNat]? = some validator)
     (sum : addChecked validator.activationEpoch config.SHARD_COMMITTEE_PERIOD = .ok eligible)
     (owed : pendingBalanceToWithdraw state signed.message.validatorIndex = .ok pending)
     (signature : isValidVoluntaryExitSignature config checks state validator.pubkey signed =
       .ok valid) :
-    validateVoluntaryExit config checks seen store signed currentTimeMs =
+    validateVoluntaryExit config fork checks seen store signed currentTimeMs =
       .ok ((ignoreUnless (!seen.voluntaryExitIndices.contains signed.message.validatorIndex)
           "already seen voluntary exit for this validator").andThen fun _ =>
         (ignoreUnless (!future) "voluntary exit epoch is in the future").andThen fun _ =>
@@ -105,13 +106,13 @@ Or its validator is active and has been active long enough, but has a pending pa
 -/
 theorem validateVoluntaryExit_ignored
     (clock : store.isFutureEpoch config signed.message.epoch currentTimeMs = .ok future)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[signed.message.validatorIndex.toNat]? = some validator)
     (sum : addChecked validator.activationEpoch config.SHARD_COMMITTEE_PERIOD = .ok eligible)
     (owed : pendingBalanceToWithdraw state signed.message.validatorIndex = .ok pending)
     (signature : isValidVoluntaryExitSignature config checks state validator.pubkey signed =
       .ok valid) :
-    (∃ reason, validateVoluntaryExit config checks seen store signed currentTimeMs =
+    (∃ reason, validateVoluntaryExit config fork checks seen store signed currentTimeMs =
         .ok (.ignore reason)) ↔
       signed.message.validatorIndex ∈ seen.voluntaryExitIndices ∨
         future = true ∨ validator.exitEpoch ≠ FAR_FUTURE_EPOCH ∨
@@ -126,13 +127,13 @@ theorem validateVoluntaryExit_ignored
 /-- Once its inputs are computed, an exit is valid exactly when every check passes. -/
 theorem validateVoluntaryExit_eq_accept
     (clock : store.isFutureEpoch config signed.message.epoch currentTimeMs = .ok future)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[signed.message.validatorIndex.toNat]? = some validator)
     (sum : addChecked validator.activationEpoch config.SHARD_COMMITTEE_PERIOD = .ok eligible)
     (owed : pendingBalanceToWithdraw state signed.message.validatorIndex = .ok pending)
     (signature : isValidVoluntaryExitSignature config checks state validator.pubkey signed =
       .ok valid) :
-    validateVoluntaryExit config checks seen store signed currentTimeMs = .ok accept ↔
+    validateVoluntaryExit config fork checks seen store signed currentTimeMs = .ok accept ↔
       signed.message.validatorIndex ∉ seen.voluntaryExitIndices ∧
         future = false ∧ validator.exitEpoch = FAR_FUTURE_EPOCH ∧
         isActiveValidator validator (getCurrentEpoch state) = true ∧
@@ -149,7 +150,7 @@ end VoluntaryExit
 
 section ProposerSlashing
 
-variable {slashing : ProposerSlashing} {proposer : Validator} {valid1 valid2 : Bool}
+variable {slashing : ProposerSlashing fork} {proposer : Validator} {valid1 valid2 : Bool}
 
 /-- A slashing of a proposer that has a valid slashing already is ignored. -/
 theorem validateProposerSlashing_of_seen
@@ -167,12 +168,12 @@ theorem validateProposerSlashing_recordProposerSlashing :
 /-- The outcome of a proposer slashing is its chain of checks, in order.
 
 This holds once the head state and both signatures are computed. -/
-theorem validateProposerSlashing_eq (head : store.headState config = .ok state)
+theorem validateProposerSlashing_eq (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[slashing.signedHeader1.message.proposerIndex.toNat]? =
       some proposer)
-    (signature1 : isValidHeaderSignature config checks state proposer.pubkey
+    (signature1 : isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
       slashing.signedHeader1 = .ok valid1)
-    (signature2 : isValidHeaderSignature config checks state proposer.pubkey
+    (signature2 : isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
       slashing.signedHeader2 = .ok valid2) :
     validateProposerSlashing config checks seen store slashing =
       .ok ((ignoreUnless (!seen.proposerSlashingIndices.contains
@@ -195,12 +196,12 @@ theorem validateProposerSlashing_eq (head : store.headState config = .ok state)
     apply_ite (Except.ok (ε := ForkChoiceError))]
 
 /-- Once its inputs are computed, a proposer slashing is valid exactly when every check passes. -/
-theorem validateProposerSlashing_eq_accept (head : store.headState config = .ok state)
+theorem validateProposerSlashing_eq_accept (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[slashing.signedHeader1.message.proposerIndex.toNat]? =
       some proposer)
-    (signature1 : isValidHeaderSignature config checks state proposer.pubkey
+    (signature1 : isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
       slashing.signedHeader1 = .ok valid1)
-    (signature2 : isValidHeaderSignature config checks state proposer.pubkey
+    (signature2 : isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
       slashing.signedHeader2 = .ok valid2) :
     validateProposerSlashing config checks seen store slashing = .ok accept ↔
       slashing.signedHeader1.message.proposerIndex ∉ seen.proposerSlashingIndices ∧
@@ -218,12 +219,12 @@ theorem validateProposerSlashing_eq_accept (head : store.headState config = .ok 
 /-- A proposer slashing is ignored only as a duplicate.
 
 Once its inputs are computed, it is ignored exactly when its proposer has a valid slashing. -/
-theorem validateProposerSlashing_ignored (head : store.headState config = .ok state)
+theorem validateProposerSlashing_ignored (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[slashing.signedHeader1.message.proposerIndex.toNat]? =
       some proposer)
-    (signature1 : isValidHeaderSignature config checks state proposer.pubkey
+    (signature1 : isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
       slashing.signedHeader1 = .ok valid1)
-    (signature2 : isValidHeaderSignature config checks state proposer.pubkey
+    (signature2 : isValidHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
       slashing.signedHeader2 = .ok valid2) :
     (∃ reason, validateProposerSlashing config checks seen store slashing =
         .ok (.ignore reason)) ↔
@@ -264,10 +265,11 @@ theorem validateAttesterSlashing_recordAttesterSlashing :
   validateAttesterSlashing_of_seen fun index mem => by
     simp [Seen.recordAttesterSlashing, mem]
 
-/-- The outcome of an attester slashing is its chain of checks, in order.
+/-- Before PQ, the outcome of an attester slashing is its chain of checks, in order.
 
 This holds once the head state and the validity of both attestations are computed. -/
-theorem validateAttesterSlashing_eq (head : store.headState config = .ok state)
+theorem validateAttesterSlashing_eq (before : fork < .pq)
+    (head : store.headState config fork checks = .ok state)
     (attestation1 : isValidIndexedAttestation config checks state slashing.attestation1 =
       .ok valid1)
     (attestation2 : isValidIndexedAttestation config checks state slashing.attestation2 =
@@ -287,15 +289,90 @@ theorem validateAttesterSlashing_eq (head : store.headState config = .ok state)
         rejectUnless ((slashableIndices slashing).any (isSlashableIndex state))
           "no slashable validators in intersection") := by
   unfold validateAttesterSlashing
-  simp only [head, attestation1, attestation2, bind, Except.bind, pure, Except.pure,
-    Except.mapError,
+  simp only [head, attestation1, attestation2, before, ↓reduceIte, bind, Except.bind, pure,
+    Except.pure, Except.mapError,
     ignoreUnless_andThenM, ignoreUnless_andThen, rejectUnless_andThenM, rejectUnless_andThen,
     apply_ite (Except.ok (ε := ForkChoiceError))]
+
+/-- The checks of the indices of an attestation pass exactly when the indices are well shaped.
+
+The indices are nonempty and strictly increasing; the type of the list bounds their number. -/
+theorem checkAttestingIndices_eq_accept_iff {number : Nat}
+    {attestation : IndexedAttestation preset fork} :
+    checkAttestingIndices number attestation = accept ↔ indicesWellShaped attestation = true := by
+  rw [← Bool.not_eq_false, indicesWellShaped_eq_false_iff]
+  unfold checkAttestingIndices
+  generalize attestation.attestingIndices.data.toList = indices
+  by_cases empty : indices = []
+  · subst empty
+    simp [rejectUnless, andThen]
+  by_cases sorted : indices = sortedSet indices
+  · simp [rejectUnless, andThen, empty, ← sorted]
+  · simp [rejectUnless, andThen, empty, sorted]
+
+/-- The checks of the indices of an attestation accept or reject; they never ignore. -/
+theorem checkAttestingIndices_cases {number : Nat}
+    {attestation : IndexedAttestation preset fork} :
+    checkAttestingIndices number attestation = accept ∨
+      ∃ reason, checkAttestingIndices number attestation = reject reason := by
+  unfold checkAttestingIndices
+  simp only [rejectUnless, andThen]
+  repeat' split
+  all_goals simp_all
+
+/-- A valid attestation passes the checks of its indices. -/
+private theorem checkAttestingIndices_of_valid {number : Nat}
+    {attestation : IndexedAttestation preset fork} {valid : Bool}
+    (computed : isValidIndexedAttestation config checks state attestation = .ok valid)
+    (holds : valid = true) : checkAttestingIndices number attestation = accept := by
+  rw [checkAttestingIndices_eq_accept_iff]
+  cases shaped : indicesWellShaped attestation
+  · have := computed.symm.trans (isValidIndexedAttestation_of_indicesWellShaped_eq_false shaped)
+    rw [Except.ok.injEq] at this
+    rw [this] at holds
+    cases holds
+  · rfl
+
+/-- From PQ, the outcome of an attester slashing is its chain of checks, cheapest first.
+
+This holds once the head state and the validity of both attestations are computed. -/
+theorem validateAttesterSlashing_eq_of_pq (pq : .pq ≤ fork)
+    (head : store.headState config fork checks = .ok state)
+    (attestation1 : isValidIndexedAttestation config checks state slashing.attestation1 =
+      .ok valid1)
+    (attestation2 : isValidIndexedAttestation config checks state slashing.attestation2 =
+      .ok valid2) :
+    validateAttesterSlashing config checks seen store slashing =
+      .ok ((ignoreUnless ((slashableIndices slashing).any
+          (!seen.attesterSlashingIndices.contains ·))
+          "all attester slashing indices already seen").andThen fun _ =>
+        (rejectUnless (isSlashableAttestationData slashing.attestation1.data
+          slashing.attestation2.data) "attestation data is not slashable").andThen fun _ =>
+        (rejectUnless (indicesInRange state slashing.attestation1)
+          "validator index out of range in indexed attestation 1").andThen fun _ =>
+        (rejectUnless (indicesInRange state slashing.attestation2)
+          "validator index out of range in indexed attestation 2").andThen fun _ =>
+        (checkAttestingIndices 1 slashing.attestation1).andThen fun _ =>
+        (checkAttestingIndices 2 slashing.attestation2).andThen fun _ =>
+        (rejectUnless ((slashableIndices slashing).any (isSlashableIndex state))
+          "no slashable validators in intersection").andThen fun _ =>
+        (rejectUnless valid1 "invalid indexed attestation 1 stark").andThen fun _ =>
+        rejectUnless valid2 "invalid indexed attestation 2 stark") := by
+  have early : ¬ fork < .pq := Nat.not_lt_of_ge pq
+  unfold validateAttesterSlashing
+  simp only [head, attestation1, attestation2, early, ↓reduceIte, bind, Except.bind, pure,
+    Except.pure, Except.mapError,
+    ignoreUnless_andThenM, ignoreUnless_andThen, rejectUnless_andThenM, rejectUnless_andThen,
+    apply_ite (Except.ok (ε := ForkChoiceError))]
+  generalize checkAttestingIndices 1 slashing.attestation1 = first
+  generalize checkAttestingIndices 2 slashing.attestation2 = second
+  cases first <;> cases second <;>
+    simp [andThenM, andThen, pure, Except.pure, apply_ite (Except.ok (ε := ForkChoiceError))]
 
 /-- An attester slashing is ignored only when it names no new validator.
 
 Once its inputs are computed, it is ignored exactly when each validator that both name is seen. -/
-theorem validateAttesterSlashing_ignored (head : store.headState config = .ok state)
+theorem validateAttesterSlashing_ignored (head : store.headState config fork checks = .ok state)
     (attestation1 : isValidIndexedAttestation config checks state slashing.attestation1 =
       .ok valid1)
     (attestation2 : isValidIndexedAttestation config checks state slashing.attestation2 =
@@ -303,13 +380,25 @@ theorem validateAttesterSlashing_ignored (head : store.headState config = .ok st
     (∃ reason, validateAttesterSlashing config checks seen store slashing =
         .ok (.ignore reason)) ↔
       ∀ index ∈ slashableIndices slashing, index ∈ seen.attesterSlashingIndices := by
-  rw [validateAttesterSlashing_eq head attestation1 attestation2]
-  simp only [Except.ok.injEq, ignoreUnless_andThen, rejectUnless_andThen]
-  repeat' split
-  all_goals simp_all [seenKeys_contains_eq_false]
+  by_cases before : fork < .pq
+  · rw [validateAttesterSlashing_eq before head attestation1 attestation2]
+    simp only [Except.ok.injEq, ignoreUnless_andThen, rejectUnless_andThen]
+    repeat' split
+    all_goals simp_all [seenKeys_contains_eq_false]
+  · rw [validateAttesterSlashing_eq_of_pq (Nat.le_of_not_lt before) head attestation1
+      attestation2]
+    simp only [Except.ok.injEq, ignoreUnless_andThen, rejectUnless_andThen]
+    -- The checks of the indices accept or reject, so only the first check ignores.
+    rcases checkAttestingIndices_cases (number := 1) (attestation := slashing.attestation1) with
+      first | ⟨_, first⟩ <;>
+    rcases checkAttestingIndices_cases (number := 2) (attestation := slashing.attestation2) with
+      second | ⟨_, second⟩ <;>
+    rw [first, second] <;>
+    repeat' split
+    all_goals simp_all [seenKeys_contains_eq_false, andThen]
 
 /-- Once its inputs are computed, an attester slashing is valid exactly when each check passes. -/
-theorem validateAttesterSlashing_eq_accept (head : store.headState config = .ok state)
+theorem validateAttesterSlashing_eq_accept (head : store.headState config fork checks = .ok state)
     (attestation1 : isValidIndexedAttestation config checks state slashing.attestation1 =
       .ok valid1)
     (attestation2 : isValidIndexedAttestation config checks state slashing.attestation2 =
@@ -321,10 +410,33 @@ theorem validateAttesterSlashing_eq_accept (head : store.headState config = .ok 
         indicesInRange state slashing.attestation1 = true ∧ valid1 = true ∧
         indicesInRange state slashing.attestation2 = true ∧ valid2 = true ∧
         ∃ index ∈ slashableIndices slashing, isSlashableIndex state index = true := by
-  rw [validateAttesterSlashing_eq head attestation1 attestation2]
-  simp only [Except.ok.injEq, ignoreUnless_andThen, rejectUnless_andThen]
-  repeat' split
-  all_goals simp_all [seenKeys_contains_eq_false]
+  by_cases before : fork < .pq
+  · rw [validateAttesterSlashing_eq before head attestation1 attestation2]
+    simp only [Except.ok.injEq, ignoreUnless_andThen, rejectUnless_andThen]
+    repeat' split
+    all_goals simp_all [seenKeys_contains_eq_false]
+  · rw [validateAttesterSlashing_eq_of_pq (Nat.le_of_not_lt before) head attestation1
+      attestation2]
+    simp only [Except.ok.injEq, ignoreUnless_andThen, rejectUnless_andThen]
+    -- A valid attestation passes the checks of its indices, so they add no condition.
+    by_cases ok1 : valid1 = true
+    · rw [checkAttestingIndices_of_valid attestation1 ok1]
+      by_cases ok2 : valid2 = true
+      · rw [checkAttestingIndices_of_valid attestation2 ok2]
+        repeat' split
+        all_goals simp_all [seenKeys_contains_eq_false]
+      · rcases checkAttestingIndices_cases (number := 2) (attestation := slashing.attestation2)
+          with second | ⟨_, second⟩ <;>
+        rw [second] <;>
+        repeat' split
+        all_goals simp_all [seenKeys_contains_eq_false, andThen]
+    · rcases checkAttestingIndices_cases (number := 1) (attestation := slashing.attestation1) with
+        first | ⟨_, first⟩ <;>
+      rcases checkAttestingIndices_cases (number := 2) (attestation := slashing.attestation2) with
+        second | ⟨_, second⟩ <;>
+      rw [first, second] <;>
+      repeat' split
+      all_goals simp_all [seenKeys_contains_eq_false, andThen]
 
 end AttesterSlashing
 
@@ -338,13 +450,13 @@ variable {signed : SignedBLSToExecutionChange} {early : Bool} {validator : Valid
 /-- A change for a validator that has a valid change already is ignored. -/
 theorem validateBlsToExecutionChange_of_seen
     (known : signed.message.validatorIndex ∈ seen.blsToExecutionChangeIndices) :
-    validateBlsToExecutionChange config checks seen store signed currentTimeMs =
+    validateBlsToExecutionChange config fork checks seen store signed currentTimeMs =
       .ok (.ignore "already seen BLS to execution change for this validator") := by
   simp [validateBlsToExecutionChange, seenKeys_contains_eq_false, known, pure, Except.pure]
 
 /-- A valid change records its validator, so the same change is then ignored. -/
 theorem validateBlsToExecutionChange_recordBlsToExecutionChange :
-    validateBlsToExecutionChange config checks (seen.recordBlsToExecutionChange signed) store
+    validateBlsToExecutionChange config fork checks (seen.recordBlsToExecutionChange signed) store
         signed currentTimeMs =
       .ok (.ignore "already seen BLS to execution change for this validator") :=
   validateBlsToExecutionChange_of_seen (by simp [Seen.recordBlsToExecutionChange])
@@ -354,10 +466,10 @@ theorem validateBlsToExecutionChange_recordBlsToExecutionChange :
 This holds once the clock, the head state and the signature are computed. -/
 theorem validateBlsToExecutionChange_eq
     (clock : store.isFutureEpoch config config.CAPELLA_FORK_EPOCH currentTimeMs = .ok early)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[signed.message.validatorIndex.toNat]? = some validator)
     (signature : isValidBlsToExecutionChangeSignature config checks state signed = .ok valid) :
-    validateBlsToExecutionChange config checks seen store signed currentTimeMs =
+    validateBlsToExecutionChange config fork checks seen store signed currentTimeMs =
       .ok ((ignoreUnless (!seen.blsToExecutionChangeIndices.contains
           signed.message.validatorIndex)
           "already seen BLS to execution change for this validator").andThen fun _ =>
@@ -378,10 +490,10 @@ theorem validateBlsToExecutionChange_eq
 Its validator has a valid change already, or the clock is before Capella. -/
 theorem validateBlsToExecutionChange_ignored
     (clock : store.isFutureEpoch config config.CAPELLA_FORK_EPOCH currentTimeMs = .ok early)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[signed.message.validatorIndex.toNat]? = some validator)
     (signature : isValidBlsToExecutionChangeSignature config checks state signed = .ok valid) :
-    (∃ reason, validateBlsToExecutionChange config checks seen store signed currentTimeMs =
+    (∃ reason, validateBlsToExecutionChange config fork checks seen store signed currentTimeMs =
         .ok (.ignore reason)) ↔
       signed.message.validatorIndex ∈ seen.blsToExecutionChangeIndices ∨
         early = true := by
@@ -393,10 +505,10 @@ theorem validateBlsToExecutionChange_ignored
 /-- Once its inputs are computed, a change of credentials is valid exactly when all checks pass. -/
 theorem validateBlsToExecutionChange_eq_accept
     (clock : store.isFutureEpoch config config.CAPELLA_FORK_EPOCH currentTimeMs = .ok early)
-    (head : store.headState config = .ok state)
+    (head : store.headState config fork checks = .ok state)
     (found : state.validators.data[signed.message.validatorIndex.toNat]? = some validator)
     (signature : isValidBlsToExecutionChangeSignature config checks state signed = .ok valid) :
-    validateBlsToExecutionChange config checks seen store signed currentTimeMs = .ok accept ↔
+    validateBlsToExecutionChange config fork checks seen store signed currentTimeMs = .ok accept ↔
       signed.message.validatorIndex ∉ seen.blsToExecutionChangeIndices ∧
         early = false ∧ blsCredentialsPrefixed validator.withdrawalCredentials = true ∧
         blsCredentialsMatch validator.withdrawalCredentials signed.message.fromBlsPubkey =

@@ -25,6 +25,7 @@ namespace EthLib.Consensus
 open Base EpochStage
 
 variable {preset : Preset} {fork : Base.Fork} {state after : BeaconState preset fork}
+  {config : Config}
 
 /-- The signers of the previous epoch hold at most the balance active in the current epoch.
 
@@ -33,12 +34,12 @@ A validator that exits at the epoch boundary still signs but is no longer active
 So this condition can fail.
 
 A run of slots takes it as an assumption. -/
-def SignersWithinActive (state : BeaconState preset fork) : Prop :=
+def SignersWithinActive (config : Config) (state : BeaconState preset fork) : Prop :=
   ∀ total, getTotalActiveBalance state = .ok total →
     -- Before Altair, they are the unslashed signers of pending attestations that match the source.
     (∀ before : fork < .altair, ∀ attestations attesters attestingBalance,
       getMatchingSourceAttestations state before (getPreviousEpoch state) = .ok attestations →
-      getUnslashedAttestingIndices state attestations = .ok attesters →
+      getUnslashedAttestingIndices config state attestations = .ok attesters →
       getTotalBalance state attesters = .ok attestingBalance → attestingBalance ≤ total) ∧
     -- From Altair, they are, for each participation flag, the unslashed validators that set it.
     ∀ altair : .altair ≤ fork, ∀ flagIndex : Fin PARTICIPATION_FLAG_WEIGHTS.length,
@@ -58,7 +59,7 @@ theorem SignersWithinActive.of_quiet
     (unset : ∀ altair : .altair ≤ fork,
       (∀ flags ∈ (state.previousEpochParticipation altair).data, flags = 0) ∧
         ∀ flags ∈ (state.currentEpochParticipation altair).data, flags = 0) :
-    SignersWithinActive state := by
+    SignersWithinActive config state := by
   intro total active
   refine ⟨fun before _ _ _ matching listed weighed => ?_,
     fun altair _ _ _ listed weighed => ?_⟩
@@ -75,7 +76,7 @@ theorem SignersWithinActive.of_signersActive (altair : .altair ≤ fork)
       getUnslashedParticipatingIndices state altair flagIndex.val.toUInt64
           (getPreviousEpoch state) = .ok indices →
       ∀ index ∈ indices, index ∈ getActiveValidatorIndices state (getCurrentEpoch state)) :
-    SignersWithinActive state := by
+    SignersWithinActive config state := by
   intro total active
   refine ⟨fun before => absurd altair (Nat.not_le_of_lt before),
     fun _ flagIndex indices _ listed weighed => ?_⟩
@@ -90,9 +91,9 @@ It assumes that each unslashed signer of a pending attestation of the previous e
 theorem SignersWithinActive.of_attestersActive (before : fork < .altair)
     (stay : ∀ (attestations : Array (PendingAttestation preset)) (attesters : List ValidatorIndex),
       getMatchingSourceAttestations state before (getPreviousEpoch state) = .ok attestations →
-      getUnslashedAttestingIndices state attestations = .ok attesters →
+      getUnslashedAttestingIndices config state attestations = .ok attesters →
       ∀ index ∈ attesters, index ∈ getActiveValidatorIndices state (getCurrentEpoch state)) :
-    SignersWithinActive state := by
+    SignersWithinActive config state := by
   intro total active
   refine ⟨fun _ attestations attesters _ matching listed weighed => ?_,
     fun altair => absurd altair (Nat.not_le_of_lt before)⟩
@@ -148,7 +149,7 @@ theorem NoExitAtBoundary.mem_getActiveValidatorIndices (noExit : NoExitAtBoundar
 
 It assumes that no unslashed validator active in the previous epoch exits at the current epoch. -/
 theorem NoExitAtBoundary.signersWithinActive (altair : .altair ≤ fork)
-    (noExit : NoExitAtBoundary state) : SignersWithinActive state := by
+    (noExit : NoExitAtBoundary state) : SignersWithinActive config state := by
   refine .of_signersActive altair fun flagIndex indices listed index member => ?_
   -- A signer is active in the previous epoch and not slashed.
   obtain ⟨activeBefore, ⟨validator, found, unslashed⟩, -⟩ :=
@@ -192,9 +193,9 @@ theorem measure_le_of_head_of_signers {config : Config} {checks : SignatureCheck
     -- The participation lists must match the registry.
     --
     -- The pending attestations must resolve.
-    (sized : ParticipationMatches state) (resolved : PendingResolved state)
+    (sized : ParticipationMatches state) (resolved : PendingResolved config state)
     -- That assumption holds when no one has signed.
-    (signers : SignersWithinActive state)
+    (signers : SignersWithinActive config state)
     (trace : EpochTrace (action config checks) [.justification, .inactivity, .rewards]
       state after) :
     measure after ≤ measure state + preset.epochIssuanceBeforeAltair budget := by
@@ -248,9 +249,9 @@ theorem processEpoch_supply_le_of_signers {config : Config} {checks : SignatureC
     -- The participation lists must match the registry.
     --
     -- The pending attestations must resolve.
-    (sized : ParticipationMatches state) (resolved : PendingResolved state)
+    (sized : ParticipationMatches state) (resolved : PendingResolved config state)
     -- That assumption holds when no one has signed.
-    (signers : SignersWithinActive state)
+    (signers : SignersWithinActive config state)
     (computed : processEpoch config checks state = .ok after) :
     balanceSum after + pendingDepositSum after ≤
       balanceSum state + pendingDepositSum state + preset.epochIssuanceBeforeAltair budget := by

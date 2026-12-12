@@ -29,9 +29,14 @@ variable {preset : Preset} {fork : Fork} {config : Config} {checks : SignatureCh
 
 Every up-to-date honest store holds the root from the call up to `time`.
 
-Otherwise two honest stores collide, or a held state's justification conflicts with a finality. -/
-theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork} {time : ℕ}
+Otherwise two honest stores collide, or a held state's justification conflicts with a finality.
+
+It assumes that no two different keys of the run to the anchor derive one legacy key.
+
+Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset} {time : ℕ}
     {horizon : Epoch} {g : ForkedBeaconState preset} (pre : Run config checks g ⟨fork, anchorState⟩)
+    (keys : ¬ LegacyKeyCollision pre.legacyKeys)
     (sync : e.Synchronous Δ) (slots : 0 < config.SLOT_DURATION_MS)
     (fits : DelayFits fork config genesisTimeMs Δ)
     (admitted : BlocksAdmitted e 0 Δ time) (prompt : Prompt e time)
@@ -48,14 +53,14 @@ theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork
     {u : ValidatorIndex} (caller : u ∈ J) {n : ℕ} {slot : Slot} {begin : UInt64}
     (beginOk : computeTimeAtSlotMs config genesisTimeMs slot = .ok begin)
     (atBegin : (e.world n).time = begin.toNat) (within : (e.world n).time ≤ time)
-    {root : Root} {block : BeaconBlock preset fork} {rootState : BeaconState preset fork}
+    {root : Root} {block : ForkedBeaconBlock preset} {rootState : BeaconState preset fork}
     (known : ((e.world n).state u).blocks[root]? = some block)
-    (stored : ((e.world n).state u).blockStates[root]? = some rootState)
+    (stored : ((e.world n).state u).blockStates[root]? = some ⟨fork, rootState⟩)
     (recent : (computeEpochAtSlot preset slot).toNat ≤
       rootState.currentJustifiedCheckpoint.epoch.toNat + 2)
     (vote : ∃ v ∈ J, ∃ i, (e.world i).time ≤ (e.world n).time ∧ ∃ m ∈ (e.world i).sent, ∃ data,
       (v, data) ∈ statements config checks anchorState anchorBlock m ∧ data.slot < slot ∧
-      ((e.world n).state u).isAncestor ⟨data.beaconBlockRoot, .pending⟩ ⟨root, .pending⟩ =
+      ((e.world n).state u).isAncestor fork ⟨data.beaconBlockRoot, .pending⟩ ⟨root, .pending⟩ =
         .ok true) :
     HonestHoldsFrom (e := e) root (e.world n).time time ∨ HonestCollision (e := e) time ∨
       HeldStateFinalityEvidence (e := e) pre time := by
@@ -64,7 +69,8 @@ theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork
     have := params.roots
     omega
   -- Every held state reads every honest finality at or below its justification.
-  rcases Execution.heldFinality_or_evidence pre anchorStore anchored sound anchorSlot
+  rcases Execution.heldFinality_or_evidence
+      (keys := keys) pre anchorStore anchored sound anchorSlot
       anchorBoundary slots inHorizon roots anchorParent params genesis upgrade enough floor with
     reads | evidence
   swap
@@ -104,7 +110,7 @@ theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork
       (atCall : (e.world r).time = begin.toNat)
       (current : UpToDate config checks sources (e.world r).time ((e.world r).view w)
         ((e.world r).state w)) :
-      ∃ b : BeaconBlock preset fork, ((e.world r).state w).blocks[root]? = some b := by
+      ∃ b : ForkedBeaconBlock preset, ((e.world r).state w).blocks[root]? = some b := by
     have rBound : (e.world r).time ≤ time := atCall ▸ atBegin ▸ within
     have reachedW := reached w receiver r
     have slotOk : ((e.world r).state w).getCurrentSlot config = .ok slot :=
@@ -114,10 +120,10 @@ theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork
       simp [Store.getCurrentStoreEpoch, slotOk, bind, Except.bind, pure, Except.pure]
     -- The receiver's finality is held, as the anchor state's root is not zero.
     obtain ⟨anchorKey, -, anchorFound⟩ := reachedW.anchor_known
-    have nonzero := roots w receiver r rBound anchorKey anchorBlock anchorFound
+    have nonzero := roots w receiver r rBound anchorKey ⟨fork, anchorBlock⟩ anchorFound
     have finalizedKnown := reachedW.finalized_known sound anchorLe positive window nonzero
     -- The caller reads the receiver's finality on the root's chain.
-    have callerRead : ((e.world n).state u).getCheckpointBlock root
+    have callerRead : ((e.world n).state u).getCheckpointBlock fork root
         ((e.world r).state w).finalizedCheckpoint.epoch =
           .ok ((e.world r).state w).finalizedCheckpoint.root := by
       -- The finality is the anchor's, or at most the root's realized justification.
@@ -143,7 +149,7 @@ theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork
         finalLe.elim (fun le => UInt64.le_of_lt (UInt64.lt_of_le_of_lt le later)) id
       have justifiedRead :=
         reads w receiver u caller r n rBound within root rootState stored later belowJustified
-      have rootRead : ((e.world n).state u).getCheckpointBlock root
+      have rootRead : ((e.world n).state u).getCheckpointBlock fork root
           rootState.currentJustifiedCheckpoint.epoch =
             .ok rootState.currentJustifiedCheckpoint.root := by
         obtain ⟨callerKey, -, callerAnchor⟩ := (reached u caller n).anchor_known
@@ -151,11 +157,11 @@ theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork
             stored (.inl (by simp)) later with ⟨ok, -⟩ | zero
         · exact ok
         · rw [(reached u caller n).anchorState_root, Except.ok.injEq] at zero
-          exact absurd zero (roots u caller n within callerKey anchorBlock callerAnchor)
+          exact absurd zero (roots u caller n within callerKey ⟨fork, anchorBlock⟩ callerAnchor)
       rw [Store.getCheckpointBlock_trans rootRead belowJustified]
       exact justifiedRead
     -- So the signer reads it too.
-    have signerFinal : ((e.world k).state v).getCheckpointBlock root
+    have signerFinal : ((e.world k).state v).getCheckpointBlock fork root
         ((e.world r).state w).finalizedCheckpoint.epoch =
           .ok ((e.world r).state w).finalizedCheckpoint.root := by
       obtain ⟨boundary, ancestor, boundaryOk, walk, -⟩ :=
@@ -164,10 +170,10 @@ theorem Execution.rootHeld_of_honest_vote {Δ : ℕ} {anchor : Store preset fork
       exact Store.getCheckpointBlock_of_same_blocks (reached v honest k) same boundaryOk
         (UInt64.le_trans ((reached u caller n).anchorSlot_le anchorLe reachedFound) reachedLe)
         ⟨signerBlock, signerKnown⟩ callerRead
-    obtain ⟨found, -⟩ := (e.blocks_of_partiallySynchronous_of_anchorSlot sync
-      (fun _ => anchorLe) admitted anchorStore honest receiver (anchored v honest)
-      (anchored w receiver) (by simp only [Nat.max_zero]; omega) rBound current finalizedKnown
-      signerKnown signerFinal).resolve_right (e.not_honestCollision_of_agree agree)
+    obtain ⟨found, -⟩ := (e.blocks_of_partiallySynchronous sync admitted anchorStore honest
+      receiver (anchored v honest) (anchored w receiver) (by simp only [Nat.max_zero]; omega)
+      rBound current finalizedKnown signerKnown signerFinal).resolve_right
+      (e.not_honestCollision_of_agree agree)
     exact ⟨signerBlock, found⟩
   intro w receiver j atLeast atMost current
   by_cases sameTime : (e.world j).time = begin.toNat

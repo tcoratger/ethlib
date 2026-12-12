@@ -159,7 +159,9 @@ It takes the same hypotheses as the whole-epoch reserved replay. -/
 theorem reservedReplay_epochNext_lowered {fork : Fork}
     {s reset deposited consolidated z : BeaconState preset fork}
     {next : Epoch}
-    (electra : .pectra ≤ fork) (indexable : s.RegistryIndexable) (matched : BalancesMatch s)
+    (electra : .pectra ≤ fork) (indexable : s.RegistryIndexable)
+    (positive : config.WithdrawalDelayPositive)
+    (matched : BalancesMatch s)
     (epoch : ReplayedPrefix config checks s reset)
     (depositsOk : EpochStage.Edge config checks .pendingDeposits reset deposited)
     (consolidationsOk : EpochStage.Edge config checks .pendingConsolidations deposited consolidated)
@@ -182,7 +184,6 @@ theorem reservedReplay_epochNext_lowered {fork : Fork}
         v.exitEpoch.toNat + config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat ≤
           v.withdrawableEpoch.toNat)
     (delayTwo : 2 ≤ config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (activationOrder : ∀ v ∈ s.validators.data, v.activationEpoch ≤ v.exitEpoch)
     (nextOk : Uint64.addChecked (getCurrentEpoch s) 1 = .ok next)
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (caps : ∀ v ∈ s.validators.data,
@@ -202,6 +203,9 @@ theorem reservedReplay_epochNext_lowered {fork : Fork}
     (orderedX : PendingConsolidationsOrdered config (getCurrentEpoch x.state).toNat x.state)
     (slashedExit : ∀ (i : Nat) (v : Validator), x.state.validators.data[i]? = some v →
       v.slashed = true → v.exitEpoch ≠ FAR_FUTURE_EPOCH)
+    (assignedSpan : .pectra ≤ x.fork → ∀ (i : Nat) (v w : Validator),
+      x.state.validators.data[i]? = some v → deposited.validators.data[i]? = some w →
+        v.exitEpoch ≠ FAR_FUTURE_EPOCH → v.withdrawableEpoch ≤ w.withdrawableEpoch)
     (provenance : ∀ c ∈ queue.map (·.entry), c ∈ pendingQueue x ∨
       (x.state.validators.data[c.sourceIndex.toNat]?).all (·.exitEpoch == FAR_FUTURE_EPOCH)) :
         ∃ u suffix consumed payments allocations final,
@@ -244,11 +248,13 @@ theorem reservedReplay_epochNext_lowered {fork : Fork}
                 preset.EFFECTIVE_BALANCE_INCREMENT.toNat else 0)) := by
   obtain ⟨u, suffix, consumed, payments, allocations, final, pass, validators, balances, history,
       frame, counted, retiredZ, coverZ, futureZ⟩ :=
-    reservedReplay_epochNext (callPosition := callPosition) electra indexable matched epoch
+    reservedReplay_epochNext (callPosition := callPosition) electra indexable positive matched
+      epoch
       depositsOk consolidationsOk
       trace reserve assignment erasure prior retired startCover startFuture startLife startFinite
-      startCurrent ordered exits finite delayed delayTwo activationOrder nextOk twoSlots caps
-      unique apart sources initialZero slashedSpan horizon orderedX slashedExit provenance
+      startCurrent ordered exits finite delayed delayTwo nextOk twoSlots caps
+      unique apart sources initialZero slashedSpan horizon orderedX slashedExit assignedSpan
+      provenance
   -- The lowering frame at `z` is appended to the replay and to its suffix frame.
   have lower := reservedFrame_lowerOriginal (config := config) (checks := checks)
     frame.2.2.2.2.2.2.2.2 frame.2.2.2.2.1 frame.2.2.2.2.2.2.1
@@ -448,13 +454,16 @@ theorem RoundLedgerWith.sourceFalling_of_firstDown {gloas : Bool}
     | some u =>
       simp only [h, Option.any_some, Bool.and_eq_true, beq_iff_eq] at reference
       exact ⟨u, rfl, reference.2⟩
-  obtain ⟨final, finalFound, finalLife⟩ := rest.registryLifecycle.validators i w after
+  obtain ⟨final, finalFound, finalLife⟩ :=
+    (rest.registryLifecycle (supported.within.suffix
+      (fork_le_of_chainSteps (pre.snoc step).chainSteps))).validators i w after
   have finalAssigned : final.exitEpoch ≠ FAR_FUTURE_EPOCH := by
     rw [finalLife.exitEpoch assigned]
     exact assigned
   -- Its stop holds a charge, since its exit goes from FAR at `x` to assigned at `y`.
   obtain ⟨c, chosen, _⟩ :=
-    (ledger.stops i).charge_of_new_exit initialFound finalFound initialUnset finalAssigned
+    (ledger.stops i).charge_of_new_exit initialFound
+      finalFound initialUnset finalAssigned
   have selected := (ledger.stops i).selected
   rw [chosen] at selected
   obtain ⟨_, _, _, next, assigning, remaining, split₂, _, v', w', atStop, atNext, unset',
@@ -482,7 +491,11 @@ theorem RoundLedgerWith.sourceFalling_of_firstDown {gloas : Bool}
         exact absurd unset assigned'
       · rw [← earlier]
         exact firstDown_append pre r' i drop
-    · obtain ⟨later, laterFound, life⟩ := r.registryLifecycle.validators i w' atNext
+    · obtain ⟨later, laterFound, life⟩ := (r.registryLifecycle
+        ((supported.within.suffix
+          (fork_le_of_chainSteps ((ledger.stops i).pre.snoc assigning).chainSteps)).prefix
+          (Nat.le_trans step.chainStep.fork_le (fork_le_of_chainSteps rest.chainSteps)))).validators
+        i w' atNext
       obtain rfl := Option.some.inj (laterFound.symm.trans before)
       exact absurd ((life.exitEpoch assigned').symm.trans unset) assigned'
   refine (ledger.exactSourceCarrier i).mpr ⟨(Array.getElem?_eq_some_iff.mp initialFound).1,

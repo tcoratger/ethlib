@@ -69,11 +69,11 @@ variable {config : Config} {checks : SignatureChecks} {sources : BlockSources pr
 /-- The source of an honest vote is before its target, or at the genesis epoch.
 
 The store must be reachable from a sound anchor. -/
-theorem HonestVoteData.source_settled {store : Store preset fork}
+theorem HonestVoteData.source_settled {store : Store preset}
     (forward : Store.ForwardReachable config anchorState anchorBlock store)
     (sound : Invariant anchorState) {slot : Slot} {committeeIndex : CommitteeIndex}
     {data : AttestationData}
-    (honest : HonestVoteData config checks store slot committeeIndex data) :
+    (honest : HonestVoteData fork config checks store slot committeeIndex data) :
     data.source.epoch.toNat + 1 ≤ data.target.epoch.toNat ∨ data.source.epoch.toNat = 0 := by
   obtain ⟨head, block, headState, state, -, -, stateOk, advanced, made⟩ := honest
   have headHolds : Invariant headState :=
@@ -103,7 +103,7 @@ It takes three assumptions that can fail in reachable executions:
 - the source of the vote is at least the epoch of the voting source of the head;
 - each vote of the validator in its view is one that it signed;
 - each source of those votes is at most the justified epoch of the store. -/
-theorem Execution.notSlashable_of_viableHead {anchor : Store preset fork}
+theorem Execution.notSlashable_of_viableHead {anchor : Store preset}
     {e : Execution (honestForkChoice config checks sources anchorState anchorBlock assignment
       genesisTimeMs) J}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
@@ -121,15 +121,15 @@ theorem Execution.notSlashable_of_viableHead {anchor : Store preset fork}
     --
     -- Of being up to date, only the clock of the store is needed.
     (clock : ((e.world n).state v).timeMs.toNat = (e.world n).time)
-    (honestData : HonestVoteData config checks ((e.world n).state v) data.slot committeeIndex
+    (honestData : HonestVoteData fork config checks ((e.world n).state v) data.slot committeeIndex
       data)
     -- Condition: the head of the store is a viable leaf.
-    (viable : ∀ head, ((e.world n).state v).getHead config = .ok head →
-      ((e.world n).state v).isViableLeaf config head = .ok true)
+    (viable : ∀ head, ((e.world n).state v).getHead config fork = .ok head →
+      ((e.world n).state v).isViableLeaf config fork head = .ok true)
     -- Assumption, can fail: the vote's source is at least the epoch of the head's voting source.
     --
     -- It can fail while an anchor after the genesis epoch is the head in a later epoch.
-    (headSource : ∀ head, ((e.world n).state v).getHead config = .ok head →
+    (headSource : ∀ head, ((e.world n).state v).getHead config fork = .ok head →
       ∃ source, ((e.world n).state v).getVotingSource config head.root = .ok source ∧
         source.epoch ≤ data.source.epoch)
     -- Assumption, can fail: each vote of `v` in its view is one that `v` signed by now.

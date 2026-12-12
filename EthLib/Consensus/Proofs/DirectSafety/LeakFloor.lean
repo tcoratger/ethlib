@@ -211,11 +211,13 @@ private theorem epochReplay_event_slot {fork : Fork} {s : BeaconState preset for
 private theorem step_event_epoch {g m n : ForkedBeaconState preset}
     (reached : Run config checks g m) (genesis : Genesis (config := config) (checks := checks) g)
     (step : Step config checks m n)
+    -- The step does not cross the upgrade to PQ.
+    (within : PqUncrossed m.fork n.fork)
     {events : List (BalanceEvent preset)} (replayed : step.balanceEvents = .ok events)
     (e : BalanceEvent preset) (member : e ∈ events) (plain : e.source ≠ .crossing) :
     getCurrentEpoch e.before.state = getCurrentEpoch m.state := by
   obtain ⟨-, -, -, -, -, lower, upper⟩ := replay_event_provenance_any_fork reached
-    (Run.nil.snoc step) genesis _ (Nat.le_succ _) events
+    (Run.nil.snoc step) genesis within _ (Nat.le_succ _) events
     (Apriori.Internal.single_balanceEvents step replayed) e member
   cases step with
   | block engine signed due ok =>
@@ -245,20 +247,25 @@ private theorem step_recent {g x m n : ForkedBeaconState preset}
     (shared : Run config checks g x) (pre : Run config checks x m)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (step : Step config checks m n) (regime : .pectra ≤ m.fork ∨ n.fork < .pectra)
+    -- The run does not cross the upgrade to PQ.
+    (within : PqUncrossed x.fork n.fork)
     {events : List (BalanceEvent preset)} (replayed : step.balanceEvents = .ok events)
     (i : Nat) (v : Validator) (found : x.state.validators.data[i]? = some v)
     (active : isActiveValidator v (getCurrentEpoch x.state) = true) :
     ∀ e ∈ events, (Recent i e.before ↔ Recent i m) := by
   have holds := (run_justified_separated (shared.append pre) genesis).1
+  have stepWithin := within.suffix (fork_le_of_chainSteps pre.chainSteps)
   intro e member
   have plain := Apriori.Internal.no_crossing_of_regime_any_fork shared pre genesis caps step
-    regime replayed e member
-  have epoch := step_event_epoch (shared.append pre) genesis step replayed e member plain
+    regime stepWithin replayed e member
+  have epoch := step_event_epoch (shared.append pre) genesis step stepWithin replayed e member
+    plain
   have previous : getPreviousEpoch e.before.state = getPreviousEpoch m.state := by
     simp only [getPreviousEpoch, epoch]
   obtain ⟨-, -, -, -, -, -, -, -, toBefore, during, toEnd, -⟩ :=
-    step.balanceEvents_sites_any_fork holds caps.compounding replayed e member
-  obtain ⟨u, atM, vu⟩ := pre.registryLifecycle.validators i v found
+    step.balanceEvents_sites_any_fork stepWithin holds caps.compounding replayed e member
+  obtain ⟨u, atM, vu⟩ :=
+    (pre.registryLifecycle (within.prefix step.chainStep.fork_le)).validators i v found
   obtain ⟨w, atE, uw⟩ := toBefore.validators i u atM
   obtain ⟨z, atN, wz⟩ := (during.trans toEnd).validators i w atE
   have startEpoch := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps pre.chainSteps)
@@ -271,7 +278,7 @@ private theorem step_recent {g x m n : ForkedBeaconState preset}
   · -- A key active at an epoch up to the start stays active there through the step.
     rintro ⟨u', atM', recent⟩
     obtain rfl : u = u' := Option.some.inj (atM.symm.trans atM')
-    have kept := step.chainStep.activeKept
+    have kept := step.chainStep.activeKept stepWithin
     have lift (epoch : Epoch) (within : epoch.toNat ≤ (getCurrentEpoch m.state).toNat)
         (on : isActiveValidator u epoch = true) : isActiveValidator w epoch = true := by
       have atStart : isActiveAt m.state epoch i = true :=
@@ -295,6 +302,8 @@ private theorem retained_of_recent {g m : ForkedBeaconState preset}
     (reached : Run config checks g m) (genesis : Genesis (config := config) (checks := checks) g)
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (delay : 2 ≤ config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
+    -- From PQ the two withdrawal delays are in order.
+    (delays : .pq ≤ m.fork → config.WithdrawalDelaysOrdered)
     {i : Nat} {u : Validator} (atM : m.state.validators.data[i]? = some u)
     (recentM : isActiveValidator u (getCurrentEpoch m.state) = true ∨
       isActiveValidator u (getPreviousEpoch m.state) = true) :
@@ -305,7 +314,7 @@ private theorem retained_of_recent {g m : ForkedBeaconState preset}
     have far := UInt64.le_iff_toNat_le.mp order
     have bound := getCurrentEpoch_succ_lt_farFuture twoSlots m.state
     omega
-  · have wait := reached.exit_withdrawable_delay genesis i u atM unset
+  · have wait := reached.exit_withdrawable_delay genesis delays i u atM unset
     simp only [isActiveValidator, Bool.and_eq_true, decide_eq_true_eq, UInt64.le_iff_toNat_le,
       UInt64.lt_iff_toNat_lt, getPreviousEpoch_toNat] at recentM
     omega
@@ -319,6 +328,8 @@ private theorem step_floor {g x m n : ForkedBeaconState preset}
     (step : Step config checks m n)
     (small : .glamsterdam ≤ n.fork → n.state.validators.data.size ≤ 2 ^ 40)
     (regime : .pectra ≤ m.fork ∨ n.fork < .pectra)
+    -- The run does not cross into PQ, and from PQ the two withdrawal delays are in order.
+    (within : PqUncrossed x.fork n.fork) (delays : .pq ≤ m.fork → config.WithdrawalDelaysOrdered)
     {events : List (BalanceEvent preset)} (replayed : step.balanceEvents = .ok events)
     (i : Nat) (v : Validator) (found : x.state.validators.data[i]? = some v)
     (active : isActiveValidator v (getCurrentEpoch x.state) = true)
@@ -328,22 +339,26 @@ private theorem step_floor {g x m n : ForkedBeaconState preset}
         Apriori.Internal.floorPenaltyDebit i e +
           Apriori.Internal.floorPartialDebit (UInt64.ofNat i) e := by
   intro e member ordinary recent
+  have stepWithin := within.suffix (fork_le_of_chainSteps pre.chainSteps)
   have reached := shared.append pre
   have holds := (run_justified_separated reached genesis).1
   have plain := Apriori.Internal.no_crossing_of_regime_any_fork shared pre genesis caps step
-    regime replayed e member
-  have epoch := step_event_epoch reached genesis step replayed e member plain
+    regime stepWithin replayed e member
+  have epoch := step_event_epoch reached genesis step stepWithin replayed e member plain
   obtain ⟨u', atM', recentM⟩ :=
-    (step_recent shared pre genesis caps step regime replayed i v found active e member).mp
+    (step_recent shared pre genesis caps step regime within replayed i v found active e
+      member).mp
       recent
   obtain ⟨u, atM, capLe⟩ := pre.validatorCap_mono caps i v found
   obtain rfl : u = u' := Option.some.inj (atM.symm.trans atM')
-  obtain ⟨z, atN, -⟩ := (RegistryLifecycle.chainStep step.chainStep).validators i u atM
+  obtain ⟨z, atN, -⟩ :=
+    (RegistryLifecycle.chainStep step.chainStep stepWithin).validators i u atM
   -- The key is a validator index of the registry.
   have index : (UInt64.ofNat i).toNat = i :=
     toNat_toUInt64_of_indexable (run_justified_separated shared genesis).1.registryIndexable
       (Array.getElem?_eq_some_iff.mp found).1
-  have retained := retained_of_recent reached genesis twoSlots delay atM recentM
+  have retained := retained_of_recent reached genesis twoSlots delay
+    delays atM recentM
   -- The floor is at most the cap of the key at the start of the step.
   have capped : max (min low (actualBalanceAt e.before (UInt64.ofNat i).toNat)) 0 ≤
       (maxEffectiveBalanceAtFork preset m.fork u).toNat :=
@@ -353,8 +368,8 @@ private theorem step_floor {g x m n : ForkedBeaconState preset}
       (min low (actualBalanceAt e.before (UInt64.ofNat i).toNat)) 0 1
       ⟨actualBalanceAt e.before (UInt64.ofNat i).toNat, 0, 0, none⟩
       ⟨actualBalanceAt e.before (UInt64.ofNat i).toNat, 0, 0, none⟩ := .nil
-  have trace := Apriori.Internal.FloorTrace.event_any_fork step caps small holds replayed e
-    member ordinary plain (UInt64.ofNat i) u z (by rw [index]; exact atM)
+  have trace := Apriori.Internal.FloorTrace.event_any_fork step caps small stepWithin holds
+    replayed e member ordinary plain (UInt64.ofNat i) u z (by rw [index]; exact atM)
     (by rw [index]; exact atN) (getCurrentEpoch m.state).toNat (by rw [epoch]; omega)
     (fun _ => by rw [epoch]) (.inr ⟨retained, by omega⟩) start rfl capped
   have floor := trace.balance_floor_general (Nat.le_add_right_of_le (Nat.min_le_right _ _))
@@ -373,6 +388,8 @@ private theorem step_floor_capped {g x m n : ForkedBeaconState preset}
     (step : Step config checks m n)
     (small : .glamsterdam ≤ n.fork → n.state.validators.data.size ≤ 2 ^ 40)
     (regime : .pectra ≤ m.fork ∨ n.fork < .pectra)
+    -- The run does not cross into PQ, and from PQ the two withdrawal delays are in order.
+    (within : PqUncrossed x.fork n.fork) (delays : .pq ≤ m.fork → config.WithdrawalDelaysOrdered)
     {events : List (BalanceEvent preset)} (replayed : step.balanceEvents = .ok events)
     (i : Nat) (v : Validator) (found : x.state.validators.data[i]? = some v)
     (active : isActiveValidator v (getCurrentEpoch x.state) = true) (low : Nat) :
@@ -384,21 +401,26 @@ private theorem step_floor_capped {g x m n : ForkedBeaconState preset}
         Apriori.Internal.floorPenaltyDebit i e +
           Apriori.Internal.floorPartialDebit (UInt64.ofNat i) e := by
   intro e member ordinary recent lowCap
+  have stepWithin := within.suffix (fork_le_of_chainSteps pre.chainSteps)
   have reached := shared.append pre
   have holds := (run_justified_separated reached genesis).1
   have plain := Apriori.Internal.no_crossing_of_regime_any_fork shared pre genesis caps step
-    regime replayed e member
-  have epoch := step_event_epoch reached genesis step replayed e member plain
+    regime stepWithin replayed e member
+  have epoch := step_event_epoch reached genesis step stepWithin replayed e member plain
   obtain ⟨u, atM, recentM⟩ :=
-    (step_recent shared pre genesis caps step regime replayed i v found active e member).mp
+    (step_recent shared pre genesis caps step regime within replayed i v found active e
+      member).mp
       recent
-  obtain ⟨z, atN, -⟩ := (RegistryLifecycle.chainStep step.chainStep).validators i u atM
+  obtain ⟨z, atN, -⟩ :=
+    (RegistryLifecycle.chainStep step.chainStep stepWithin).validators i u atM
   -- The key is a validator index of the registry.
   have index : (UInt64.ofNat i).toNat = i :=
     toNat_toUInt64_of_indexable (run_justified_separated shared genesis).1.registryIndexable
       (Array.getElem?_eq_some_iff.mp found).1
-  have retained := retained_of_recent reached genesis twoSlots delay atM recentM
-  have sites := step.balanceEvents_sites_any_fork holds caps.compounding replayed e member
+  have retained := retained_of_recent reached genesis twoSlots delay
+    delays atM recentM
+  have sites := step.balanceEvents_sites_any_fork stepWithin holds caps.compounding replayed e
+    member
   have inside := (Array.getElem?_eq_some_iff.mp atM).1
   have floorLe := Nat.min_le_right low (actualBalanceAt e.before i)
   cases source : e.source with
@@ -406,8 +428,9 @@ private theorem step_floor_capped {g x m n : ForkedBeaconState preset}
   | crossing => exact absurd source plain
   | withdrawals =>
     -- The sweep pays at most down to the cap of the key at the sweep.
-    obtain ⟨w, read, -, floor⟩ := Apriori.Internal.withdrawal_site_floor step caps small holds
-      replayed e member source (UInt64.ofNat i) u z (by rw [index]; exact atM)
+    obtain ⟨w, read, -, floor⟩ :=
+      Apriori.Internal.withdrawal_site_floor step caps small stepWithin
+      holds replayed e member source (UInt64.ofNat i) u z (by rw [index]; exact atM)
       (by rw [index]; exact atN) (getCurrentEpoch m.state).toNat (by rw [epoch]; omega)
       (.inr ⟨retained, by omega⟩)
     rw [index] at read floor
@@ -417,7 +440,8 @@ private theorem step_floor_capped {g x m n : ForkedBeaconState preset}
     omega
   | excess =>
     -- A capped request stops at the activation balance, at least the cap of the key.
-    rcases step.balanceEvents_excess_cap holds replayed e member source i with
+    rcases step.balanceEvents_excess_cap stepWithin holds replayed e member
+        source i with
       unchanged | ⟨capped, bound⟩
     · omega
     · obtain ⟨w, read, -⟩ := recent
@@ -435,7 +459,8 @@ private theorem step_floor_capped {g x m n : ForkedBeaconState preset}
     omega
   | consolidations =>
     -- A key that cannot withdraw next epoch keeps its balance through pending consolidations.
-    obtain ⟨w, read, arm⟩ := step.consolidation_withdrawable holds (by omega) replayed member
+    obtain ⟨w, read, arm⟩ := step.consolidation_withdrawable stepWithin holds (by omega)
+      replayed member
       source i u atM
     have waiting : getCurrentEpoch e.before.state + 1 < w.withdrawableEpoch := by
       apply UInt64.lt_iff_toNat_lt.mpr
@@ -452,12 +477,16 @@ private theorem step_floor_capped {g x m n : ForkedBeaconState preset}
 /-- A key recent at the end of a step was recent at its start. -/
 private theorem run_recent_back {x m n : ForkedBeaconState preset}
     (pre : Run config checks x m) (step : Step config checks m n)
+    -- The run does not cross the upgrade to PQ.
+    (within : PqUncrossed x.fork n.fork)
     (i : Nat) (v : Validator) (found : x.state.validators.data[i]? = some v)
     (active : isActiveValidator v (getCurrentEpoch x.state) = true) :
     Recent i n → Recent i m := by
   rintro ⟨z, atN, recent⟩
-  obtain ⟨u, atM, vu⟩ := pre.registryLifecycle.validators i v found
-  obtain ⟨z', atN', uz⟩ := (RegistryLifecycle.chainStep step.chainStep).validators i u atM
+  obtain ⟨u, atM, vu⟩ :=
+    (pre.registryLifecycle (within.prefix step.chainStep.fork_le)).validators i v found
+  obtain ⟨z', atN', uz⟩ := (RegistryLifecycle.chainStep step.chainStep
+    (within.suffix (fork_le_of_chainSteps pre.chainSteps))).validators i u atM
   obtain rfl : z = z' := Option.some.inj (atN.symm.trans atN')
   exact ⟨u, atM, recent_between_of_active x.state m.state n.state v u z vu uz
     (UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps pre.chainSteps))
@@ -473,7 +502,8 @@ private theorem run_walk {g x : ForkedBeaconState preset} (shared : Run config c
     (low : Nat) (lowCap : low ≤ (maxEffectiveBalanceAtFork preset x.fork v).toNat) :
     ∀ {y : ForkedBeaconState preset} (tail : Run config checks x y),
       (.glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) →
-      (.pectra ≤ x.fork ∨ y.fork < .pectra) → (getCurrentEpoch y.state).toNat ≤ high + 1 →
+      (.pectra ≤ x.fork ∨ y.fork < .pectra) → Apriori.Internal.PqGuard shared tail →
+      (getCurrentEpoch y.state).toNat ≤ high + 1 →
       ∀ {events : List (BalanceEvent preset)}, tail.balanceEvents high = .ok events →
         Linked i (actualBalanceAt x i) (actualBalanceAt y i) events ∧
         events.Pairwise (fun a d => ¬ Recent i a.before → ¬ Recent i d.before) ∧
@@ -493,11 +523,11 @@ private theorem run_walk {g x : ForkedBeaconState preset} (shared : Run config c
   intro y tail
   induction tail with
   | nil =>
-    intro _ _ _ events replayed
+    intro _ _ _ _ events replayed
     cases replayed
     exact ⟨rfl, .nil, by simp, by simp, by simp⟩
   | @snoc m n pre step ih =>
-    intro small regime endEpoch events replayed
+    intro small regime pq endEpoch events replayed
     have selected := (UInt64.le_iff_toNat_le.mp step.chainStep.currentEpoch_le).trans endEpoch
     simp only [Run.balanceEvents, bind_ok_iff] at replayed
     obtain ⟨prior, priorOk, rest⟩ := replayed
@@ -507,11 +537,15 @@ private theorem run_walk {g x : ForkedBeaconState preset} (shared : Run config c
     have mSmall : .glamsterdam ≤ m.fork → m.state.validators.data.size ≤ 2 ^ 40 := fun later =>
       step.chainStep.registryGrows.trans (small (Nat.le_trans later step.chainStep.fork_le))
     obtain ⟨linked, order, gone, floors, capped⟩ := ih mSmall
-      (regime.imp_right (Nat.lt_of_le_of_lt step.chainStep.fork_le)) selected priorOk
+      (regime.imp_right (Nat.lt_of_le_of_lt step.chainStep.fork_le))
+      (pq.before pre (Run.nil.snoc step)) selected priorOk
     have stepRegime : .pectra ≤ m.fork ∨ n.fork < .pectra :=
       regime.imp_left fun electra => Nat.le_trans electra (fork_le_of_chainSteps pre.chainSteps)
-    have recent := step_recent shared pre genesis caps step stepRegime addedOk i v found active
-    have back := run_recent_back pre step i v found active
+    have stepDelays : .pq ≤ m.fork → config.WithdrawalDelaysOrdered := fun late =>
+      pq.2.2.1 (Nat.le_trans late step.chainStep.fork_le)
+    have recent := step_recent shared pre genesis caps step stepRegime pq.1 addedOk i v
+      found active
+    have back := run_recent_back pre step pq.1 i v found active
     refine ⟨linked.append (step_linked_any_fork step addedOk i), ?_, ?_, ?_, ?_⟩
     · refine List.pairwise_append.mpr ⟨order,
         List.pairwise_of_forall_mem_list fun a one d two out => ?_,
@@ -525,13 +559,13 @@ private theorem run_walk {g x : ForkedBeaconState preset} (shared : Run config c
     · intro e member
       rcases List.mem_append.mp member with old | new
       · exact floors e old
-      · exact step_floor shared pre genesis caps twoSlots delay step small stepRegime addedOk i v
-          found active low lowCap e new
+      · exact step_floor shared pre genesis caps twoSlots delay step small stepRegime pq.1
+          stepDelays addedOk i v found active low lowCap e new
     · intro low' e member
       rcases List.mem_append.mp member with old | new
       · exact capped low' e old
       · exact step_floor_capped shared pre genesis caps twoSlots delay step small stepRegime
-          addedOk i v found active low' e new
+          pq.1 stepDelays addedOk i v found active low' e new
 
 /-- Events linked over two lists are linked over each, through a common balance. -/
 private theorem linked_split {i : Nat} :
@@ -603,7 +637,7 @@ theorem escapeDrop_le_floorWith {gloas : Bool} {g x y : ForkedBeaconState preset
         (events.map (Apriori.Internal.floorPenaltyDebit i)).sum +
         (events.map (Apriori.Internal.floorPartialDebit (UInt64.ofNat i))).sum := by
   have regime := Apriori.Internal.regime_of_supportedWith shared tail supported
-  obtain ⟨genesis, -, caps, -, -, endEpoch, guard, small⟩ := supported
+  obtain ⟨genesis, -, caps, -, -, endEpoch, guard, small, pq⟩ := supported
   obtain ⟨_, _, _, _, _, _, _, _, _, delay, _⟩ := guard
   -- The floor is at most the effective balance, so at most the cap of the key.
   have lowCap : min (effectiveAt x i) (actualBalanceAt x i) ≤
@@ -611,7 +645,7 @@ theorem escapeDrop_le_floorWith {gloas : Bool} {g x y : ForkedBeaconState preset
     (Nat.min_le_left _ _).trans
       (Apriori.Internal.effectiveAt_le_withdrawalMax shared genesis caps found)
   obtain ⟨linked, order, -, floors, -⟩ := run_walk shared genesis caps twoSlots delay high i v found
-    active _ lowCap tail small regime endEpoch replayed
+    active _ lowCap tail small regime pq endEpoch replayed
   simpa using walk i _ events (actualBalanceAt x i) (actualBalanceAt y i) 0
     (Nat.min_le_right _ _) linked order floors
 
@@ -631,7 +665,7 @@ theorem increment_lt_debits_of_escapesWith {gloas : Bool} {g x y : ForkedBeaconS
       (events.map (Apriori.Internal.floorPenaltyDebit i)).sum +
         (events.map (Apriori.Internal.floorPartialDebit (UInt64.ofNat i))).sum := by
   have regime := Apriori.Internal.regime_of_supportedWith shared tail supported
-  obtain ⟨genesis, -, caps, aligned, -, endEpoch, guard, small⟩ := supported
+  obtain ⟨genesis, -, caps, aligned, -, endEpoch, guard, small, pq⟩ := supported
   obtain ⟨_, _, _, _, _, _, _, _, _, delay, _⟩ := guard
   obtain ⟨positive, within⟩ := bands
   have lowCap : min (effectiveAt x i) (actualBalanceAt x i) ≤
@@ -639,7 +673,7 @@ theorem increment_lt_debits_of_escapesWith {gloas : Bool} {g x y : ForkedBeaconS
     (Nat.min_le_left _ _).trans
       (Apriori.Internal.effectiveAt_le_withdrawalMax shared genesis caps found)
   obtain ⟨linked, order, -, -, capped⟩ := run_walk shared genesis caps twoSlots delay high i v
-    found active _ lowCap tail small regime endEpoch replayed
+    found active _ lowCap tail small regime pq endEpoch replayed
   obtain ⟨peak, trough, ordered, inside, top, bottom, sweeps⟩ := escaped
   -- The effective balance at `x` is a whole number of increments.
   have alignedE : effectiveAt x i % preset.EFFECTIVE_BALANCE_INCREMENT.toNat = 0 := by

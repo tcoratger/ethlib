@@ -90,9 +90,12 @@ theorem forkSchedule_lastStarted (epoch : Epoch) :
     List.cons_append, List.find?_cons, List.find?_nil, Config.computeForkVersion,
     Config.consensusForkAtEpoch]
   have zero : (0 : Epoch) ≤ epoch := UInt64.zero_le
-  by_cases h1 : config.HEZE_FORK_EPOCH ≤ epoch <;> simp only [h1, decide_true, decide_false,
+  by_cases h0 : config.PQ_FORK_EPOCH ≤ epoch <;> simp only [h0, decide_true, decide_false,
     ite_true, ite_false]
   · rfl
+  by_cases h1 : config.HEZE_FORK_EPOCH ≤ epoch <;> simp only [h1, decide_true, decide_false,
+    ite_true, ite_false]
+  · simp +decide [Config.forkVersion]
   by_cases h2 : config.GLOAS_FORK_EPOCH ≤ epoch <;> simp only [h2, decide_true, decide_false,
     ite_true, ite_false]
   · simp +decide [Config.forkVersion]

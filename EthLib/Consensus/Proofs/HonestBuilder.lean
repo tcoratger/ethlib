@@ -4,6 +4,7 @@ public import EthLib.Consensus.HonestBuilder
 public import EthLib.Base.Proofs.MapM
 public import EthLib.Consensus.Proofs.Containers.Block
 public import EthLib.Consensus.Proofs.Transition.PayloadInputs
+public import EthLib.Consensus.Proofs.SignatureChecks
 public import EthLib.Cryptography.Proofs.Bls.SignaturesCorrect
 
 /-!
@@ -16,13 +17,15 @@ From Gloas, the envelope of a bid passes most checks against the state after the
 It passes the whole check when its payload has the time, slot and withdrawals of that state.
 
 A bid or an envelope signed with the key of its signer passes its check.
+
+From PQ that holds for a leanXMSS signature at any leaf that the signer's key accepts.
 -/
 
 @[expose] public section
 
 namespace EthLib.Consensus
 
-open Base Cryptography.Bls Serialization.Ssz
+open Base Cryptography.Bls Serialization.Ssz Cryptography.Xmss
 
 variable {preset : Preset} {fork : Base.Fork} {state : BeaconState preset fork}
 
@@ -32,7 +35,6 @@ section Build
 
 variable {payload : ExecutionPayload preset fork} {requests : ExecutionRequests preset fork}
   {blobKzgCommitments : BlobKZGCommitments preset fork} {feeRecipient : ExecutionAddress}
-  {inclusionListBits : Since .hegota fork (InclusionListBits preset)}
 
 /-- A bid is built exactly when its fields are those of its payload, its state and its inputs.
 
@@ -46,52 +48,56 @@ It asks for no payment on the execution layer, and its other fields are the inpu
 theorem getExecutionPayloadBid_eq_ok_iff {slot : Slot} {builderIndex : BuilderIndex}
     {value : Gwei} {bid : ExecutionPayloadBid preset fork} :
     getExecutionPayloadBid state payload requests blobKzgCommitments slot feeRecipient
-        builderIndex value inclusionListBits = .ok bid ↔
+        builderIndex value = .ok bid ↔
       SszType.hashTreeRoot state.latestBlockHeader = .ok bid.parentBlockRoot ∧
       SszType.hashTreeRoot requests = .ok bid.executionRequestsRoot ∧
       bid.parentBlockHash = payload.parentHash ∧ bid.blockHash = payload.blockHash ∧
       bid.prevRandao = payload.prevRandao ∧ bid.gasLimit = payload.gasLimit ∧
       bid.feeRecipient = feeRecipient ∧ bid.builderIndex = builderIndex ∧ bid.slot = slot ∧
       bid.value = value ∧ bid.executionPayment = 0 ∧
-      bid.blobKzgCommitments = blobKzgCommitments ∧ bid.inclusionListBits = inclusionListBits := by
+      bid.blobKzgCommitments = blobKzgCommitments := by
   unfold getExecutionPayloadBid
   simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq]
   constructor
   · rintro ⟨_, rooted, _, requested, rfl⟩
-    exact ⟨rooted, requested, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rooted, requested, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · cases bid
-    rintro ⟨rooted, requested, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rintro ⟨rooted, requested, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     exact ⟨_, rooted, _, requested, rfl⟩
 
 /-- A self-built bid is the bid of the reserved builder index, for the slot of the state.
 
-It has no value, and the signature at infinity. -/
+It has no value, and the empty signature: the point at infinity before PQ, zero bytes from PQ. -/
 theorem getSelfBuiltExecutionPayloadBid_eq_ok_iff
     {signed : SignedExecutionPayloadBid preset fork} :
-    getSelfBuiltExecutionPayloadBid state payload requests blobKzgCommitments feeRecipient
-        inclusionListBits = .ok signed ↔
+    getSelfBuiltExecutionPayloadBid state payload requests blobKzgCommitments feeRecipient =
+        .ok signed ↔
       getExecutionPayloadBid state payload requests blobKzgCommitments state.slot feeRecipient
-          BUILDER_INDEX_SELF_BUILD 0 inclusionListBits = .ok signed.message ∧
-        signed.signature = Signatures.G2_POINT_AT_INFINITY := by
+          BUILDER_INDEX_SELF_BUILD 0 = .ok signed.message ∧
+        (∀ before, signed.signature before = Signatures.G2_POINT_AT_INFINITY) ∧
+        ∀ pq, signed.xmssSignature pq = Vector.replicate _ 0 := by
   unfold getSelfBuiltExecutionPayloadBid
   simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq]
   constructor
   · rintro ⟨_, built, rfl⟩
-    exact ⟨built, rfl⟩
+    exact ⟨built, fun _ => rfl, fun _ => rfl⟩
   · cases signed
-    rintro ⟨built, rfl⟩
-    exact ⟨_, built, rfl⟩
+    rintro ⟨built, bls, xmss⟩
+    exact ⟨_, built, by congr 1 <;> funext h <;> simp_all⟩
 
 /-- A self-built bid passes the checks of the builder of a bid, on every state. -/
 theorem checkBidBuilder_of_getSelfBuiltExecutionPayloadBid {config : Config}
     {checks : SignatureChecks} {other : BeaconState preset fork} (gloas : .glamsterdam ≤ fork)
     {signed : SignedExecutionPayloadBid preset fork}
     (built : getSelfBuiltExecutionPayloadBid state payload requests blobKzgCommitments
-      feeRecipient inclusionListBits = .ok signed) :
+      feeRecipient = .ok signed) :
     checkBidBuilder config checks other gloas signed = .ok () := by
-  obtain ⟨made, signature⟩ := getSelfBuiltExecutionPayloadBid_eq_ok_iff.mp built
+  obtain ⟨made, bls, xmss⟩ := getSelfBuiltExecutionPayloadBid_eq_ok_iff.mp built
   obtain ⟨-, -, -, -, -, -, -, builder, -, value, -⟩ := getExecutionPayloadBid_eq_ok_iff.mp made
-  simp [checkBidBuilder, builder, value, signature, ensure]
+  have empty : signed.signatureEmpty = true := by
+    unfold SignedExecutionPayloadBid.signatureEmpty
+    split <;> simp [bls, xmss]
+  simp [checkBidBuilder, builder, value, empty, ensure]
 
 /-- An envelope is built exactly when it reveals the payload and the requests.
 
@@ -123,8 +129,7 @@ theorem getExecutionPayloadEnvelope_checks {config : Config} {checks : Signature
     {builderIndex : BuilderIndex} {value : Gwei}
     {envelope : ExecutionPayloadEnvelope preset fork}
     (built : getExecutionPayloadBid state payload requests blobKzgCommitments slot feeRecipient
-      builderIndex value inclusionListBits =
-        .ok (block.body.signedExecutionPayloadBid gloas).message)
+      builderIndex value = .ok (block.body.signedExecutionPayloadBid gloas).message)
     (processed : processBlock config checks engine pre block = .ok post)
     (committed : SszType.hashTreeRoot post = .ok block.stateRoot)
     (enveloped : getExecutionPayloadEnvelope block gloas payload requests = .ok envelope) :
@@ -204,9 +209,12 @@ private theorem verify_of_signed {key : Signatures.SecretKey}
 
 The builder may sign from a state of any fork on the chain, such as the last state before Gloas.
 
-The checking state must give its current epoch the version that the schedule gives the bid. -/
+The checking state must give its current epoch the version that the schedule gives the bid.
+
+Before PQ only: from PQ a bid carries a leanXMSS signature. -/
 theorem verifyExecutionPayloadBidSignature_of_sign {config : Config}
-    (gloas : .glamsterdam ≤ fork) {signerFork : Base.Fork} {signer : BeaconState preset signerFork}
+    (gloas : .glamsterdam ≤ fork) (before : fork < .pq) {signerFork : Base.Fork}
+    {signer : BeaconState preset signerFork}
     {signed : SignedExecutionPayloadBid preset fork} {key : Signatures.SecretKey}
     {builder : Builder}
     (registered : getBuilder state gloas signed.message.builderIndex = .ok builder)
@@ -215,7 +223,7 @@ theorem verifyExecutionPayloadBidSignature_of_sign {config : Config}
     (scheduled : state.forkVersions.versionAt (getCurrentEpoch state) =
       config.computeForkVersion (computeEpochAtSlot preset signed.message.slot))
     (signedBy : getExecutionPayloadBidSignature config signer signed.message key =
-      .ok signed.signature) :
+      .ok (signed.signature before)) :
     verifyExecutionPayloadBidSignature config .bls state gloas signed = .ok true := by
   unfold getExecutionPayloadBidSignature at signedBy
   obtain ⟨root, rooted, verifies⟩ := verify_of_signed signedBy
@@ -224,15 +232,15 @@ theorem verifyExecutionPayloadBidSignature_of_sign {config : Config}
   unfold verifyExecutionPayloadBidSignature
   rw [show liftAccessor (getBuilder state gloas signed.message.builderIndex) = .ok builder by
     rw [registered]; rfl, checked]
-  show Except.ok (Signatures.verify builder.pubkey (bytesOfVector root)
-    signed.signature) = .ok true
-  rw [owned]
+  show Except.ok (SignatureChecks.bls.verifyAt builder.pubkey builder.xmssPubkey root
+    signed.signature signed.xmssSignature) = .ok true
+  rw [SignatureChecks.verifyAt_of_lt_pq _ before, owned]
   exact congrArg Except.ok verifies
 
 /-- For a self-build, the signer of an envelope is the proposer of the latest block. -/
 theorem envelopeSignerKey_selfBuild (gloas : .glamsterdam ≤ fork) :
     envelopeSignerKey state gloas BUILDER_INDEX_SELF_BUILD =
-      (fun validator => validator.pubkey) <$>
+      (fun validator => (validator.pubkey, validator.xmssPubkey)) <$>
         liftAccessor (getValidator state state.latestBlockHeader.proposerIndex) := by
   simp only [envelopeSignerKey, ↓reduceIte]
   cases liftAccessor (getValidator state state.latestBlockHeader.proposerIndex) <;> rfl
@@ -241,29 +249,150 @@ theorem envelopeSignerKey_selfBuild (gloas : .glamsterdam ≤ fork) :
 theorem envelopeSignerKey_builder (gloas : .glamsterdam ≤ fork) {index : BuilderIndex}
     (notSelf : index ≠ BUILDER_INDEX_SELF_BUILD) :
     envelopeSignerKey state gloas index =
-      (fun builder => builder.pubkey) <$> liftAccessor (getBuilder state gloas index) := by
+      (fun builder => (builder.pubkey, builder.xmssPubkey)) <$>
+        liftAccessor (getBuilder state gloas index) := by
   simp only [envelopeSignerKey, notSelf, ↓reduceIte]
   cases liftAccessor (getBuilder state gloas index) <;> rfl
 
 /-- An envelope signed with the key of its signer passes the check of its signature.
 
-The signer is the builder of the envelope, or the proposer of the latest block for a self-build. -/
+The signer is the builder of the envelope, or the proposer of the latest block for a self-build.
+
+Before PQ only: from PQ an envelope carries a leanXMSS signature. -/
 theorem verifyExecutionPayloadEnvelopeSignature_of_sign {config : Config}
-    (gloas : .glamsterdam ≤ fork) {signed : SignedExecutionPayloadEnvelope preset fork}
-    {key : Signatures.SecretKey}
+    (gloas : .glamsterdam ≤ fork) (before : fork < .pq)
+    {signed : SignedExecutionPayloadEnvelope preset fork}
+    {key : Signatures.SecretKey} {xmssPubkey : XMSSPubkey}
     (owned : envelopeSignerKey state gloas signed.message.builderIndex =
-      .ok (Signatures.skToPk key))
+      .ok (Signatures.skToPk key, xmssPubkey))
     (signedBy : getExecutionPayloadEnvelopeSignature config state signed.message key =
-      .ok signed.signature) :
+      .ok (signed.signature before)) :
     verifyExecutionPayloadEnvelopeSignature config .bls state gloas signed = .ok true := by
   -- An envelope is signed and checked under the domain of the current epoch.
   unfold getExecutionPayloadEnvelopeSignature at signedBy
   obtain ⟨root, rooted, verifies⟩ := verify_of_signed signedBy
   unfold verifyExecutionPayloadEnvelopeSignature
   rw [owned, show builderSigningRoot config state signed.message = .ok root from rooted]
-  show Except.ok (Signatures.verify (Signatures.skToPk key) (bytesOfVector root)
-    signed.signature) = .ok true
+  show Except.ok (SignatureChecks.bls.verifyAt (Signatures.skToPk key) xmssPubkey root
+    signed.signature signed.xmssSignature) = .ok true
+  rw [SignatureChecks.verifyAt_of_lt_pq _ before]
   exact congrArg Except.ok verifies
+
+/-! ## leanXMSS signatures from PQ -/
+
+/-- From PQ the bid signature at a leaf is the signature of the signing root of the bid there.
+
+It fails only when that root does. -/
+theorem getExecutionPayloadBidXmssSignature_eq_ok_iff {config : Config} {signerFork : Base.Fork}
+    {signer : BeaconState preset signerFork} {prover : XMSSProver}
+    {bid : ExecutionPayloadBid preset fork} {key : Bytes32} {leaf : UInt64}
+    {signature : XMSSSignature} :
+    getExecutionPayloadBidXmssSignature config signer prover bid key leaf = .ok signature ↔
+      ∃ root, executionPayloadBidSigningRoot config signer bid = .ok root ∧
+        signature = prover.sign key leaf root := by
+  unfold getExecutionPayloadBidXmssSignature
+  simp only [bind_ok_iff, mapError_ok_iff, liftSsz_ok, pure, Except.pure, Except.ok.injEq]
+  constructor
+  · rintro ⟨root, rooted, signed⟩
+    exact ⟨root, rooted, signed.symm⟩
+  · rintro ⟨root, rooted, rfl⟩
+    exact ⟨root, rooted, rfl⟩
+
+/-- From PQ the envelope signature at a leaf is the signature of its builder signing root there.
+
+The root is under the builder domain at the current epoch of the state. -/
+theorem getExecutionPayloadEnvelopeXmssSignature_eq_ok_iff {config : Config}
+    {prover : XMSSProver} {envelope : ExecutionPayloadEnvelope preset fork} {key : Bytes32}
+    {leaf : UInt64} {signature : XMSSSignature} :
+    getExecutionPayloadEnvelopeXmssSignature config state prover envelope key leaf =
+        .ok signature ↔
+      ∃ root, builderSigningRoot config state envelope = .ok root ∧
+        signature = prover.sign key leaf root := by
+  unfold getExecutionPayloadEnvelopeXmssSignature
+  simp only [bind_ok_iff, mapError_ok_iff, pure, Except.pure, Except.ok.injEq]
+  constructor
+  · rintro ⟨root, rooted, signed⟩
+    exact ⟨root, rooted, signed.symm⟩
+  · rintro ⟨root, rooted, rfl⟩
+    exact ⟨root, rooted, rfl⟩
+
+/-- From PQ a bid signature signs the signing root of the bid at the leaf given. -/
+theorem getExecutionPayloadBidXmssSignature_signsAt {config : Config} {signerFork : Base.Fork}
+    {signer : BeaconState preset signerFork} {prover : XMSSProver}
+    {bid : ExecutionPayloadBid preset fork} {key : Bytes32} {leaf : UInt64}
+    {signature : XMSSSignature}
+    (signed : getExecutionPayloadBidXmssSignature config signer prover bid key leaf =
+      .ok signature) :
+    ∃ root, executionPayloadBidSigningRoot config signer bid = .ok root ∧
+      signature = prover.sign key leaf root :=
+  getExecutionPayloadBidXmssSignature_eq_ok_iff.mp signed
+
+/-- From PQ an envelope signature signs the builder signing root of the envelope at the leaf given.
+
+The root is under the builder domain at the current epoch of the state. -/
+theorem getExecutionPayloadEnvelopeXmssSignature_signsAt {config : Config} {prover : XMSSProver}
+    {envelope : ExecutionPayloadEnvelope preset fork} {key : Bytes32} {leaf : UInt64}
+    {signature : XMSSSignature}
+    (signed : getExecutionPayloadEnvelopeXmssSignature config state prover envelope key leaf =
+      .ok signature) :
+    ∃ root, builderSigningRoot config state envelope = .ok root ∧
+      signature = prover.sign key leaf root :=
+  getExecutionPayloadEnvelopeXmssSignature_eq_ok_iff.mp signed
+
+/-- From PQ a bid that its builder signs with leanXMSS passes the check of its signature.
+
+The builder may sign from a state of any fork on the chain.
+
+The checking state must give its current epoch the version that the schedule gives the bid.
+
+The builder's leanXMSS key must accept the signatures of the secret key at the leaf used. -/
+theorem verifyExecutionPayloadBidSignature_of_xmssSign {config : Config}
+    {checks : SignatureChecks} {prover : XMSSProver} (gloas : .glamsterdam ≤ fork)
+    (pq : .pq ≤ fork) {signerFork : Base.Fork} {signer : BeaconState preset signerFork}
+    {signed : SignedExecutionPayloadBid preset fork} {key : Bytes32} {leaf : UInt64}
+    {builder : Builder}
+    (registered : getBuilder state gloas signed.message.builderIndex = .ok builder)
+    (keyPair : ∀ root,
+      checks.xmss.verify builder.xmssPubkey root (prover.sign key leaf root) = true)
+    (chain : signer.genesisValidatorsRoot = state.genesisValidatorsRoot)
+    (scheduled : state.forkVersions.versionAt (getCurrentEpoch state) =
+      config.computeForkVersion (computeEpochAtSlot preset signed.message.slot))
+    (signedBy : getExecutionPayloadBidXmssSignature config signer prover signed.message key leaf =
+      .ok (signed.xmssSignature pq)) :
+    verifyExecutionPayloadBidSignature config checks state gloas signed = .ok true := by
+  obtain ⟨root, rooted, signs⟩ := getExecutionPayloadBidXmssSignature_signsAt signedBy
+  -- The bid is signed under the scheduled version, and checked under the version of the state.
+  have checked := builderSigningRoot_bid chain scheduled rooted
+  unfold verifyExecutionPayloadBidSignature
+  rw [show liftAccessor (getBuilder state gloas signed.message.builderIndex) = .ok builder by
+    rw [registered]; rfl, checked]
+  show Except.ok (checks.verifyAt builder.pubkey builder.xmssPubkey root
+    signed.signature signed.xmssSignature) = .ok true
+  rw [checks.verifyAt_of_pq_le pq, signs]
+  exact congrArg Except.ok (keyPair root)
+
+/-- From PQ an envelope that its signer signs with leanXMSS passes the check of its signature.
+
+The signer is the builder of the envelope, or the proposer of the latest block for a self-build.
+
+The signer's leanXMSS key must accept the signatures of the secret key at the leaf used. -/
+theorem verifyExecutionPayloadEnvelopeSignature_of_xmssSign {config : Config}
+    {checks : SignatureChecks} {prover : XMSSProver} (gloas : .glamsterdam ≤ fork)
+    (pq : .pq ≤ fork) {signed : SignedExecutionPayloadEnvelope preset fork} {key : Bytes32}
+    {leaf : UInt64} {pubkey : BLSPubkey} {xmssPubkey : XMSSPubkey}
+    (owned : envelopeSignerKey state gloas signed.message.builderIndex = .ok (pubkey, xmssPubkey))
+    (keyPair : ∀ root, checks.xmss.verify xmssPubkey root (prover.sign key leaf root) = true)
+    (signedBy : getExecutionPayloadEnvelopeXmssSignature config state prover signed.message key
+      leaf = .ok (signed.xmssSignature pq)) :
+    verifyExecutionPayloadEnvelopeSignature config checks state gloas signed = .ok true := by
+  -- An envelope is signed and checked under the domain of the current epoch.
+  obtain ⟨root, rooted, signs⟩ := getExecutionPayloadEnvelopeXmssSignature_signsAt signedBy
+  unfold verifyExecutionPayloadEnvelopeSignature
+  rw [owned, show builderSigningRoot config state signed.message = .ok root from rooted]
+  show Except.ok (checks.verifyAt pubkey xmssPubkey root signed.signature
+    signed.xmssSignature) = .ok true
+  rw [checks.verifyAt_of_pq_le pq, signs]
+  exact congrArg Except.ok (keyPair root)
 
 /-! ## The whole check of an envelope -/
 
@@ -286,7 +415,9 @@ structure EnvelopePayloadForSlot (config : Config) (state : BeaconState preset f
 
 /-- From Gloas: the signed envelope of an honest builder passes the whole check of an envelope.
 
-This assumes the time, slot number and withdrawals of its payload, and the answer of the engine. -/
+This assumes the time, slot number and withdrawals of its payload, and the answer of the engine.
+
+Before PQ only: from PQ an envelope carries a leanXMSS signature. -/
 theorem verifyExecutionPayloadEnvelope_of_payloadForSlot {config : Config}
     {checks : SignatureChecks} {engine : ExecutionEngine preset fork}
     {pre post : BeaconState preset fork} (gloas : .glamsterdam ≤ fork)
@@ -294,13 +425,12 @@ theorem verifyExecutionPayloadEnvelope_of_payloadForSlot {config : Config}
     {requests : ExecutionRequests preset fork}
     {blobKzgCommitments : BlobKZGCommitments preset fork} {slot : Slot}
     {feeRecipient : ExecutionAddress} {builderIndex : BuilderIndex} {value : Gwei}
-    {inclusionListBits : Since .hegota fork (InclusionListBits preset)}
     {envelope : ExecutionPayloadEnvelope preset fork} {key : Signatures.SecretKey}
-    {signature : BLSSignature}
+    {xmssPubkey : XMSSPubkey} {signature : Until .pq fork BLSSignature}
+    {xmssSignature : Since .pq fork XMSSSignature} (before : fork < .pq)
     -- The bid and the envelope are built from one payload and its requests.
     (built : getExecutionPayloadBid state payload requests blobKzgCommitments slot feeRecipient
-      builderIndex value inclusionListBits =
-        .ok (block.body.signedExecutionPayloadBid gloas).message)
+      builderIndex value = .ok (block.body.signedExecutionPayloadBid gloas).message)
     -- The block of the bid passes block processing and commits to the root of the state after it.
     (processed : processBlock config checks engine pre block = .ok post)
     (committed : SszType.hashTreeRoot post = .ok block.stateRoot)
@@ -311,14 +441,16 @@ theorem verifyExecutionPayloadEnvelope_of_payloadForSlot {config : Config}
     (accepted : ∀ bound, engine.verifyAndNotifyNewPayload (envelope.newPayloadRequest
       (post.latestExecutionPayloadBid gloas).blobKzgCommitments.data bound) = .ok true)
     -- The builder signs with the key of the signer of the envelope.
-    (owned : envelopeSignerKey post gloas envelope.builderIndex = .ok (Signatures.skToPk key))
-    (signedBy : getExecutionPayloadEnvelopeSignature config post envelope key = .ok signature) :
-    verifyExecutionPayloadEnvelope config .bls engine post gloas ⟨envelope, signature⟩ =
-      .ok () := by
+    (owned : envelopeSignerKey post gloas envelope.builderIndex =
+      .ok (Signatures.skToPk key, xmssPubkey))
+    (signedBy : getExecutionPayloadEnvelopeSignature config post envelope key =
+      .ok (signature before)) :
+    verifyExecutionPayloadEnvelope config .bls engine post gloas
+      ⟨envelope, signature, xmssSignature⟩ = .ok () := by
   obtain ⟨stateRoot, parentRoot, builder, randao, gasLimit, blockHash, requestsRoot, -,
     parentHash⟩ := getExecutionPayloadEnvelope_checks gloas built processed committed enveloped
   have signatureOk := verifyExecutionPayloadEnvelopeSignature_of_sign (state := post) gloas
-    (signed := ⟨envelope, signature⟩) owned signedBy
+    before (signed := ⟨envelope, signature, xmssSignature⟩) owned signedBy
   -- The expected withdrawals have a root, which the payload's withdrawals share.
   obtain ⟨withdrawalsRoot, withdrawalsRooted⟩ := SszType.hashTreeRoot_total forSlot.withdrawalsSized
   -- The list type of the bid bounds its commitments.
