@@ -81,7 +81,9 @@ The run comes from genesis, and `x` and `y` share the regime of Electra. -/
 theorem slashedRiseCorrection_le_budget {g x y : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
-    (regime : .pectra ≤ x.fork ∨ y.fork < .pectra) {high : Nat}
+    (regime : .pectra ≤ x.fork ∨ y.fork < .pectra)
+    -- The run does not cross into PQ.
+    (within : PqUncrossed x.fork y.fork) {high : Nat}
     -- The run ends by epoch `high + 1`, and within the seed lookahead of `x`.
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (fixed : (getCurrentEpoch y.state).toNat ≤
@@ -90,7 +92,7 @@ theorem slashedRiseCorrection_le_budget {g x y : ForkedBeaconState preset}
   classical
   have later := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps tail.chainSteps)
   -- Up to the fixed epoch of `x`, every position keeps its activity of `x`.
-  have kept := activeKept_of_chainSteps tail.chainSteps (getCurrentEpoch y.state) (by
+  have kept := activeKept_of_chainSteps tail.chainSteps within (getCurrentEpoch y.state) (by
     rw [UInt64.le_iff_toNat_le, activityFixedEpoch_toNat]
     have := (getCurrentEpoch y.state).toNat_lt
     omega)
@@ -150,6 +152,6 @@ theorem slashedRiseCorrection_le_budget_of_guard {g x y : ForkedBeaconState pres
     slashedRiseCorrection x y ≤ slashedRiseBudget x high :=
   slashedRiseCorrection_le_budget shared tail genesis caps
     (regime_of_supported shared tail ⟨genesis, parameters, caps, aligned, early, endEpoch, guard⟩)
-    endEpoch fixed
+    (.inl (Nat.lt_trans early (by decide))) endEpoch fixed
 
 end EthLib.Consensus.DirectSafety

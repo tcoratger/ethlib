@@ -90,6 +90,7 @@ noncomputable def oracleChecks (msg : ByteArray) (h : G2Sub) : SignatureChecks w
   fastAggregateVerify keys m sig :=
     decide (m = msg) && byteFastAggregateVerify (keys.map (bytesOfVector ·.bytes))
         (bytesOfVector sig) h
+  xmss := .rejectAll
 
 /-- With the hash to `G2` of the message, the aggregate check is the light client's. -/
 theorem oracleChecks_hashPoint (msg : ByteArray) (keys : Array BLSPubkey) (sig : BLSSignature) :

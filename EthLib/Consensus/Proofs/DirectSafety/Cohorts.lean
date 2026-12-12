@@ -133,7 +133,7 @@ private theorem cohorts_exit {i : ValidatorIndex}
     initiateValidatorExit_ok ok
   · rw [unchanged.2]
     exact fun _ _ => rfl
-  · have same := (exitEpochAndUpdateChurnAtFork_validators queue).1
+  · have same := (exitEpochAndUpdateChurnAtFork_validators_removed queue).1
     intro e _
     rw [validatorCohort_setValidatorAt_eq
       (field := Validator.activationEpoch) (old := v) (i := i.toNat)
@@ -158,7 +158,7 @@ private theorem cohorts_slash {i : ValidatorIndex}
     (CohortsKept.setValidator run.validatorOk run.markedOk rfl).trans (CohortsKept.trans ?_ tail)
   exact .of_data rfl
 
-private theorem cohorts_proposerSlashing {slashing : ProposerSlashing}
+private theorem cohorts_proposerSlashing {slashing : ProposerSlashing _}
     (ok : processProposerSlashing config checks state slashing = .ok after) :
     CohortsKept state after := by
   have slashed := slashValidator_of_processProposerSlashing ok
@@ -195,7 +195,9 @@ private theorem CohortsKept.append {v : Validator}
   exact ⟨counts _ activation⟩
 
 private theorem cohorts_admit {key : Cryptography.Bls.BLSPubkey} {credentials : Bytes32}
-    {amount : Gwei} (ok : addValidatorToRegistry state key credentials amount = .ok after) :
+    {amount : Gwei}
+    {extras : DepositExtras}
+    (ok : addValidatorToRegistry state key credentials amount extras = .ok after) :
     CohortsKept state after := by
   exact CohortsKept.append (addValidatorToRegistry_validators_eq_push ok) rfl
 
@@ -643,6 +645,8 @@ private theorem upgradeNext_validators {s : ForkedBeaconState preset}
     exact False.elim ((by decide : ¬Fork.glamsterdam < Fork.pectra) early)
   · obtain ⟨_, _, rfl⟩ := ok
     exact False.elim ((by decide : ¬Fork.hegota < Fork.pectra) early)
+  · obtain ⟨_, _, rfl⟩ := ok
+    exact False.elim ((by decide : ¬Fork.pq < Fork.pectra) early)
 
 /-- The upgrades before Electra keep the registry. -/
 theorem upgrades_validators {s t : ForkedBeaconState preset}
@@ -929,11 +933,14 @@ private theorem windowCount_start (x : ForkedBeaconState preset) :
       (Nat.lt_of_not_le fun below => reached (UInt64.le_iff_toNat_le.mpr below))
     exact .inr ⟨inside, by simp [later, assigned]⟩
 
-/-- Window assignments are initially active or scheduled, or newly assigned in the run. -/
+/-- Window assignments are initially active or scheduled, or newly assigned in the run.
+
+The bound holds for the assignments whose key at `u` passes any test `keep`. -/
 theorem _root_.EthLib.Consensus.Run.windowAssignments_le_initial_add_new
-    {x u : ForkedBeaconState preset} (run : Run config checks x u) :
+    {x u : ForkedBeaconState preset} (run : Run config checks x u) (keep : Validator → Bool) :
     ((Finset.range u.state.validators.data.size).filter fun i =>
-      (u.state.validators.data[i]?).any (·.activationEpoch != FAR_FUTURE_EPOCH) &&
+      (u.state.validators.data[i]?).any (fun v => v.activationEpoch != FAR_FUTURE_EPOCH &&
+          keep v) &&
         (x.state.validators.data[i]?).all fun w => w.activationEpoch == FAR_FUTURE_EPOCH ||
           decide (getCurrentEpoch x.state < w.exitEpoch)).card ≤
       activeCount x.state + x.state.validators.data.toList.countP (fun v =>
@@ -943,14 +950,17 @@ theorem _root_.EthLib.Consensus.Run.windowAssignments_le_initial_add_new
         (x.state.validators.data[i]?.map (·.activationEpoch)).getD FAR_FUTURE_EPOCH =
             FAR_FUTURE_EPOCH ∧
           (u.state.validators.data[i]?.map (·.activationEpoch)).getD FAR_FUTURE_EPOCH ≠
-            FAR_FUTURE_EPOCH).card := by
+            FAR_FUTURE_EPOCH ∧
+          (u.state.validators.data[i]?).all keep = true).card := by
   classical
   apply le_trans (b := windowCount x x.state +
     ((Finset.range u.state.validators.data.size).filter fun i =>
       (x.state.validators.data[i]?.map (·.activationEpoch)).getD FAR_FUTURE_EPOCH =
           FAR_FUTURE_EPOCH ∧
         (u.state.validators.data[i]?.map (·.activationEpoch)).getD FAR_FUTURE_EPOCH ≠
-          FAR_FUTURE_EPOCH).card) ?_ (Nat.add_le_add_right (windowCount_start x) _)
+          FAR_FUTURE_EPOCH ∧
+        (u.state.validators.data[i]?).all keep = true).card) ?_
+    (Nat.add_le_add_right (windowCount_start x) _)
   apply (Finset.card_le_card (t :=
     ((Finset.range x.state.validators.data.size).filter fun i =>
       (x.state.validators.data[i]?).any (·.activationEpoch != FAR_FUTURE_EPOCH) &&
@@ -976,8 +986,9 @@ theorem _root_.EthLib.Consensus.Run.windowAssignments_le_initial_add_new
     · apply Finset.mem_union_left
       exact Finset.mem_filter.mpr ⟨Finset.mem_range.mpr
         (Array.getElem?_eq_some_iff.mp old).1, by
-          obtain ⟨w, found, kept⟩ := run.registryLifecycle.validators i v old
-          simpa [old, found, pending, kept.activationEpoch pending] using chosen⟩
+          obtain ⟨w, found, kept⟩ := run.activationKept.validators i v old
+          simp [old, found, pending, kept pending] at chosen ⊢
+          exact chosen.2⟩
 
 /-- The count churn is at most the churn of the window count, at a later state of the window. -/
 private theorem churn_le_windowCount {x : ForkedBeaconState preset} {s : BeaconState preset fork}
@@ -1027,12 +1038,13 @@ private theorem windowCount_step {x u w : ForkedBeaconState preset}
       ((getCurrentEpoch u.state).toNat < (getCurrentEpoch w.state).toNat ∧
         windowCount x w.state ≤ windowCount x u.state +
           cohortCap config (windowCount x u.state)) := by
-  have life := pre.registryLifecycle
+  have uEarly := Nat.lt_of_le_of_lt step.chainStep.fork_le early
+  have life := pre.registryLifecycle (.inl (Nat.lt_trans uEarly (by decide)))
   have counts := windowCount_add_exited life
-  have countsAfter := windowCount_add_exited (pre.snoc step).registryLifecycle
+  have countsAfter := windowCount_add_exited ((pre.snoc step).registryLifecycle (.inl
+    (Nat.lt_trans early (by decide))))
   have churn := churn_le_windowCount (config := config) life
     (UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps pre.chainSteps))
-  have uEarly := Nat.lt_of_le_of_lt step.chainStep.fork_le early
   cases step with
   | block engine signed due ok =>
     left
@@ -1164,7 +1176,7 @@ private theorem new_recent_key_activation {x y : ForkedBeaconState preset}
   obtain ⟨recent, unslashed⟩ := Finset.mem_filter.mp recent
   -- A key slashed at the reference would still be slashed now, so it is unslashed there too.
   have unslashedX : ¬ SlashedAt x.state key := fun slashed =>
-    unslashed (slashedAt_forward tail slashed)
+    unslashed (slashedAt_forward tail slashed (.inl (Nat.lt_trans early (by decide))))
   have witness : ∃ (i : Nat) (w : Validator), y.state.validators.data[i]? = some w ∧
       w.pubkey = key ∧ (isActiveValidator w (getCurrentEpoch y.state) = true ∨
         isActiveValidator w (getPreviousEpoch y.state) = true) := by
@@ -1180,14 +1192,15 @@ private theorem new_recent_key_activation {x y : ForkedBeaconState preset}
       (selected : e = getCurrentEpoch x.state ∨ e = getPreviousEpoch x.state) :
       ¬ isActiveValidator v e = true := by
     intro h
-    have kept := activeKept_of_chainSteps tail.chainSteps e
+    have kept := activeKept_of_chainSteps tail.chainSteps (.inl (Nat.lt_trans early (by decide))) e
       (UInt64.le_trans le (getCurrentEpoch_le_activityFixedEpoch _)) i
     have oldActive : isActiveAt x.state e i = true := by
       rw [← kept]
       simp [isActiveAt, found, h]
     obtain ⟨old, oldFound, oldActive⟩ := isActiveAt_eq_true_iff.mp oldActive
     obtain ⟨later, laterFound, same⟩ := validators_getElem?_of_validatorKeys_prefix
-      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1 oldFound
+      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps (.inl (Nat.lt_trans early
+        (by decide)))).1 oldFound
     have equal : later = v := Option.some.inj (laterFound.symm.trans found)
     have member := (mem_keysAt_epoch (Nat.lt_trans xEarly (by decide)) e key).mpr
       ⟨i, old, oldFound, same.symm.trans (equal ▸ keyEq), oldActive⟩
@@ -1208,15 +1221,17 @@ private theorem new_recent_key_activation {x y : ForkedBeaconState preset}
 
 /-- A key recent at both ends of a run, and inactive at its start, keeps the start epoch.
 
-Its validator exits at the epoch of the start, and that exit persists along the run. -/
+Its validator exits at the epoch of the start, and that exit persists along the run.
+
+The run does not cross into PQ, and no two keys of the run to the start derive one legacy key. -/
 theorem recent_inactive_same_epoch_any_fork {g x y : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g)
-    (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
+    (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat) (within : PqUncrossed x.fork y.fork)
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     {key : Cryptography.Bls.BLSPubkey}
     (member : key ∈ (recentKeys y.state ∩ recentKeys x.state) \ activeKeys x.state) :
     getCurrentEpoch y.state = getCurrentEpoch x.state := by
-  have ⟨_, _, _, _, initialized⟩ := genesis
   classical
   -- Each position of both registries fits 64 bits.
   have xIndexable := (Run.invariant (Genesis.invariant genesis) shared).registryIndexable
@@ -1225,24 +1240,23 @@ theorem recent_inactive_same_epoch_any_fork {g x y : ForkedBeaconState preset}
   obtain ⟨both, absent⟩ := Finset.mem_sdiff.mp member
   obtain ⟨⟨i, old, found, keyEq, activation, exit⟩, _⟩ :=
     (mem_boundary_iff_of_indexable x.state xIndexable
-      ((validatorKeys_prefix_and_distinct_of_genesis_chainSteps initialized
-      shared.chainSteps).2) key).mp
+      (shared.pubkeysDistinct_of_keys genesis keys) key).mp
       (Finset.mem_sdiff.mpr ⟨(Finset.mem_inter.mp both).2, absent⟩)
-  obtain ⟨v, current, kept⟩ := tail.registryLifecycle.validators i old found
+  obtain ⟨v, current, kept⟩ := (tail.registryLifecycle within).validators i old found
   have assigned : old.exitEpoch ≠ FAR_FUTURE_EPOCH := by
     intro h
     exact getCurrentEpoch_ne_farFuture twoSlots x.state
       ((UInt64.toNat_inj.mp exit).symm.trans h)
   have exitSame := kept.exitEpoch assigned
   obtain ⟨w, wFound, wKey⟩ := validators_getElem?_of_validatorKeys_prefix
-      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1 found
+      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps within).1 found
   have equal : w = v := Option.some.inj (wFound.symm.trans current)
   have vKey : v.pubkey = key := equal ▸ wKey.trans keyEq
   have active : isActiveValidator v (getCurrentEpoch y.state) = true ∨
       isActiveValidator v (getPreviousEpoch y.state) = true := by
     have recent := (Finset.mem_filter.mp (Finset.mem_inter.mp both).1).1
-    have unique := (validatorKeys_prefix_and_distinct_of_genesis_chainSteps initialized
-      (shared.append tail).chainSteps).2
+    have unique := (shared.append tail).pubkeysDistinct_of_keys genesis
+      (shared.not_legacyKeyCollision_append tail keys within)
     have identify {j : Nat} {z : Validator} (zFound : y.state.validators.data[j]? = some z)
         (zKey : z.pubkey = key) : z = v := by
       obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp current
@@ -1273,11 +1287,14 @@ Its validator exits at the epoch of the start, and that exit persists along the 
 theorem recent_inactive_same_epoch {g x y : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g)
-    (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat) (_early : y.fork < .glamsterdam)
+    (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat) (early : y.fork < .glamsterdam)
     {key : Cryptography.Bls.BLSPubkey}
     (member : key ∈ (recentKeys y.state ∩ recentKeys x.state) \ activeKeys x.state) :
     getCurrentEpoch y.state = getCurrentEpoch x.state :=
-  recent_inactive_same_epoch_any_fork shared tail genesis twoSlots member
+  have beforePq : y.fork < .pq := Nat.lt_trans early (by decide)
+  recent_inactive_same_epoch_any_fork shared tail genesis twoSlots (.of_lt_pq beforePq)
+    (shared.not_legacyKeyCollision_of_lt_pq
+      (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) beforePq)) member
 
 private theorem carry_key_same_epoch {g x y : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x y)
@@ -1370,9 +1387,10 @@ theorem joining_before_electra_split {g x y : ForkedBeaconState preset}
   classical
   refine ⟨new_recent_before_electra shared tail genesis twoSlots caps early, ?_⟩
   have uniqueX := (validatorKeys_prefix_and_distinct_of_genesis_chainSteps initialized
-      shared.chainSteps).2
+      shared.chainSteps (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps)
+        (Nat.lt_trans early (by decide)))).2
   have uniqueY := (validatorKeys_prefix_and_distinct_of_genesis_chainSteps initialized
-      (shared.append tail).chainSteps).2
+      (shared.append tail).chainSteps (Nat.lt_trans early (by decide))).2
   have xEarly := Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early
   have pointwise (key : Cryptography.Bls.BLSPubkey)
       (member : key ∈ (recentKeys y.state ∩ recentKeys x.state) \ activeKeys x.state) :
@@ -1383,7 +1401,8 @@ theorem joining_before_electra_split {g x y : ForkedBeaconState preset}
       (mem_boundary_iff x.state (Nat.lt_trans xEarly (by decide)) uniqueX key).mp
         (Finset.mem_sdiff.mpr ⟨(Finset.mem_inter.mp both).2, absent⟩)
     obtain ⟨v, current, vKey⟩ := validators_getElem?_of_validatorKeys_prefix
-      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1 found
+      (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps (.inl (Nat.lt_trans early
+        (by decide)))).1 found
     have bound := tail.effectiveAt_le_of_same_epoch same i
       (Array.getElem?_eq_some_iff.mp found).1
     have oldWeight := effectiveWeight_of_member uniqueX

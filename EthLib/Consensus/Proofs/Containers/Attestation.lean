@@ -34,23 +34,31 @@ theorem maxAttesters_of_lt (before : fork < .pectra) :
 /-- From Electra, an attestation covers at most the validators of all committees of a slot. -/
 theorem maxAttesters_of_le (after : .pectra ≤ fork) :
     maxAttesters preset fork =
-      preset.MAX_VALIDATORS_PER_COMMITTEE.toNat * preset.MAX_COMMITTEES_PER_SLOT.toNat := by
+      preset.MAX_VALIDATORS_PER_COMMITTEE.toNat * (maxCommitteesPerSlot preset fork).toNat := by
   simp [maxAttesters, after]
 
-/-- The bound on the attesters does not shrink from one fork to a later one.
+/-- The bound on the attesters does not shrink from one fork to a later one before PQ.
 
-Assume the preset allows at least one committee per slot. -/
-theorem maxAttesters_mono {post : Fork} (later : fork ≤ post)
+Assume the preset allows at least one committee per slot.
+
+PQ has its own count of committees per slot, which can be smaller. -/
+theorem maxAttesters_mono {post : Fork} (later : fork ≤ post) (beforePost : post < .pq)
     (committeesPositive : 0 < preset.MAX_COMMITTEES_PER_SLOT) :
     maxAttesters preset fork ≤ maxAttesters preset post := by
   have positive : 0 < preset.MAX_COMMITTEES_PER_SLOT.toNat :=
     UInt64.lt_iff_toNat_lt.mp committeesPositive
+  -- Before PQ, every fork up to the later one has the committee count of Phase 0.
+  have committees : ∀ other : Fork, other ≤ post →
+      maxCommitteesPerSlot preset other = preset.MAX_COMMITTEES_PER_SLOT := fun other le => by
+    have : ¬Fork.pq ≤ other := fun pq => Nat.not_le_of_lt beforePost (Nat.le_trans pq le)
+    simp [maxCommitteesPerSlot, this]
   by_cases electra : Fork.pectra ≤ fork
-  · rw [maxAttesters_of_le electra, maxAttesters_of_le (Nat.le_trans electra later)]
+  · rw [maxAttesters_of_le electra, maxAttesters_of_le (Nat.le_trans electra later),
+      committees fork later, committees post (Nat.le_refl _)]
     exact Nat.le_refl _
   · rw [maxAttesters_of_lt (Nat.lt_of_not_le electra)]
     by_cases electraPost : Fork.pectra ≤ post
-    · rw [maxAttesters_of_le electraPost]
+    · rw [maxAttesters_of_le electraPost, committees post (Nat.le_refl _)]
       exact Nat.le_mul_of_pos_right _ positive
     · rw [maxAttesters_of_lt (Nat.lt_of_not_le electraPost)]
       exact Nat.le_refl _
@@ -59,46 +67,120 @@ theorem maxAttesters_mono {post : Fork} (later : fork ≤ post)
 theorem Attestation.names_nodup : (Attestation.names fork).Nodup := by
   have all : (["aggregation_bits", "data", "signature", "committee_bits"] : List String).Nodup :=
     by decide
-  exact all.sublist ((List.Sublist.refl _).append (sinceNames_sublist _))
+  exact all.sublist
+    (((List.Sublist.refl _).append (untilNames_sublist _)).append (sinceNames_sublist _))
+
+-- A slot of any fork has a committee bit when both counts of the preset are positive.
+instance [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat]
+    [NeZero preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat] :
+    NeZero (maxCommitteesPerSlot preset fork).toNat := by
+  unfold maxCommitteesPerSlot
+  split <;> infer_instance
 
 -- The bit vector of committees needs at least one committee in a slot.
 --
 -- From Gloas the progressive layout holds every field, so it is lawful too.
-instance [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat] :
+instance [NeZero (maxCommitteesPerSlot preset fork).toNat] :
     LawfulSszType (Attestation preset fork) :=
   .forkContainer
     (fun gloas => by
       have electra : Fork.pectra ≤ fork := Nat.le_trans (by decide) gloas
-      exact ⟨rfl, by decide, by simp [Attestation.activeFields, SszFields.descs, electra]⟩)
+      by_cases before : fork < .pq
+      · have absent : ¬Fork.pq ≤ fork := Nat.not_le.mpr before
+        exact ⟨by simp [Attestation.activeFields, absent], by simp [Attestation.activeFields,
+          absent, maxActiveFields], by simp [Attestation.activeFields, SszFields.descs, electra,
+          absent, before]⟩
+      · have present : Fork.pq ≤ fork := Nat.le_of_not_lt before
+        exact ⟨by simp [Attestation.activeFields, present], by simp [Attestation.activeFields,
+          present, maxActiveFields], by simp [Attestation.activeFields, SszFields.descs, electra,
+          present, before]⟩)
     ⟨by
-      by_cases electra : Fork.pectra ≤ fork <;>
-        simp [Attestation.names, sinceNames, SszFields.descs, electra],
+      by_cases electra : Fork.pectra ≤ fork <;> by_cases before : fork < .pq <;>
+        simp [Attestation.names, sinceNames, untilNames, SszFields.descs, electra, before],
      by simp [Attestation.names],
      Attestation.names_nodup⟩
     (fun _ => rfl) (fun _ => rfl)
 
--- From Gloas the progressive layout holds every field, so it is lawful too.
+/-- The fields of an indexed attestation at a fork: three, the last one changing at PQ. -/
+theorem IndexedAttestation.names_eq :
+    IndexedAttestation.names fork =
+      ["attesting_indices", "data", if fork < .pq then "signature" else "proof"] := by
+  by_cases before : fork < .pq
+  · have absent : ¬Base.Fork.pq ≤ fork := Nat.not_le.mpr before
+    simp [IndexedAttestation.names, untilNames, sinceNames, before, absent]
+  · have present : Base.Fork.pq ≤ fork := Nat.le_of_not_lt before
+    simp [IndexedAttestation.names, untilNames, sinceNames, before, present]
+
+-- From Gloas the progressive layout holds every field, with a gap from PQ.
 instance : LawfulSszType (IndexedAttestation preset fork) :=
-  .forkContainer (fun _ => ⟨rfl, by decide, rfl⟩) ⟨rfl, by simp, by decide⟩ (fun _ => rfl)
-    (fun _ => rfl)
+  .forkContainer
+    (fun _ => by
+      by_cases before : fork < .pq
+      · have absent : ¬Fork.pq ≤ fork := Nat.not_le.mpr before
+        exact ⟨by simp [IndexedAttestation.activeFields, absent],
+          by simp [IndexedAttestation.activeFields, absent, maxActiveFields],
+          by simp [IndexedAttestation.activeFields, SszFields.descs, absent, before]⟩
+      · have present : Fork.pq ≤ fork := Nat.le_of_not_lt before
+        exact ⟨by simp [IndexedAttestation.activeFields, present],
+          by simp [IndexedAttestation.activeFields, present, maxActiveFields],
+          by simp [IndexedAttestation.activeFields, SszFields.descs, present, before]⟩)
+    ⟨by
+      rw [IndexedAttestation.names_eq]
+      by_cases before : fork < .pq
+      · have absent : ¬Fork.pq ≤ fork := Nat.not_le.mpr before
+        simp [SszFields.descs, before, absent]
+      · have present : Fork.pq ≤ fork := Nat.le_of_not_lt before
+        simp [SszFields.descs, before, present],
+     by simp [IndexedAttestation.names_eq],
+     by rw [IndexedAttestation.names_eq]; split <;> decide⟩
+    (fun _ => rfl) (fun _ => rfl)
 
 instance : LawfulSszType (AttesterSlashing preset fork) :=
   .container ⟨rfl, by simp, by decide⟩ (fun _ => rfl) (fun _ => rfl)
 
-instance [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat] :
+/-- The fields of an aggregate and proof at a fork: three, the last one changing at PQ. -/
+theorem AggregateAndProof.names_eq :
+    AggregateAndProof.names fork =
+      ["aggregator_index", "aggregate", if fork < .pq then "selection_proof" else "proof"] := by
+  by_cases before : fork < .pq
+  · have absent : ¬Base.Fork.pq ≤ fork := Nat.not_le.mpr before
+    simp [AggregateAndProof.names, untilNames, sinceNames, before, absent]
+  · have present : Base.Fork.pq ≤ fork := Nat.le_of_not_lt before
+    simp [AggregateAndProof.names, untilNames, sinceNames, before, present]
+
+-- Before PQ the selection proof is the third field, and from PQ the STARK proof.
+instance [NeZero (maxCommitteesPerSlot preset fork).toNat] :
     LawfulSszType (AggregateAndProof preset fork) :=
-  .container ⟨rfl, by simp, by decide⟩ (fun _ => rfl) (fun _ => rfl)
+  .container ⟨by
+      rw [AggregateAndProof.names_eq]
+      by_cases before : fork < .pq
+      · have absent : ¬Base.Fork.pq ≤ fork := Nat.not_le.mpr before
+        simp [SszFields.descs, before, absent]
+      · have present : Base.Fork.pq ≤ fork := Nat.le_of_not_lt before
+        simp [SszFields.descs, before, present],
+     by simp [AggregateAndProof.names_eq],
+     by rw [AggregateAndProof.names_eq]; split <;> decide⟩
+    (fun _ => rfl) (fun _ => rfl)
 
-instance [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat] :
+instance [NeZero (maxCommitteesPerSlot preset fork).toNat] :
     LawfulSszType (SignedAggregateAndProof preset fork) :=
-  .container ⟨rfl, by simp, by decide⟩ (fun _ => rfl) (fun _ => rfl)
+  .container ⟨by rw [SszFields.descs_signed_length]; rfl, by simp, by decide⟩ (fun _ => rfl)
+    (fun _ => rfl)
 
-instance : LawfulSszType SingleAttestation := .container (by decide) (fun _ => rfl) (fun _ => rfl)
+instance : LawfulSszType (SingleAttestation fork) :=
+  .container ⟨by
+      by_cases before : fork < .pq
+      · have absent : ¬Base.Fork.pq ≤ fork := Nat.not_le.mpr before
+        simp [SszFields.descs, before, absent]
+      · have present : Base.Fork.pq ≤ fork := Nat.le_of_not_lt before
+        simp [SszFields.descs, before, present], by simp, by decide⟩
+    (fun _ => rfl) (fun _ => rfl)
 
 /-- The upgrade of an attestation to Gloas keeps its bits, data, signature and committee bits. -/
 theorem Attestation.upgradeToGloas_spec (pre : Attestation preset .fusaka) :
     pre.upgradeToGloas.aggregationBits.bits = pre.aggregationBits.bits ∧
-      pre.upgradeToGloas.data = pre.data ∧ pre.upgradeToGloas.signature = pre.signature ∧
+      pre.upgradeToGloas.data = pre.data ∧
+      pre.upgradeToGloas.signature (by decide) = pre.signature (by decide) ∧
       pre.upgradeToGloas.committeeBits (by decide) = pre.committeeBits (by decide) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
@@ -108,12 +190,14 @@ theorem Attestation.upgradeToGloas_injective :
   intro a b same
   have bits := congrArg (fun x => x.aggregationBits.bits) same
   have data := congrArg Attestation.data same
-  have signature := congrArg Attestation.signature same
+  have signature := congrArg (fun x => x.signature (by decide)) same
   have committees := congrArg (fun x => x.committeeBits (by decide)) same
   obtain ⟨⟨bitsA, boundA⟩, dataA, signatureA, committeesA⟩ := a
   obtain ⟨⟨bitsB, boundB⟩, dataB, signatureB, committeesB⟩ := b
   simp only [Attestation.upgradeToGloas] at bits data signature committees
-  subst bits data signature
+  subst bits data
+  have : signatureA = signatureB := funext fun _ => signature
+  subst this
   have : committeesA = committeesB := funext fun _ => committees
   subst this
   rfl
@@ -121,35 +205,49 @@ theorem Attestation.upgradeToGloas_injective :
 /-- The upgrade of an indexed attestation to Gloas keeps its indices, data and signature. -/
 theorem IndexedAttestation.upgradeToGloas_spec (pre : IndexedAttestation preset .fusaka) :
     pre.upgradeToGloas.attestingIndices.data = pre.attestingIndices.data ∧
-      pre.upgradeToGloas.data = pre.data ∧ pre.upgradeToGloas.signature = pre.signature :=
+      pre.upgradeToGloas.data = pre.data ∧
+      pre.upgradeToGloas.signature (by decide) = pre.signature (by decide) :=
   ⟨rfl, rfl, rfl⟩
 
 /-- Two indexed attestations with one upgrade are equal, so the upgrade loses nothing. -/
 theorem IndexedAttestation.upgradeToGloas_injective :
     Function.Injective (IndexedAttestation.upgradeToGloas (preset := preset)) := by
   intro a b same
-  obtain ⟨⟨indicesA, boundA⟩, dataA, signatureA⟩ := a
-  obtain ⟨⟨indicesB, boundB⟩, dataB, signatureB⟩ := b
-  simp only [IndexedAttestation.upgradeToGloas, IndexedAttestation.mk.injEq,
-    ForkList.mk.injEq] at same
-  obtain ⟨indices, data, signature⟩ := same
-  subst indices data signature
+  obtain ⟨⟨indicesA, boundA⟩, dataA, signatureA, proofA⟩ := a
+  obtain ⟨⟨indicesB, boundB⟩, dataB, signatureB, proofB⟩ := b
+  have indices := congrArg (fun x => x.attestingIndices.data) same
+  have data := congrArg (·.data) same
+  have signature := congrArg (fun x => x.signature (by decide)) same
+  simp only [IndexedAttestation.upgradeToGloas] at indices data signature
+  subst indices data
+  have : signatureA = signatureB := funext fun _ => signature
+  subst this
+  have : proofA = proofB := funext fun later => absurd later (by decide)
+  subst this
   rfl
 
 /-- An indexed attestation in the form of another fork, with the same indices, data and signature.
 
-Its indices must fit the bound of the other fork. -/
+Its indices must fit the bound of the other fork.
+
+Both forks must be on one side of PQ, so that they carry the same kind of signature. -/
 def IndexedAttestation.atFork {post : Fork} (indexed : IndexedAttestation preset fork)
-    (fits : indexed.attestingIndices.data.size ≤ maxAttesters preset post) :
+    (fits : indexed.attestingIndices.data.size ≤ maxAttesters preset post)
+    (sameScheme : fork < .pq ↔ post < .pq) :
     IndexedAttestation preset post where
   attestingIndices := ⟨indexed.attestingIndices.data, withinBound_forkLimit_same fits⟩
   data := indexed.data
-  signature := indexed.signature
+  signature beforePost := indexed.signature (sameScheme.mpr beforePost)
+  proof atPq := indexed.proof (Nat.le_of_not_lt fun before =>
+    Nat.not_le_of_lt (sameScheme.mp before) atPq)
 
 /-- The upgrade of an indexed attestation to Gloas is its form at Gloas. -/
 theorem IndexedAttestation.upgradeToGloas_eq_atFork (pre : IndexedAttestation preset .fusaka) :
-    pre.upgradeToGloas = pre.atFork (post := .glamsterdam) pre.attestingIndices.size_le_limit :=
-  rfl
+    pre.upgradeToGloas =
+      pre.atFork (post := .glamsterdam) pre.attestingIndices.size_le_limit (by decide) := by
+  unfold IndexedAttestation.upgradeToGloas IndexedAttestation.atFork
+  congr 1
+  exact funext fun (atPq : Fork.pq ≤ .glamsterdam) => absurd atPq (by decide)
 
 /-- The upgrade of an attester slashing to Gloas upgrades each of its two attestations. -/
 theorem AttesterSlashing.upgradeToGloas_spec (pre : AttesterSlashing preset .fusaka) :

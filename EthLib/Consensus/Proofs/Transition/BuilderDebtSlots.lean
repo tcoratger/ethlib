@@ -62,7 +62,9 @@ theorem builderFrame_initiateValidatorExit {index : ValidatorIndex}
     BuilderFrame state after := by
   obtain ⟨_, _, ⟨_, rfl⟩ | ⟨_, _, _, _, queue, _, set⟩⟩ := initiateValidatorExit_ok computed
   · exact BuilderFrame.refl _
-  refine BuilderFrame.trans ?_ (builderFrame_setValidator set)
+  have removed : BuilderFrame state (removeValidatorPqRegistration state index) :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  refine removed.trans (BuilderFrame.trans ?_ (builderFrame_setValidator set))
   unfold exitEpochAndUpdateChurnAtFork at queue
   split at queue
   · -- The result is a pair, so the equation is taken apart by its components.
@@ -74,7 +76,9 @@ theorem builderFrame_initiateValidatorExit {index : ValidatorIndex}
 
 /-- Adding a validator keeps the builder fields and the two slots. -/
 theorem builderFrame_addValidatorToRegistry {pubkey withdrawalCredentials amount}
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras =
+      .ok after) :
     BuilderFrame state after := by
   obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok computed
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -101,6 +105,8 @@ private theorem builderEpochFrameLaws : EpochFrameLaws (@BuilderFrame preset for
   syncCommittees _ _ _ := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   proposerLookahead _ _ := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   ptcWindow _ _ := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  aggregationWindow _ _ := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  preregistrations _ _ _ := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Applying a pending deposit keeps the builder fields and the two slots. -/
 theorem builderFrame_applyPendingDeposit {deposit : PendingDeposit}

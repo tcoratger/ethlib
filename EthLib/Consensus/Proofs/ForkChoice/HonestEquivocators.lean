@@ -26,7 +26,7 @@ variable {preset : Preset} {fork : Fork} {config : Config}
 
 namespace Store
 
-variable {store after : Store preset fork} {checks : SignatureChecks}
+variable {store after : Store preset} {checks : SignatureChecks}
   {sources : BlockSources preset fork}
 
 /-! ## The handlers that keep the equivocators -/
@@ -38,7 +38,7 @@ private theorem updateCheckpoints_equivocatingIndices (justified finalized : Che
   rw [updateCheckpoints_eq]
 
 /-- Moving the unrealized checkpoints keeps the equivocators. -/
-private theorem updateUnrealizedCheckpoints_equivocatingIndices {s : Store preset fork}
+private theorem updateUnrealizedCheckpoints_equivocatingIndices {s : Store preset}
     (justified finalized : Checkpoint) :
     (s.updateUnrealizedCheckpoints justified finalized).equivocatingIndices =
       s.equivocatingIndices := by
@@ -46,7 +46,7 @@ private theorem updateUnrealizedCheckpoints_equivocatingIndices {s : Store prese
 
 /-- Pulling up the tip keeps the equivocators. -/
 private theorem computePulledUpTip_equivocatingIndices {root : Root}
-    (pulled : store.computePulledUpTip config root = .ok after) :
+    (pulled : store.computePulledUpTip config fork root = .ok after) :
     after.equivocatingIndices = store.equivocatingIndices := by
   unfold computePulledUpTip at pulled
   simp only [bind_ok_iff] at pulled
@@ -68,7 +68,7 @@ private theorem onTickPerSlot_equivocatingIndices {timeMs : UInt64}
         subst ticked <;> simp [updateCheckpoints_equivocatingIndices]
 
 /-- The catch-up loop keeps the equivocators. -/
-private theorem tickToSlot_equivocatingIndices {tickSlot : Slot} {start : Store preset fork}
+private theorem tickToSlot_equivocatingIndices {tickSlot : Slot} {start : Store preset}
     (caught : tickToSlot config start tickSlot = .ok after) :
     after.equivocatingIndices = start.equivocatingIndices := by
   induction start using tickToSlot.induct config tickSlot with
@@ -87,8 +87,8 @@ private theorem tickToSlot_equivocatingIndices {tickSlot : Slot} {start : Store 
       rfl
 
 /-- Recording the timeliness of a block keeps the equivocators. -/
-private theorem recordBlockTimeliness_equivocatingIndices {s s' : Store preset fork} {root : Root}
-    (recorded : s.recordBlockTimeliness config root = .ok s') :
+private theorem recordBlockTimeliness_equivocatingIndices {s s' : Store preset} {root : Root}
+    (recorded : s.recordBlockTimeliness config fork root = .ok s') :
     s'.equivocatingIndices = s.equivocatingIndices := by
   unfold recordBlockTimeliness at recorded
   simp only [bind_ok_iff, pure, Except.pure] at recorded
@@ -101,8 +101,8 @@ private theorem recordBlockTimeliness_equivocatingIndices {s s' : Store preset f
     rfl
 
 /-- Updating the boost keeps the equivocators. -/
-private theorem updateProposerBoostRoot_equivocatingIndices {s s' : Store preset fork}
-    {head root : Root} (updated : s.updateProposerBoostRoot config head root = .ok s') :
+private theorem updateProposerBoostRoot_equivocatingIndices {s s' : Store preset}
+    {head root : Root} (updated : s.updateProposerBoostRoot config fork head root = .ok s') :
     s'.equivocatingIndices = s.equivocatingIndices := by
   unfold updateProposerBoostRoot at updated
   split at updated
@@ -114,7 +114,7 @@ private theorem updateProposerBoostRoot_equivocatingIndices {s s' : Store preset
     subst updated <;> rfl
 
 /-- Storing the state of a target keeps the equivocators. -/
-private theorem storeTargetCheckpointState_equivocatingIndices {s s' : Store preset fork}
+private theorem storeTargetCheckpointState_equivocatingIndices {s s' : Store preset}
     {target : Checkpoint}
     (stored : s.storeTargetCheckpointState config checks target = .ok s') :
     s'.equivocatingIndices = s.equivocatingIndices := by
@@ -153,7 +153,8 @@ theorem onBlock_equivocatingIndices {signed : SignedBeaconBlock preset fork}
       Bool.false_eq_true] at added
     unfold addBlock at added
     simp only [bind_ok_iff] at added
-    obtain ⟨state, valid, head, -, voted, vote, recorded, record, boosted, boost, added⟩ := added
+    obtain ⟨state, valid, -, -, head, -, voted, vote, recorded, record, boosted,
+        boost, added⟩ := added
     obtain ⟨_, _, rfl⟩ := recordBlockPtcVotes_onlyPtcVotes vote
     rw [computePulledUpTip_equivocatingIndices added, updateCheckpoints_equivocatingIndices,
       updateProposerBoostRoot_equivocatingIndices boost,
@@ -161,22 +162,16 @@ theorem onBlock_equivocatingIndices {signed : SignedBeaconBlock preset fork}
 
 /-- An attestation keeps the equivocators. -/
 theorem onAttestation_equivocatingIndices {attestation : Attestation preset fork}
-    {isFromBlock : Bool}
-    (attested : store.onAttestation config checks attestation isFromBlock = .ok after) :
+    {source : AttestationSource fork}
+    (attested : store.onAttestation config checks attestation source = .ok after) :
     after.equivocatingIndices = store.equivocatingIndices := by
-  unfold onAttestation at attested
-  simp only [bind_ok_iff] at attested
-  obtain ⟨_, _, stored, storing, _, _, _, _, _, _, valid, _, attested⟩ := attested
+  obtain ⟨stored, -, -, -, -, storing, -, -, -, -, -, rfl⟩ := onAttestation_steps attested
   have first := storeTargetCheckpointState_equivocatingIndices storing
-  split at attested
-  · simp only [pure, Except.pure, Except.ok.injEq] at attested
-    subst attested
-    exact first
-  · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at attested
+  exact first
 
 /-- From Gloas, a vote of the payload committee keeps the equivocators. -/
 theorem onPayloadAttestationMessage_equivocatingIndices {gloas : .glamsterdam ≤ fork}
-    {message : PayloadAttestationMessage} {isFromBlock : Bool}
+    {message : PayloadAttestationMessage fork} {isFromBlock : Bool}
     (voted : store.onPayloadAttestationMessage config checks gloas message isFromBlock =
       .ok after) :
     after.equivocatingIndices = store.equivocatingIndices := by
@@ -188,20 +183,12 @@ theorem onExecutionPayloadEnvelope_equivocatingIndices {gloas : .glamsterdam ≤
     {signed : SignedExecutionPayloadEnvelope preset fork}
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
     after.equivocatingIndices = store.equivocatingIndices := by
-  obtain ⟨_, _, rfl⟩ := onExecutionPayloadEnvelope_changes accepted
-  rfl
-
-/-- From Heze, an inclusion list keeps the equivocators. -/
-theorem onInclusionList_equivocatingIndices {heze : .hegota ≤ fork}
-    {signed : SignedInclusionList preset}
-    (accepted : store.onInclusionList config checks heze signed = .ok after) :
-    after.equivocatingIndices = store.equivocatingIndices := by
-  obtain ⟨_, _, rfl⟩ := onInclusionList_ok heze accepted
+  obtain ⟨_, rfl⟩ := onExecutionPayloadEnvelope_changes accepted
   rfl
 
 /-- A store built from an anchor knows no equivocator. -/
 theorem getForkchoiceStore_equivocatingIndices {anchorState : BeaconState preset fork}
-    {anchorBlock : BeaconBlock preset fork} {store : Store preset fork}
+    {anchorBlock : BeaconBlock preset fork} {store : Store preset}
     (made : getForkchoiceStore config anchorState anchorBlock = .ok store) :
     store.equivocatingIndices = [] := by
   obtain ⟨anchorRoot, timeMs, stateRoot, blockRoot, time⟩ := reads_of_getForkchoiceStore made
@@ -237,10 +224,10 @@ private theorem slot_eq_of_computeTimeAtSlotMs (slots : 0 < config.SLOT_DURATION
   omega
 
 /-- The data of an honest vote is unique for a store, a slot and a committee. -/
-private theorem HonestVoteData.eq {store : Store preset fork} {slot : Slot}
+private theorem HonestVoteData.eq {store : Store preset} {slot : Slot}
     {committeeIndex : CommitteeIndex} {first second : AttestationData}
-    (isFirst : HonestVoteData config checks store slot committeeIndex first)
-    (isSecond : HonestVoteData config checks store slot committeeIndex second) :
+    (isFirst : HonestVoteData fork config checks store slot committeeIndex first)
+    (isSecond : HonestVoteData fork config checks store slot committeeIndex second) :
     first = second := by
   obtain ⟨head, block, headState, state, headOk, blockOk, headStateOk, stateOk, dataOk⟩ := isFirst
   obtain ⟨head', block', headState', state', headOk', blockOk', headStateOk', stateOk', dataOk'⟩ :=
@@ -263,7 +250,7 @@ Each vote has that time as the attestation deadline of its slot, so both votes s
 
 The assignment then fixes the committee, and the data is the honest vote of the store there. -/
 theorem MaySign.eq (slots : 0 < config.SLOT_DURATION_MS) {v : ValidatorIndex} {time : ℕ}
-    {view : Set (Message preset fork)} {store : Store preset fork} {first second : AttestationData}
+    {view : Set (Message preset fork)} {store : Store preset} {first second : AttestationData}
     (signsFirst : MaySign config checks sources anchorState anchorBlock assignment genesisTimeMs v
       time view store first)
     (signsSecond : MaySign config checks sources anchorState anchorBlock assignment genesisTimeMs v
@@ -284,7 +271,7 @@ theorem MaySign.eq (slots : 0 < config.SLOT_DURATION_MS) {v : ValidatorIndex} {t
 
 Both votes are statements of that message for the validator, and they can be slashed together. -/
 theorem Handles.mem_equivocatingIndices {time : ℕ} {view : Set (Message preset fork)}
-    {store after : Store preset fork} {i : ValidatorIndex}
+    {store after : Store preset} {i : ValidatorIndex}
     (handles : Handles config checks sources time view store after)
     (member : i ∈ after.equivocatingIndices) :
     i ∈ store.equivocatingIndices ∨
@@ -315,8 +302,6 @@ theorem Handles.mem_equivocatingIndices {time : ℕ} {view : Set (Message preset
     exact .inl (Store.onPayloadAttestationMessage_equivocatingIndices voted ▸ member)
   | envelope _ accepted =>
     exact .inl (Store.onExecutionPayloadEnvelope_equivocatingIndices accepted ▸ member)
-  | inclusionList _ accepted =>
-    exact .inl (Store.onInclusionList_equivocatingIndices accepted ▸ member)
 
 variable {J : Set ValidatorIndex}
   (e : Execution (honestForkChoice config checks sources anchorState anchorBlock assignment

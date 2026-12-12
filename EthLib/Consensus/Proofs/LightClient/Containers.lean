@@ -19,14 +19,14 @@ The node at each index is the root of its field.
 
 So the length of each branch is the depth of the node that it proves.
 
-Instance search finds the state type lawful in the mainnet and the minimal presets.
+Instance search finds the state type a lawful projection in the mainnet and the minimal presets.
 -/
 
 @[expose] public section
 
 namespace EthLib.Consensus
 
-open Base Serialization.Ssz
+open Base Serialization.Ssz Cryptography.Xmss
 
 variable {preset : Preset} {fork : Fork}
 
@@ -66,14 +66,15 @@ theorem lightClientGindices_eq_of_lt (altair : .altair ≤ fork) (beforeGloas : 
       currentSyncCommitteeGindex, nextSyncCommitteeGindex]
     simp [gindexConcat, gindexDepth, depthFor, Bind.bind, Except.bind, Pure.pure, Except.pure]
 
-/-- From Gloas, the state type gives the three light client indices, at every preset.
+/-- From Gloas to Heze, the state type gives the three light client indices, at every preset.
 
 The state is a progressive container, so a field sits at its place in the layout.
 
 From Heze the three eth1 fields before them are gone, so the ordinals drop by three.
 
 The places, and so the indices, stay those of Gloas. -/
-theorem lightClientGindices_eq_of_glamsterdam_le (gloas : .glamsterdam ≤ fork) :
+theorem lightClientGindices_eq_of_glamsterdam_le (gloas : .glamsterdam ≤ fork)
+    (early : fork < .pq) :
     getGeneralizedIndex (SszType.desc (BeaconState preset fork))
         [.field "finalized_checkpoint", .field "root"] = .ok (finalizedRootGindex fork) ∧
       getGeneralizedIndex (SszType.desc (BeaconState preset fork))
@@ -82,6 +83,7 @@ theorem lightClientGindices_eq_of_glamsterdam_le (gloas : .glamsterdam ≤ fork)
         [.field "next_sync_committee"] = .ok (nextSyncCommitteeGindex fork) := by
   cases fork
   all_goals try exact absurd gloas (by decide)
+  all_goals try exact absurd early (by decide)
   all_goals
     unfold SszType.desc
     simp +decide [BeaconState.instSszType, SszType.forkContainer, SszType.progressiveContainer,
@@ -95,10 +97,10 @@ theorem lightClientGindices_eq_of_glamsterdam_le (gloas : .glamsterdam ≤ fork)
 
 /-- The finalized root and the sync committees sit at the indices that the state type gives.
 
-This holds at every fork from Altair and at every preset.
+This holds at every fork from Altair to Heze and at every preset.
 
 The root is the second field of the finalized checkpoint. -/
-theorem lightClientGindices_eq (altair : .altair ≤ fork) :
+theorem lightClientGindices_eq (altair : .altair ≤ fork ∧ fork < .pq) :
     stateGindex preset fork "finalized_checkpoint" [.field "root"]
         = .ok (finalizedRootGindex fork) ∧
       stateGindex preset fork "current_sync_committee" [] =
@@ -107,19 +109,22 @@ theorem lightClientGindices_eq (altair : .altair ≤ fork) :
   -- At each fork the names of the fields are those that the two forms above read.
   unfold stateGindex SszType.getGeneralizedIndex
   cases fork
-  all_goals try exact absurd altair (by decide)
+  all_goals try exact absurd altair.1 (by decide)
+  all_goals try exact absurd altair.2 (by decide)
   all_goals first
     | exact lightClientGindices_eq_of_lt (by decide) (by decide)
-    | exact lightClientGindices_eq_of_glamsterdam_le (by decide)
+    | exact lightClientGindices_eq_of_glamsterdam_le (by decide) (by decide)
 
-/-- At every fork from Altair, the next committee node is the root of the state's next committee.
+/-- From Altair to Heze, the next committee node is the root of the state's next committee.
 
 The next committee branch of an update opens this node against the attested state root.
 
-It holds for every state of a lawful type with a nonempty committee, sized from Gloas. -/
+It holds for every state whose type is a lawful projection, with a nonempty committee.
+
+From Gloas the state must be sized. -/
 theorem BeaconState.nodeRoot_nextSyncCommittee
-    [LawfulSszType (BeaconState preset fork)] [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
-    (altair : .altair ≤ fork) (state : BeaconState preset fork)
+    [LawfulSszProjection (BeaconState preset fork)] [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    (altair : .altair ≤ fork ∧ fork < .pq) (state : BeaconState preset fork)
     (sized : .glamsterdam ≤ fork → SszType.Sized state) {root : Bytes32}
     (rooted : SszType.hashTreeRoot (state.nextSyncCommittee altair) = .ok root) :
     nodeRoot (SszType.desc (BeaconState preset fork)) (SszType.toValue state)
@@ -134,25 +139,28 @@ theorem BeaconState.nodeRoot_nextSyncCommittee
       if before : fork < .glamsterdam then BeaconState.sized_of_lt before state
       else sized (Nat.le_of_not_lt before)
     cases fork
-    all_goals try exact absurd altair (by decide)
+    all_goals try exact absurd altair.1 (by decide)
+    all_goals try exact absurd altair.2 (by decide)
     -- The kind of the container is read off its shape first, so no legality check is evaluated.
     all_goals first
       | show PathSelects (.container _ _) _ _ _
-        exact PathSelects.containerField (LawfulSszType.wellFormed (α := type_of% state))
-          (LawfulSszType.fits state) whole rfl rfl rfl inner
+        exact PathSelects.containerField (LawfulSszProjection.wellFormed (α := type_of% state))
+          (LawfulSszProjection.fits state) whole rfl rfl rfl inner
       | show PathSelects (.progressiveContainer _ _ _) _ _ _
-        exact PathSelects.progressiveField (LawfulSszType.wellFormed (α := type_of% state))
-          (LawfulSszType.fits state) whole rfl rfl rfl inner
+        exact PathSelects.progressiveField (LawfulSszProjection.wellFormed (α := type_of% state))
+          (LawfulSszProjection.fits state) whole rfl rfl rfl inner
   exact selected.nodeRoot_eq (lightClientGindices_eq altair).2.2
 
-/-- At every fork from Altair, the current committee node is the root of the current committee.
+/-- From Altair to Heze, the current committee node is the root of the current committee.
 
 The branch of a bootstrap opens this node against the state root of its beacon header.
 
-It holds for every state of a lawful type with a nonempty committee, sized from Gloas. -/
+It holds for every state whose type is a lawful projection, with a nonempty committee.
+
+From Gloas the state must be sized. -/
 theorem BeaconState.nodeRoot_currentSyncCommittee
-    [LawfulSszType (BeaconState preset fork)] [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
-    (altair : .altair ≤ fork) (state : BeaconState preset fork)
+    [LawfulSszProjection (BeaconState preset fork)] [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    (altair : .altair ≤ fork ∧ fork < .pq) (state : BeaconState preset fork)
     (sized : .glamsterdam ≤ fork → SszType.Sized state) {root : Bytes32}
     (rooted : SszType.hashTreeRoot (state.currentSyncCommittee altair) = .ok root) :
     nodeRoot (SszType.desc (BeaconState preset fork)) (SszType.toValue state)
@@ -167,25 +175,26 @@ theorem BeaconState.nodeRoot_currentSyncCommittee
       if before : fork < .glamsterdam then BeaconState.sized_of_lt before state
       else sized (Nat.le_of_not_lt before)
     cases fork
-    all_goals try exact absurd altair (by decide)
+    all_goals try exact absurd altair.1 (by decide)
+    all_goals try exact absurd altair.2 (by decide)
     -- The kind of the container is read off its shape first, so no legality check is evaluated.
     all_goals first
       | show PathSelects (.container _ _) _ _ _
-        exact PathSelects.containerField (LawfulSszType.wellFormed (α := type_of% state))
-          (LawfulSszType.fits state) whole rfl rfl rfl inner
+        exact PathSelects.containerField (LawfulSszProjection.wellFormed (α := type_of% state))
+          (LawfulSszProjection.fits state) whole rfl rfl rfl inner
       | show PathSelects (.progressiveContainer _ _ _) _ _ _
-        exact PathSelects.progressiveField (LawfulSszType.wellFormed (α := type_of% state))
-          (LawfulSszType.fits state) whole rfl rfl rfl inner
+        exact PathSelects.progressiveField (LawfulSszProjection.wellFormed (α := type_of% state))
+          (LawfulSszProjection.fits state) whole rfl rfl rfl inner
   exact selected.nodeRoot_eq (lightClientGindices_eq altair).2.1
 
-/-- At every fork from Altair, the finality node is the finalized root of the state.
+/-- From Altair to Heze, the finality node is the finalized root of the state.
 
 The finality branch of an update opens this node against the attested state root.
 
-It holds for every state of a lawful type, sized from Gloas. -/
+It holds for every state whose type is a lawful projection, sized from Gloas. -/
 theorem BeaconState.nodeRoot_finalizedCheckpoint_root
-    [LawfulSszType (BeaconState preset fork)]
-    (altair : .altair ≤ fork) (state : BeaconState preset fork)
+    [LawfulSszProjection (BeaconState preset fork)]
+    (altair : .altair ≤ fork ∧ fork < .pq) (state : BeaconState preset fork)
     (sized : .glamsterdam ≤ fork → SszType.Sized state) :
     nodeRoot (SszType.desc (BeaconState preset fork)) (SszType.toValue state)
       (finalizedRootGindex fork) = .ok ⟨state.finalizedCheckpoint.root.toArray⟩ := by
@@ -206,15 +215,16 @@ theorem BeaconState.nodeRoot_finalizedCheckpoint_root
       if before : fork < .glamsterdam then BeaconState.sized_of_lt before state
       else sized (Nat.le_of_not_lt before)
     cases fork
-    all_goals try exact absurd altair (by decide)
+    all_goals try exact absurd altair.1 (by decide)
+    all_goals try exact absurd altair.2 (by decide)
     -- The kind of the container is read off its shape first, so no legality check is evaluated.
     all_goals first
       | show PathSelects (.container _ _) _ _ _
-        exact PathSelects.containerField (LawfulSszType.wellFormed (α := type_of% state))
-          (LawfulSszType.fits state) whole rfl rfl rfl checkpoint
+        exact PathSelects.containerField (LawfulSszProjection.wellFormed (α := type_of% state))
+          (LawfulSszProjection.fits state) whole rfl rfl rfl checkpoint
       | show PathSelects (.progressiveContainer _ _ _) _ _ _
-        exact PathSelects.progressiveField (LawfulSszType.wellFormed (α := type_of% state))
-          (LawfulSszType.fits state) whole rfl rfl rfl checkpoint
+        exact PathSelects.progressiveField (LawfulSszProjection.wellFormed (α := type_of% state))
+          (LawfulSszProjection.fits state) whole rfl rfl rfl checkpoint
   exact selected.nodeRoot_eq (lightClientGindices_eq altair).1
 
 /-- From Capella to the forks before Gloas, the execution payload is field 9 of a body. -/
@@ -335,10 +345,14 @@ theorem BeaconBlockBody.values_executionPayload (capella : .shapella ≤ fork)
 
 /-- From Gloas, the signed bid of a body follows the fields of the body before it.
 
-It is field 10, and field 8 from Heze, where the deposits and the eth1 data are gone. -/
+It is field 10, and field 8 from Heze, where the deposits and the eth1 data are gone.
+
+From PQ it is field 5.
+
+There the voluntary exits, the sync aggregate and the changes of credentials are gone too. -/
 theorem BeaconBlockBody.idxOf?_signedBid (gloas : .glamsterdam ≤ fork) :
     (BeaconBlockBody.names fork).idxOf? "signed_execution_payload_bid" =
-      some (if .hegota ≤ fork then 8 else 10) := by
+      some (if .pq ≤ fork then 5 else if .hegota ≤ fork then 8 else 10) := by
   cases fork <;> first | exact absurd gloas (by decide) | decide
 
 /-- From Gloas, the signed bid of a body is node 357 of its tree.
@@ -350,10 +364,12 @@ theorem BeaconBlockBody.resolveStep_signedBid (gloas : .glamsterdam ≤ fork) :
       .ok (357, some (SszType.desc (SignedExecutionPayloadBid preset fork))) := by
   have shaped : ∃ active names fields position,
       SszType.desc (BeaconBlockBody preset fork) = .progressiveContainer active names fields ∧
-      names.idxOf? "signed_execution_payload_bid" = some (if .hegota ≤ fork then 8 else 10) ∧
-      fields[if .hegota ≤ fork then 8 else 10]? =
+      names.idxOf? "signed_execution_payload_bid" =
+        some (if .pq ≤ fork then 5 else if .hegota ≤ fork then 8 else 10) ∧
+      fields[if .pq ≤ fork then 5 else if .hegota ≤ fork then 8 else 10]? =
         some (SszType.desc (SignedExecutionPayloadBid preset fork)) ∧
-      layoutPosition active (if .hegota ≤ fork then 8 else 10) = .ok position ∧
+      layoutPosition active (if .pq ≤ fork then 5 else if .hegota ≤ fork then 8 else 10) =
+        .ok position ∧
       progressiveChunkGindex position = 357 := by
     cases fork
     all_goals try exact absurd gloas (by decide)
@@ -390,14 +406,23 @@ theorem executionBlockHashGindexGloas_eq_of_le (gloas : .glamsterdam ≤ fork) :
   have signed : (SszType.desc (SignedExecutionPayloadBid preset fork)).resolveStep
       (.field "message") =
       .ok (2, some (SszType.desc (ExecutionPayloadBid preset fork))) := by
+    -- The signature is BLS before PQ and leanXMSS from PQ: two fields either way.
     have desc : SszType.desc (SignedExecutionPayloadBid preset fork) =
         .container ["message", "signature"]
-          [SszType.desc (ExecutionPayloadBid preset fork),
-            SszType.desc Cryptography.Bls.BLSSignature] := rfl
+          (SszFields.descs (ExecutionPayloadBid preset fork ×
+            Until .pq fork Cryptography.Bls.BLSSignature × Since .pq fork XMSSSignature)) := rfl
+    have first : (SszFields.descs (ExecutionPayloadBid preset fork ×
+        Until .pq fork Cryptography.Bls.BLSSignature × Since .pq fork XMSSSignature))[0]? =
+        some (SszType.desc (ExecutionPayloadBid preset fork)) := by
+      by_cases before : fork < .pq
+      · have absent : ¬Fork.pq ≤ fork := Nat.not_le.mpr before
+        simp [SszFields.descs, before, absent]
+      · have present : Fork.pq ≤ fork := Nat.le_of_not_lt before
+        simp [SszFields.descs, before, present]
     rw [desc]
-    simpa [nextPow2, depthFor] using resolveStep_container ["message", "signature"]
-      [SszType.desc (ExecutionPayloadBid preset fork), SszType.desc Cryptography.Bls.BLSSignature]
-      "message" 0 _ rfl rfl
+    have stepped := resolveStep_container ["message", "signature"] _ "message" 0 _ rfl first
+    rw [SszFields.descs_signed_length] at stepped
+    simpa [nextPow2, depthFor] using stepped
   exact getGeneralizedIndex_step (BeaconBlockBody.resolveStep_signedBid gloas)
     (getGeneralizedIndex_step signed
       (getGeneralizedIndex_step ExecutionPayloadBid.resolveStep_parentBlockHash

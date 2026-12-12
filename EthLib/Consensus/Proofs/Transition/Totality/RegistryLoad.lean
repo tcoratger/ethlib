@@ -105,6 +105,8 @@ theorem loadKeptLaws : EpochStepLaws (@LoadKept preset fork) where
   syncCommittees _ _ _ := ⟨rfl, rfl⟩
   proposerLookahead _ _ := ⟨rfl, rfl⟩
   ptcWindow _ _ := ⟨rfl, rfl⟩
+  aggregationWindow _ _ := ⟨rfl, rfl⟩
+  preregistrations _ _ _ := ⟨rfl, rfl⟩
 
 /-- A fold whose steps each add at most one validator adds at most one for each item. -/
 theorem foldlM_validators_size_le {α ε : Type}
@@ -142,7 +144,8 @@ theorem processPendingDeposits_registryLoad_le {electra : .pectra ≤ fork}
 
 /-- Justification and finalization keep the registry size and the queue. -/
 theorem loadKept_justification
-    (computed : processJustificationAndFinalization state = .ok after) : LoadKept state after := by
+    (computed : processJustificationAndFinalization config state =
+      .ok after) : LoadKept state after := by
   obtain rfl | ⟨_, _, _, weighed⟩ := processJustificationAndFinalization_ok computed
   · exact ⟨rfl, rfl⟩
   · have rest := weighJustificationAndFinalization_frame weighed

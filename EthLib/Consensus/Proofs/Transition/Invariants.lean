@@ -9,6 +9,7 @@ public import EthLib.Consensus.Proofs.Transition.EpochUpdates
 public import EthLib.Consensus.Proofs.Transition.Operations
 public import EthLib.Consensus.Proofs.Transition.ParentPayload
 public import EthLib.Consensus.Proofs.Transition.Payload
+public import EthLib.Consensus.Proofs.Transition.PqRegistrations
 public import EthLib.Consensus.Proofs.Transition.Requests
 public import EthLib.Consensus.Proofs.Transition.StateTransition
 public import EthLib.Consensus.Proofs.Transition.SyncAggregate
@@ -16,7 +17,7 @@ public import EthLib.Consensus.Proofs.Transition.SyncAggregate
 /-!
 # Proofs: invariants of the state transition
 
-A valid block keeps nine properties of a state, at every fork.
+A valid block keeps eleven properties of a state, at every fork.
 
 * The registry and the balances keep one entry for each validator.
 * Each validator may withdraw no earlier than it exits.
@@ -27,6 +28,8 @@ A valid block keeps nine properties of a state, at every fork.
 * From Gloas, the next sweep of builders starts inside the registry of builders, or at zero.
 * From Electra, each queued partial withdrawal names a validator of the registry.
 * Each position of the registry fits a 64-bit validator index.
+* Each validator holds what the layout of the fork gives back.
+* From Gloas, each builder holds what the layout of the fork gives back.
 
 The fourth one means the next epoch transition cannot lower the finalized epoch.
 
@@ -54,6 +57,12 @@ variable {preset : Preset} {fork : Base.Fork} {config : Config} {checks : Signat
 /-- Each validator may withdraw no earlier than it exits. -/
 def ExitsOrdered (state : BeaconState preset fork) : Prop :=
   ∀ validator ∈ state.validators.data, validator.exitEpoch ≤ validator.withdrawableEpoch
+
+/-- Each validator holds zero in the fields that the layout of the fork omits.
+
+Before PQ these are the leanXMSS key and the VRF root, and from PQ the BLS key. -/
+def KeysOfFork (state : BeaconState preset fork) : Prop :=
+  ∀ validator ∈ state.validators.data, validator.KeysAt fork
 
 /-- From Capella, the next sweep of withdrawals starts at a validator of the registry, or at zero.
 
@@ -169,11 +178,18 @@ structure Frame (state after : BeaconState preset fork) : Prop where
   partialWithdrawalsInside : PartialWithdrawalsInside state → PartialWithdrawalsInside after
   -- When each position of the registry fits a 64-bit index before it, each does after it.
   registryIndexable : state.RegistryIndexable → after.RegistryIndexable
+  -- When each validator holds what its layout gives back in the omitted fields, each does after it.
+  keysOfFork : KeysOfFork state → KeysOfFork after
+  -- So does each builder.
+  builderKeysOfFork : BuilderKeysOfFork state → BuilderKeysOfFork after
+  -- From Heze, when the PQ registrations hold distinct keys and owners before it, they do after it.
+  pqRegistrationsDistinct : ∀ heze,
+    PqRegistrationsDistinct state heze → PqRegistrationsDistinct after heze
 
 theorem Frame.refl (state : BeaconState preset fork) : Frame state state :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, Nat.le_refl _, List.prefix_refl _, id,
     fun _ _ _ old found => by cases old.symm.trans found; exact id, id, id,
-    fun _ => id, id, id, id, id⟩
+    fun _ => id, id, id, id, id, id, id, fun _ => id⟩
 
 theorem Frame.trans {first second third : BeaconState preset fork} (one : Frame first second)
     (two : Frame second third) : Frame first third := by
@@ -190,7 +206,9 @@ theorem Frame.trans {first second third : BeaconState preset fork} (one : Frame 
     two.sweepStartInside ∘ one.sweepStartInside,
     two.builderSweepStartInside ∘ one.builderSweepStartInside,
     two.partialWithdrawalsInside ∘ one.partialWithdrawalsInside,
-    two.registryIndexable ∘ one.registryIndexable⟩
+    two.registryIndexable ∘ one.registryIndexable,
+    two.keysOfFork ∘ one.keysOfFork, two.builderKeysOfFork ∘ one.builderKeysOfFork,
+    fun heze => two.pqRegistrationsDistinct heze ∘ one.pqRegistrationsDistinct heze⟩
   -- The registry never shrinks, so a position before both steps is a position between them.
   intro position old validator before after slashed
   have inside := (Array.getElem?_eq_some_iff.mp before).1
@@ -205,12 +223,13 @@ The start of the next sweep of withdrawals must stay inside the registry.
 
 The start of the next sweep of builders must stay inside the registry of builders.
 
-Each queued partial withdrawal must still name a validator. -/
+Each queued partial withdrawal must still name a validator, and each builder fit the layout. -/
 theorem Frame.of_registry (sizes : SameSizes state after)
     (sweepStartInside : SweepStartInside state → SweepStartInside after)
     (builderSweepStartInside : BuilderSweepStartInside state → BuilderSweepStartInside after)
     (partialWithdrawalsInside :
       PartialWithdrawalsInside state → PartialWithdrawalsInside after)
+    (builderKeysOfFork : BuilderKeysOfFork state → BuilderKeysOfFork after)
     (validators : after.validators = state.validators := by rfl)
     (slot : after.slot = state.slot := by rfl)
     (finalized : after.finalizedCheckpoint = state.finalizedCheckpoint := by rfl)
@@ -221,7 +240,10 @@ theorem Frame.of_registry (sizes : SameSizes state after)
     (justificationBits : after.justificationBits = state.justificationBits := by rfl)
     (genesisTime : after.genesisTime = state.genesisTime := by rfl)
     (forkVersions : after.forkVersions = state.forkVersions := by rfl)
-    (genesisValidatorsRoot : after.genesisValidatorsRoot = state.genesisValidatorsRoot := by rfl) :
+    (genesisValidatorsRoot : after.genesisValidatorsRoot = state.genesisValidatorsRoot := by rfl)
+    (pqRegistrations : ∀ heze,
+      PqRegistrationsDistinct state heze → PqRegistrationsDistinct after heze := by
+        intro _ held; exact held) :
     Frame state after :=
   ⟨slot, finalized, previousJustified, currentJustified, justificationBits, genesisTime,
     forkVersions, genesisValidatorsRoot, by rw [validators]; exact Nat.le_refl _,
@@ -232,7 +254,9 @@ theorem Frame.of_registry (sizes : SameSizes state after)
     fun ordered => by rw [ExitsOrdered, validators]; exact ordered,
     fun _ holds => by rw [EffectiveBalancesAligned, validators]; exact holds, sweepStartInside,
     builderSweepStartInside, partialWithdrawalsInside,
-    fun indexable => by unfold BeaconState.RegistryIndexable; rw [validators]; exact indexable⟩
+    fun indexable => by unfold BeaconState.RegistryIndexable; rw [validators]; exact indexable,
+    fun keys => by unfold KeysOfFork; rw [validators]; exact keys, builderKeysOfFork,
+    pqRegistrations⟩
 
 /-- A step that keeps the slot, the checkpoints, the justification bits and the registry.
 
@@ -260,13 +284,17 @@ theorem Frame.of_validators (sizes : SameSizes state after)
     (builderSweepStart : after.nextWithdrawalBuilderIndex = state.nextWithdrawalBuilderIndex :=
       by rfl)
     (partialWithdrawals :
-      after.pendingPartialWithdrawals = state.pendingPartialWithdrawals := by rfl) :
+      after.pendingPartialWithdrawals = state.pendingPartialWithdrawals := by rfl)
+    (pqRegistrations : ∀ heze,
+      PqRegistrationsDistinct state heze → PqRegistrationsDistinct after heze := by
+        intro _ held; exact held) :
     Frame state after :=
   Frame.of_registry sizes (.of_kept (Nat.le_of_eq (by rw [validators])) sweepStart)
     (.of_kept (fun _ => Nat.le_of_eq (by rw [builders])) builderSweepStart)
-    (.of_kept (Nat.le_of_eq (by rw [validators])) partialWithdrawals) validators
+    (.of_kept (Nat.le_of_eq (by rw [validators])) partialWithdrawals)
+    (fun keys => by unfold BuilderKeysOfFork; rw [builders]; exact keys) validators
     slot finalized previousJustified currentJustified justificationBits genesisTime forkVersions
-    genesisValidatorsRoot
+    genesisValidatorsRoot pqRegistrations
 
 /-- A fold whose every step is a frame is a frame. -/
 theorem Frame.foldlM {α ε : Type} {step : BeaconState preset fork → α → Except ε _}
@@ -320,12 +348,15 @@ theorem EpochFrame.of_validators (sizes : SameSizes state after)
     (builderSweepStart : after.nextWithdrawalBuilderIndex = state.nextWithdrawalBuilderIndex :=
       by rfl)
     (partialWithdrawals :
-      after.pendingPartialWithdrawals = state.pendingPartialWithdrawals := by rfl) :
+      after.pendingPartialWithdrawals = state.pendingPartialWithdrawals := by rfl)
+    (pqRegistrations : ∀ heze,
+      PqRegistrationsDistinct state heze → PqRegistrationsDistinct after heze := by
+        intro _ held; exact held) :
     EpochFrame state after :=
   ⟨Frame.of_validators sizes validators slot finalized previousJustified currentJustified
     justificationBits genesisTime forkVersions genesisValidatorsRoot sweepStart builders
-    builderSweepStart partialWithdrawals, blockRoots, latestBlockHeader, latestBlockHash,
-    latestExecutionPayloadBid⟩
+    builderSweepStart partialWithdrawals pqRegistrations, blockRoots, latestBlockHeader,
+    latestBlockHash, latestExecutionPayloadBid⟩
 
 /-- From Altair, each byte of flags after a step is the byte at its position before, or zero.
 
@@ -403,11 +434,14 @@ theorem BlockFrame.of_validators (sizes : SameSizes state after)
     (builderSweepStart : after.nextWithdrawalBuilderIndex = state.nextWithdrawalBuilderIndex :=
       by rfl)
     (partialWithdrawals :
-      after.pendingPartialWithdrawals = state.pendingPartialWithdrawals := by rfl) :
+      after.pendingPartialWithdrawals = state.pendingPartialWithdrawals := by rfl)
+    (pqRegistrations : ∀ heze,
+      PqRegistrationsDistinct state heze → PqRegistrationsDistinct after heze := by
+        intro _ held; exact held) :
     BlockFrame state after :=
   ⟨Frame.of_validators sizes validators slot finalized previousJustified currentJustified
     justificationBits genesisTime forkVersions genesisValidatorsRoot sweepStart builders
-    builderSweepStart partialWithdrawals, blockRoots,
+    builderSweepStart partialWithdrawals pqRegistrations, blockRoots,
     FlagsKeptOrZero.of_eq previousEpochParticipation currentEpochParticipation⟩
 
 /-- A fold whose every step is a block frame is a block frame. -/
@@ -468,6 +502,22 @@ theorem ExitsOrdered.putValidator {index : Nat} {validator : Validator}
   · exact ordered other old
   · exact le
 
+/-- Replacing a validator by one that holds zero in the omitted fields keeps them zero. -/
+theorem KeysOfFork.putValidator {index : Nat} {validator : Validator}
+    (inside : index < state.validators.data.size)
+    (keys : KeysOfFork state) (fits : validator.KeysAt fork) :
+    KeysOfFork (state.putValidator index inside validator) := by
+  intro other member
+  simp only [BeaconState.putValidator, RootedForkList.data_set] at member
+  rcases Array.mem_or_eq_of_mem_set (w := inside) member with old | rfl
+  · exact keys other old
+  · exact fits
+
+/-- A validator write keeps the key, and the fields that the layout of the fork gives back. -/
+structure Validator.SameKeys (fork : Fork) (validator old : Validator) : Prop where
+  pubkey : validator.pubkey = old.pubkey
+  keysAt : old.KeysAt fork → validator.KeysAt fork
+
 /-- A write of a validator that keeps the key at its position keeps the keys of the registry. -/
 theorem validatorKeys_setValidatorAt {position : Nat} {validator old : Validator}
     (set : state.setValidatorAt position validator = .ok after)
@@ -507,7 +557,10 @@ theorem frame_setValidatorAt_of_whole {position : Nat} {validator old : Validato
     --
     -- Then the new one must have an aligned effective balance.
     (whole : MaxEffectiveBalancesAligned preset → EffectiveBalancesAligned state →
-      validator.effectiveBalance % preset.EFFECTIVE_BALANCE_INCREMENT = 0) :
+      validator.effectiveBalance % preset.EFFECTIVE_BALANCE_INCREMENT = 0)
+    -- It must keep its leanXMSS key and its VRF root too.
+    (keysKept : old.KeysAt fork → validator.KeysAt fork := by
+      intro keys; simpa only [Validator.KeysAt] using keys) :
     MutatorFrame state after := by
   have keys := validatorKeys_setValidatorAt set found key
   obtain ⟨inside, rfl⟩ := setValidatorAt_ok set
@@ -521,7 +574,9 @@ theorem frame_setValidatorAt_of_whole {position : Nat} {validator old : Validato
     fun maxAligned holds =>
       effectiveBalancesAligned_setValidatorAt holds (whole maxAligned holds) set,
     .of_kept (Nat.le_of_eq sizes.1.symm) rfl, .of_kept (fun _ => Nat.le_refl _) rfl,
-    .of_kept (Nat.le_of_eq sizes.1.symm) rfl, Nat.le_trans (Nat.le_of_eq sizes.1)⟩,
+    .of_kept (Nat.le_of_eq sizes.1.symm) rfl, Nat.le_trans (Nat.le_of_eq sizes.1),
+    fun keys => keys.putValidator inside
+      (keysKept (oldEq ▸ keys _ (Array.getElem_mem inside))), id, fun _ => id⟩,
     rfl, rfl, rfl, rfl⟩, .of_eq rfl rfl⟩
   -- Only the written position changes, and the new validator there is slashed if the old one was.
   intro i previous next before after marked
@@ -549,10 +604,13 @@ theorem frame_setValidator_of_whole {index : ValidatorIndex} {validator old : Va
     --
     -- Then the new one must have an aligned effective balance.
     (whole : MaxEffectiveBalancesAligned preset → EffectiveBalancesAligned state →
-      validator.effectiveBalance % preset.EFFECTIVE_BALANCE_INCREMENT = 0) :
+      validator.effectiveBalance % preset.EFFECTIVE_BALANCE_INCREMENT = 0)
+    -- It must keep its leanXMSS key and its VRF root too.
+    (keysKept : old.KeysAt fork → validator.KeysAt fork := by
+      intro keys; simpa only [Validator.KeysAt] using keys) :
     MutatorFrame state after :=
   frame_setValidatorAt_of_whole (by rwa [← setValidator_eq_setValidatorAt])
-    (by rwa [← getValidator_eq_getValidatorAt]) key slashed le whole
+    (by rwa [← getValidator_eq_getValidatorAt]) key slashed le whole keysKept
 
 /-- Replacing a validator by one with the same effective balance forms a mutator frame.
 
@@ -567,11 +625,13 @@ theorem frame_setValidator {index : ValidatorIndex} {validator old : Validator}
     (key : validator.pubkey = old.pubkey)
     (slashed : old.slashed = true → validator.slashed = true)
     (le : ExitsOrdered state → validator.exitEpoch ≤ validator.withdrawableEpoch)
-    (balance : validator.effectiveBalance = old.effectiveBalance := by rfl) :
+    (balance : validator.effectiveBalance = old.effectiveBalance := by rfl)
+    (keysKept : old.KeysAt fork → validator.KeysAt fork := by
+      intro keys; simpa only [Validator.KeysAt] using keys) :
     MutatorFrame state after :=
-  frame_setValidator_of_whole set found key slashed le fun _ holds => by
+  frame_setValidator_of_whole set found key slashed le (fun _ holds => by
     rw [balance]
-    exact holds old (mem_of_getValidator found)
+    exact holds old (mem_of_getValidator found)) keysKept
 
 theorem frame_increaseBalance {index : ValidatorIndex} {delta : Gwei}
     (computed : increaseBalance state index delta = .ok after) : MutatorFrame state after := by
@@ -608,10 +668,14 @@ theorem frame_initiateValidatorExit {index : ValidatorIndex}
       ⟨_, queued, exitEpoch, withdrawableEpoch, queue, summed, set⟩⟩ :=
     initiateValidatorExit_ok computed
   · exact MutatorFrame.refl _
-  · have same := (exitEpochAndUpdateChurnAtFork_validators queue).1
-    refine (frame_exitEpochAndUpdateChurnAtFork queue).trans
+  · have same := (exitEpochAndUpdateChurnAtFork_validators_removed queue).1
+    have removed : MutatorFrame state (removeValidatorPqRegistration state index) :=
+      ⟨EpochFrame.of_validators ⟨rfl, rfl⟩ (pqRegistrations := fun _ held =>
+        ⟨removeValidatorPqRegistration_nodup held.1, removeValidatorPqRegistration_nodup held.2.1,
+          held.2.2⟩), .of_eq rfl rfl⟩
+    refine removed.trans ((frame_exitEpochAndUpdateChurnAtFork queue).trans
       (frame_setValidator (old := validator) set
-      (by rw [getValidator, same]; exact found) rfl id fun _ => ?_)
+        (by rw [getValidator, same]; exact found) rfl id fun _ => ?_))
     have sum := (addChecked_ok_iff.mp summed).2
     exact UInt64.le_iff_toNat_le.mpr (by simp only at sum ⊢; omega)
 
@@ -659,7 +723,7 @@ theorem frame_processEth1Data {before : fork < .hegota} {body : BeaconBlockBody 
   rw [← rest]
   exact BlockFrame.of_validators ⟨rfl, rfl⟩
 
-theorem frame_processProposerSlashing {slashing : ProposerSlashing}
+theorem frame_processProposerSlashing {slashing : ProposerSlashing _}
     (computed : processProposerSlashing config checks state slashing = .ok after) :
     BlockFrame state after := by
   have slashed := slashValidator_of_processProposerSlashing computed
@@ -719,28 +783,33 @@ theorem frame_processAttestation {attestation : Attestation preset fork}
 /-- A new validator never shrinks the registry. -/
 private theorem registryGrows_addValidatorToRegistry {pubkey : BLSPubkey}
     {withdrawalCredentials : Bytes32} {amount : Gwei}
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras =
+      .ok after) :
     state.validators.data.size ≤ after.validators.data.size := by
   rw [addValidatorToRegistry_validators_eq_push computed, Array.size_push]
   exact Nat.le_succ _
 
 /-- A validator from a deposit has a whole number of increments as effective balance. -/
 private theorem getValidatorFromDeposit_aligned (maxAligned : MaxEffectiveBalancesAligned preset)
-    (pubkey : BLSPubkey) (withdrawalCredentials : Bytes32) (amount : Gwei) :
-    (getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount).effectiveBalance %
+    (pubkey : BLSPubkey) (withdrawalCredentials : Bytes32) (amount : Gwei)
+    (extras : DepositExtras) :
+    (getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount
+      extras).effectiveBalance %
       preset.EFFECTIVE_BALANCE_INCREMENT = 0 := by
   exact min_sub_mod_mod_self _ (maxEffectiveBalanceAtFork_aligned maxAligned _)
 
 /-- Adding a validator with a key that no validator has forms a mutator frame.
 
-The new validator exits and withdraws at the far future epoch. -/
+The new validator exits no later than it withdraws. -/
 theorem frame_addValidatorToRegistry {pubkey : BLSPubkey}
     {withdrawalCredentials : Bytes32} {amount : Gwei}
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after)
-    -- The key must be one that no validator has.
-    (fresh : pubkey ∉ validatorKeys state) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras = .ok after)
+    -- The key, in the form of the registry, must be one that no validator has.
+    (fresh : depositRegistryKey fork pubkey ∉ validatorKeys state) :
     MutatorFrame state after := by
-  have keys : validatorKeys after = validatorKeys state ++ [pubkey] := by
+  have keys : validatorKeys after = validatorKeys state ++ [depositRegistryKey fork pubkey] := by
     simp [validatorKeys, addValidatorToRegistry_validators_eq_push computed,
       getValidatorFromDeposit]
   -- It goes at the end of the registry, so the keys before stay a prefix.
@@ -754,7 +823,7 @@ theorem frame_addValidatorToRegistry {pubkey : BLSPubkey}
     simp only [keys, List.nodup_append]
     refine ⟨unique, by simp, ?_⟩
     intro a member b equal same
-    have eq : b = pubkey := List.mem_singleton.mp equal
+    have eq : b = depositRegistryKey fork pubkey := List.mem_singleton.mp equal
     exact fresh (eq ▸ same ▸ member)
   have slashed : ∀ (position : Nat) (old validator : Validator),
       state.validators.data[position]? = some old →
@@ -772,14 +841,22 @@ theorem frame_addValidatorToRegistry {pubkey : BLSPubkey}
     obtain ⟨_, found⟩ := Array.getElem?_of_mem member
     rcases addValidatorToRegistry_validator computed found with old | rfl
     · exact ordered validator (Array.mem_of_getElem? old)
-    · exact UInt64.le_refl _
+    · simpa only [getValidatorFromDeposit] using extras.ordered
   have aligned : MaxEffectiveBalancesAligned preset → EffectiveBalancesAligned state →
       EffectiveBalancesAligned after := fun maxAligned holds validator member => by
     obtain ⟨_, found⟩ := Array.getElem?_of_mem member
     rcases addValidatorToRegistry_validator computed found with old | rfl
     · exact holds validator (Array.mem_of_getElem? old)
-    · exact getValidatorFromDeposit_aligned maxAligned _ _ _
+    · exact getValidatorFromDeposit_aligned maxAligned _ _ _ _
   have grows := registryGrows_addValidatorToRegistry computed
+  -- The new validator has zero PQ fields before PQ, and the request form of its key from PQ.
+  have keysFit : KeysOfFork state → KeysOfFork after := fun keys validator member => by
+    obtain ⟨_, found⟩ := Array.getElem?_of_mem member
+    rcases addValidatorToRegistry_validator computed found with old | rfl
+    · exact keys validator (Array.mem_of_getElem? old)
+    · by_cases pq : Fork.pq ≤ fork
+      · simp [Validator.KeysAt, pq, getValidatorFromDeposit, depositRegistryKey]
+      · simp [Validator.KeysAt, pq, getValidatorFromDeposit]
   have indexable : state.RegistryIndexable → after.RegistryIndexable := fun _ => by
     unfold BeaconState.RegistryIndexable
     rw [addValidatorToRegistry_validators_eq_push computed, Array.size_push]
@@ -788,7 +865,7 @@ theorem frame_addValidatorToRegistry {pubkey : BLSPubkey}
   -- The new validator gets a zero byte of flags at the registry size, and each other byte stays.
   refine ⟨⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, grows, kept, distinct, slashed, balances,
     exits, aligned, .of_kept grows rfl, .of_kept (fun _ => Nat.le_refl _) rfl,
-    .of_kept grows rfl, indexable⟩, rfl, rfl, rfl, rfl⟩,
+    .of_kept grows rfl, indexable, keysFit, id, fun _ => id⟩, rfl, rfl, rfl, rfl⟩,
     fun altair position flags => ⟨fun found => ?_, fun found => ?_⟩⟩
   · rw [run.previousOk altair position] at found
     split at found
@@ -816,8 +893,8 @@ structure EpochBaseLaws (R : BeaconState preset fork → BeaconState preset fork
     {validator old : Validator},
     state.setValidatorAt position validator = .ok after →
     getValidatorAt state position = .ok old →
-    -- It keeps the public key of the old validator.
-    validator.pubkey = old.pubkey →
+    -- It keeps the BLS key, the leanXMSS key and the VRF root of the old validator.
+    validator.SameKeys fork old →
     -- It keeps the slashed flag of the old validator.
     validator.slashed = old.slashed →
     -- Its exit comes no later than its withdrawal, when the exits of the state are ordered.
@@ -845,6 +922,11 @@ structure EpochBaseLaws (R : BeaconState preset fork → BeaconState preset fork
   syncCommittees : ∀ state current next,
     R state { state with currentSyncCommittee := current, nextSyncCommittee := next }
   ptcWindow : ∀ state window, R state { state with ptcWindow := window }
+  aggregationWindow : ∀ state window,
+    R state { state with aggregationCommitteeWindow := window }
+  -- From PQ the expiry of the preregistrations writes only their two lists of records.
+  preregistrations : ∀ state validators builders, R state
+    { state with validatorPreregistrations := validators, builderPreregistrations := builders }
 
 /-- The base laws, plus a write of the RANDAO mixes and a write of the lookahead of proposers. -/
 structure EpochStepLaws (R : BeaconState preset fork → BeaconState preset fork → Prop) : Prop
@@ -859,9 +941,9 @@ A new validator with a key that no validator has must relate its states.
 So must a write of the queue of pending deposits and of the deposit balance to consume. -/
 structure EpochFrameBaseLaws (R : BeaconState preset fork → BeaconState preset fork → Prop) : Prop
     extends EpochBaseLaws R where
-  addValidatorToRegistry : ∀ {state after pubkey withdrawalCredentials amount},
-    addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after →
-    pubkey ∉ validatorKeys state → R state after
+  addValidatorToRegistry : ∀ {state after pubkey withdrawalCredentials amount extras},
+    addValidatorToRegistry state pubkey withdrawalCredentials amount extras = .ok after →
+    depositRegistryKey fork pubkey ∉ validatorKeys state → R state after
   pendingDeposits : ∀ state deposits carried, R state
     { state with pendingDeposits := deposits, depositBalanceToConsume := carried }
 
@@ -879,8 +961,9 @@ So each step of an epoch after justification, other than the rotation of the fla
 theorem mutatorEpochFrameLaws : EpochFrameLaws (@MutatorFrame preset fork) where
   refl := MutatorFrame.refl
   trans := MutatorFrame.trans
-  setValidatorAt := fun set found key flag le whole =>
-    frame_setValidatorAt_of_whole set found key (fun marked => flag.trans marked) le whole
+  setValidatorAt := fun set found keys flag le whole =>
+    frame_setValidatorAt_of_whole set found keys.pubkey (fun marked => flag.trans marked) le whole
+      keys.keysAt
   increaseBalance := frame_increaseBalance
   decreaseBalance := frame_decreaseBalance
   initiateValidatorExit := frame_initiateValidatorExit
@@ -897,6 +980,8 @@ theorem mutatorEpochFrameLaws : EpochFrameLaws (@MutatorFrame preset fork) where
   syncCommittees _ _ _ := ⟨EpochFrame.of_validators ⟨rfl, rfl⟩, .of_eq rfl rfl⟩
   proposerLookahead _ _ := ⟨EpochFrame.of_validators ⟨rfl, rfl⟩, .of_eq rfl rfl⟩
   ptcWindow _ _ := ⟨EpochFrame.of_validators ⟨rfl, rfl⟩, .of_eq rfl rfl⟩
+  aggregationWindow _ _ := ⟨EpochFrame.of_validators ⟨rfl, rfl⟩, .of_eq rfl rfl⟩
+  preregistrations _ _ _ := ⟨EpochFrame.of_validators ⟨rfl, rfl⟩, .of_eq rfl rfl⟩
 
 /-- The block frame satisfies the frame laws of the epoch steps, since each mutator frame is one. -/
 theorem blockEpochFrameLaws : EpochFrameLaws (@BlockFrame preset fork) where
@@ -926,6 +1011,10 @@ theorem blockEpochFrameLaws : EpochFrameLaws (@BlockFrame preset fork) where
   proposerLookahead state lookahead :=
     (mutatorEpochFrameLaws.proposerLookahead state lookahead).toBlockFrame
   ptcWindow state window := (mutatorEpochFrameLaws.ptcWindow state window).toBlockFrame
+  aggregationWindow state window :=
+    (mutatorEpochFrameLaws.aggregationWindow state window).toBlockFrame
+  preregistrations state validators builders :=
+    (mutatorEpochFrameLaws.preregistrations state validators builders).toBlockFrame
 
 /-- Two relations that satisfy the laws of the steps satisfy them together. -/
 theorem EpochStepLaws.and {R S : BeaconState preset fork → BeaconState preset fork → Prop}
@@ -954,6 +1043,11 @@ theorem EpochStepLaws.and {R S : BeaconState preset fork → BeaconState preset 
   syncCommittees state current next :=
     ⟨one.syncCommittees state current next, two.syncCommittees state current next⟩
   ptcWindow state window := ⟨one.ptcWindow state window, two.ptcWindow state window⟩
+  aggregationWindow state window :=
+    ⟨one.aggregationWindow state window, two.aggregationWindow state window⟩
+  preregistrations state validators builders :=
+    ⟨one.preregistrations state validators builders,
+      two.preregistrations state validators builders⟩
   randaoMixes state mixes := ⟨one.randaoMixes state mixes, two.randaoMixes state mixes⟩
   proposerLookahead state lookahead :=
     ⟨one.proposerLookahead state lookahead, two.proposerLookahead state lookahead⟩
@@ -984,9 +1078,12 @@ theorem setValidator {index : ValidatorIndex} {validator old : Validator}
     (le : ExitsOrdered state → validator.exitEpoch ≤ validator.withdrawableEpoch)
     -- Its effective balance is a whole number of increments, when the preset and state are aligned.
     (whole : MaxEffectiveBalancesAligned preset → EffectiveBalancesAligned state →
-      validator.effectiveBalance % preset.EFFECTIVE_BALANCE_INCREMENT = 0) : R state after :=
+      validator.effectiveBalance % preset.EFFECTIVE_BALANCE_INCREMENT = 0)
+    -- It keeps the leanXMSS key and the VRF root of the old validator.
+    (keysKept : old.KeysAt fork → validator.KeysAt fork := by
+      intro keys; simpa only [Validator.KeysAt] using keys) : R state after :=
   laws.setValidatorAt (by rwa [← setValidator_eq_setValidatorAt])
-    (by rwa [← getValidator_eq_getValidatorAt]) key flag le whole
+    (by rwa [← getValidator_eq_getValidatorAt]) ⟨key, keysKept⟩ flag le whole
 
 /-- A validator write that keeps the effective balance follows the relation.
 
@@ -998,10 +1095,12 @@ theorem setValidator_of_sameBalance {index : ValidatorIndex} {validator old : Va
     (found : getValidator state index = .ok old)
     (key : validator.pubkey = old.pubkey) (flag : validator.slashed = old.slashed)
     (le : ExitsOrdered state → validator.exitEpoch ≤ validator.withdrawableEpoch)
-    (balance : validator.effectiveBalance = old.effectiveBalance := by rfl) : R state after :=
-  laws.setValidator set found key flag le fun _ holds => by
+    (balance : validator.effectiveBalance = old.effectiveBalance := by rfl)
+    (keysKept : old.KeysAt fork → validator.KeysAt fork := by
+      intro keys; simpa only [Validator.KeysAt] using keys) : R state after :=
+  laws.setValidator set found key flag le (fun _ holds => by
     rw [balance]
-    exact holds old (mem_of_getValidator found)
+    exact holds old (mem_of_getValidator found)) keysKept
 
 /-- A validator write at a plain position follows the relation when it keeps the balance.
 
@@ -1013,8 +1112,10 @@ theorem setValidatorAt_of_sameBalance {position : Nat} {validator old : Validato
     (found : getValidatorAt state position = .ok old)
     (key : validator.pubkey = old.pubkey) (flag : validator.slashed = old.slashed)
     (le : ExitsOrdered state → validator.exitEpoch ≤ validator.withdrawableEpoch)
-    (balance : validator.effectiveBalance = old.effectiveBalance := by rfl) : R state after :=
-  laws.setValidatorAt set found key flag le fun _ holds => by
+    (balance : validator.effectiveBalance = old.effectiveBalance := by rfl)
+    (keysKept : old.KeysAt fork → validator.KeysAt fork := by
+      intro keys; simpa only [Validator.KeysAt] using keys) : R state after :=
+  laws.setValidatorAt set found ⟨key, keysKept⟩ flag le fun _ holds => by
     rw [balance]
     exact holds old (mem_of_getValidatorAt found)
 
@@ -1041,13 +1142,21 @@ theorem applySyncReward {reward proposerReward : Gwei}
   · obtain ⟨run, rfl⟩ := applySyncReward_ok_of_signed signed computed
     exact laws.trans (laws.increaseBalance run.raisedOk) (laws.increaseBalance run.paidOk)
 
-theorem processSyncAggregate {altair : .altair ≤ fork} {aggregate : SyncAggregate preset}
+theorem processSyncAggregate {altair : .altair ≤ fork ∧ fork < .pq}
+    {aggregate : SyncAggregate preset}
     (computed : Consensus.processSyncAggregate config checks state altair aggregate = .ok after) :
     R state after := by
   obtain ⟨run, rfl⟩ := processSyncAggregate_ok computed
   have folded := run.nextOk
   rw [← Array.foldlM_toList] at folded
   exact laws.foldlM (fun _ _ _ ok => laws.applySyncReward ok) folded
+
+theorem processVoluntaryExitRequest {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (computed : Consensus.processVoluntaryExitRequest config state pq request = .ok after) :
+    R state after := by
+  rcases voluntaryExitRequest_cases computed with rfl | ⟨_, _, _, exited⟩
+  · exact laws.refl _
+  · exact laws.initiateValidatorExit exited
 
 end EpochBaseLaws
 
@@ -1083,7 +1192,7 @@ theorem applyDepositElectra {electra : .pectra ≤ fork} {pubkey : BLSPubkey}
   unfold Consensus.applyDepositElectra at computed
   split at computed
   · rename_i absent
-    have fresh : pubkey ∉ validatorKeys state := by
+    have fresh : depositRegistryKey fork pubkey ∉ validatorKeys state := by
       simp only [Array.findIdx?_eq_none_iff, beq_eq_false_iff_ne] at absent
       simpa [validatorKeys, List.mem_map] using absent
     simp only [bind_ok_iff] at computed
@@ -1198,7 +1307,8 @@ theorem frame_setSweepStart (state : BeaconState preset fork) {value : Validator
     (inside : value.toNat < state.validators.data.size) :
     BlockFrame state { state with nextWithdrawalValidatorIndex := fun _ => value } :=
   ⟨Frame.of_registry ⟨rfl, rfl⟩ (fun _ _ => .inl inside)
-    (.of_kept (fun _ => Nat.le_refl _) rfl) (.of_kept (Nat.le_refl _) rfl), rfl, .of_eq rfl rfl⟩
+    (.of_kept (fun _ => Nat.le_refl _) rfl) (.of_kept (Nat.le_refl _) rfl) id, rfl,
+    .of_eq rfl rfl⟩
 
 /-- A write of a start of the sweep of builders inside their registry forms a block frame. -/
 theorem frame_setBuilderSweepStart (state : BeaconState preset fork)
@@ -1206,22 +1316,27 @@ theorem frame_setBuilderSweepStart (state : BeaconState preset fork)
     (inside : value.toNat < (state.builders gloas).data.size) :
     BlockFrame state { state with nextWithdrawalBuilderIndex := fun _ => value } :=
   ⟨Frame.of_registry ⟨rfl, rfl⟩ (.of_kept (Nat.le_refl _) rfl) (fun _ _ => .inl inside)
-    (.of_kept (Nat.le_refl _) rfl), rfl, .of_eq rfl rfl⟩
+    (.of_kept (Nat.le_refl _) rfl) id, rfl, .of_eq rfl rfl⟩
 
-/-- A write of a registry of builders that is no shorter forms a block frame. -/
+/-- A write of a registry of builders that is no shorter forms a block frame.
+
+Its builders must fit the layout of the fork when those before do. -/
 theorem frame_setBuilders (state : BeaconState preset fork)
-    (builders : Since .glamsterdam fork Builders)
+    (builders : Since .glamsterdam fork (Builders fork))
     (grows : ∀ gloas : .glamsterdam ≤ fork,
-      (state.builders gloas).data.size ≤ (builders gloas).data.size) :
+      (state.builders gloas).data.size ≤ (builders gloas).data.size)
+    (keys : BuilderKeysOfFork state → BuilderKeysOfFork { state with builders }) :
     BlockFrame state { state with builders } :=
   ⟨Frame.of_registry ⟨rfl, rfl⟩ (.of_kept (Nat.le_refl _) rfl) (.of_kept grows rfl)
-    (.of_kept (Nat.le_refl _) rfl), rfl, .of_eq rfl rfl⟩
+    (.of_kept (Nat.le_refl _) rfl) keys, rfl, .of_eq rfl rfl⟩
 
-/-- Replacing a builder of the registry forms a block frame. -/
+/-- Replacing a builder of the registry by one that fits the layout forms a block frame. -/
 theorem frame_putBuilder (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork)
-    {index : Nat} (inside : index < (state.builders gloas).data.size) (builder : Builder) :
+    {index : Nat} (inside : index < (state.builders gloas).data.size) (builder : Builder)
+    (fits : BuilderKeysOfFork state → builder.KeysAt fork) :
     BlockFrame state (state.putBuilder gloas index inside builder) :=
-  frame_setBuilders state _ fun _ => Nat.le_of_eq (by simp)
+  frame_setBuilders state _ (fun _ => Nat.le_of_eq (by simp)) fun keys =>
+    keys.putBuilder inside (fits keys)
 
 /-- A write of a queue of partial withdrawals whose entries name validators forms a block frame.
 
@@ -1232,7 +1347,7 @@ theorem frame_setPendingPartialWithdrawals (state : BeaconState preset fork)
       PartialWithdrawalsInside { state with pendingPartialWithdrawals := queue }) :
     BlockFrame state { state with pendingPartialWithdrawals := queue } :=
   ⟨Frame.of_registry ⟨rfl, rfl⟩ (.of_kept (Nat.le_refl _) rfl)
-    (.of_kept (fun _ => Nat.le_refl _) rfl) inside, rfl, .of_eq rfl rfl⟩
+    (.of_kept (fun _ => Nat.le_refl _) rfl) inside id, rfl, .of_eq rfl rfl⟩
 
 /-- Dropping the first entries of the queue of partial withdrawals forms a block frame. -/
 theorem frame_updatePendingPartialWithdrawals (state : BeaconState preset fork)
@@ -1342,7 +1457,9 @@ theorem queueConsolidation {electra : .pectra ≤ fork} {sourceIndex : Validator
       (by simp [getValidator_eq_getValidatorAt, getValidatorAt, inside]) rfl rfl
       (fun _ => le) fun _ holds => holds state.validators.data[sourceIndex.toNat]
         (Array.getElem_mem inside))
-      (keep (BlockFrame.of_validators ⟨rfl, rfl⟩) rfl)
+      (keep (BlockFrame.of_validators ⟨rfl, rfl⟩ (pqRegistrations := fun _ held =>
+        ⟨removeValidatorPqRegistration_nodup held.1, removeValidatorPqRegistration_nodup held.2.1,
+          held.2.2⟩)) rfl)
 
 theorem processConsolidationRequest {electra : .pectra ≤ fork} {request : ConsolidationRequest}
     (computed : Consensus.processConsolidationRequest config state electra request = .ok after) :
@@ -1364,8 +1481,11 @@ theorem processExecutionRequests {body : BeaconBlockBody preset fork}
 
 theorem applyWithdrawal {withdrawal : Withdrawal}
     (computed : Consensus.applyWithdrawal state withdrawal = .ok after) : R state after := by
-  obtain ⟨_, ⟨_, _, rfl⟩ | ⟨-, lowered⟩⟩ := applyWithdrawal_cases computed
-  · exact keep (frame_putBuilder _ _ _ _) rfl
+  obtain ⟨run, ⟨named, _, rfl⟩ | ⟨-, lowered⟩⟩ := applyWithdrawal_cases computed
+  · -- The builder keeps its keys, with a lower balance.
+    refine keep (frame_putBuilder _ _ _ _ fun keys => ?_) rfl
+    have fits := keys.getBuilder (run.builderOk named)
+    exact fits
   · exact laws.decreaseBalance lowered
 
 omit laws keep in
@@ -1649,6 +1769,11 @@ theorem frame_processWithdrawalRequest {electra : .pectra ≤ fork} {request : W
     BlockFrame state after :=
   blockEpochFrameLaws.processWithdrawalRequest (fun frame _ => frame) computed
 
+theorem frame_processVoluntaryExitRequest {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (computed : processVoluntaryExitRequest config state pq request = .ok after) :
+    BlockFrame state after :=
+  blockEpochFrameLaws.processVoluntaryExitRequest computed
+
 theorem frame_queueExcessActiveBalance {electra : .pectra ≤ fork} {index : ValidatorIndex}
     (computed : queueExcessActiveBalance state electra index = .ok after) :
     BlockFrame state after :=
@@ -1727,17 +1852,38 @@ theorem frame_processBuilderDepositRequest {gloas : .glamsterdam ≤ fork}
     {request : BuilderDepositRequest}
     (computed : processBuilderDepositRequest config checks state gloas request = .ok after) :
     BlockFrame state after := by
-  have grows := processBuilderDepositRequest_buildersGrow computed
-  obtain ⟨_, rfl⟩ := processBuilderDepositRequest_builders computed
-  exact frame_setBuilders state _ fun _ => grows
+  have keys := processBuilderDepositRequest_builderKeys computed
+  obtain ⟨_, _, rfl, grows⟩ := processBuilderDepositRequest_grows computed
+  exact (frame_setBuilders state _ (fun _ => grows) keys).trans
+    (BlockFrame.of_validators ⟨rfl, rfl⟩)
+
+/-- A builder exit keeps the PQ registrations free of two equal keys and of two equal owners.
+
+It drops the registration of the key of the builder, if it has one. -/
+theorem initiateBuilderExit_pqRegistrationsDistinct {gloas : .glamsterdam ≤ fork}
+    {index : BuilderIndex} (computed : initiateBuilderExit config state gloas index = .ok after)
+    (heze : .hegota ≤ fork ∧ fork < .pq) (held : PqRegistrationsDistinct state heze) :
+    PqRegistrationsDistinct after heze := by
+  simp only [initiateBuilderExit, bind_ok_iff] at computed
+  obtain ⟨_, _, _, _, set⟩ := computed
+  obtain ⟨_, rfl⟩ := setBuilder_ok set
+  exact ⟨held.1, held.2.1, removeBuilderPqRegistration_nodup held.2.2.1,
+    removeBuilderPqRegistration_nodup held.2.2.2⟩
 
 theorem frame_processBuilderExitRequest {gloas : .glamsterdam ≤ fork}
     {request : BuilderExitRequest}
     (computed : processBuilderExitRequest config state gloas request = .ok after) :
     BlockFrame state after := by
   have grows := processBuilderExitRequest_buildersGrow computed
-  obtain ⟨_, rfl⟩ := processBuilderExitRequest_builders computed
-  exact frame_setBuilders state _ fun _ => grows
+  have keys := processBuilderExitRequest_builderKeys computed
+  -- An exit drops the PQ registration of the key of the builder, if it has one.
+  have kept : ∀ heze, PqRegistrationsDistinct state heze → PqRegistrationsDistinct after heze := by
+    rcases processBuilderExitRequest_cases computed with rfl | ⟨_, -, -, -, -, exited⟩
+    · exact fun _ => id
+    · exact initiateBuilderExit_pqRegistrationsDistinct exited
+  obtain ⟨_, _, rfl⟩ := processBuilderExitRequest_builders computed
+  exact (frame_setBuilders state _ (fun _ => grows) keys).trans
+    (BlockFrame.of_validators ⟨rfl, rfl⟩ (pqRegistrations := fun heze held => kept heze held))
 
 theorem frame_settleParentPayment {gloas : .glamsterdam ≤ fork}
     (computed : settleParentPayment state gloas = .ok after) : BlockFrame state after := by
@@ -1746,7 +1892,8 @@ theorem frame_settleParentPayment {gloas : .glamsterdam ≤ fork}
 
 /-- A relation holds across the payload of the parent when it holds across each validator request.
 
-The validator requests are the withdrawal requests and the consolidation requests. -/
+The validator requests are the withdrawal and consolidation requests, and from PQ voluntary exits.
+-/
 theorem processParentExecutionPayload_step_of
     (step : BeaconState preset fork → BeaconState preset fork → Prop)
     -- The relation must hold of each state to itself, and chain.
@@ -1756,19 +1903,26 @@ theorem processParentExecutionPayload_step_of
     --
     -- The other steps of the payload are such steps.
     --
-    -- They pay the builder, queue the deposits, serve the builders and record the payload.
+    -- They pay the builder and queue the deposits.
+    --
+    -- They serve the builders and record the PQ registrations and preregistrations.
+    --
+    -- They also record the payload.
     (keep : ∀ {state after}, BlockFrame state after → after.validators = state.validators →
       step state after)
     (withdrawal : ∀ {state after} {electra : .pectra ≤ fork} {request : WithdrawalRequest},
       processWithdrawalRequest config state electra request = .ok after → step state after)
     (consolidation : ∀ {state after} {electra : .pectra ≤ fork} {request : ConsolidationRequest},
       processConsolidationRequest config state electra request = .ok after → step state after)
+    (voluntaryExit : ∀ {state after} {pq : .pq ≤ fork} {request : VoluntaryExitRequest},
+      processVoluntaryExitRequest config state pq request = .ok after → step state after)
     {gloas : .glamsterdam ≤ fork} {body : BeaconBlockBody preset fork}
     (computed : processParentExecutionPayload config checks state gloas body = .ok after) :
     step state after := by
   rcases processParentExecutionPayload_ok computed with ⟨-, -, rfl⟩ |
-    ⟨-, _, _, _, _, _, _, _, settledOk, depositsOk, withdrawalsOk, consolidationsOk, buildersOk,
-      exitsOk, -, rfl⟩
+    ⟨-, settled, _, _, _, _, exited, validatorRegistrations, builderRegistrations,
+      validatorRecords, builderRecords, _, _, settledOk, depositsOk, withdrawalsOk,
+      consolidationsOk, buildersOk, exitsOk, registeredOk, -, requestedOk, -, rfl⟩
   · exact refl _
   · exact trans (keep (frame_settleParentPayment settledOk)
         (by rw [settleParentPayment_eq settledOk])) <|
@@ -1779,10 +1933,23 @@ theorem processParentExecutionPayload_step_of
         consolidationsOk) <|
       trans (foldlM_ok_rel step refl trans (fun _ _ _ ok => keep
         (frame_processBuilderDepositRequest ok)
-        (by obtain ⟨_, rfl⟩ := processBuilderDepositRequest_builders ok; rfl)) buildersOk) <|
+        (by obtain ⟨_, _, rfl⟩ := processBuilderDepositRequest_builders ok; rfl)) buildersOk) <|
       trans (foldlM_ok_rel step refl trans (fun _ _ _ ok => keep
         (frame_processBuilderExitRequest ok)
-        (by obtain ⟨_, rfl⟩ := processBuilderExitRequest_builders ok; rfl)) exitsOk)
+        (by obtain ⟨_, _, rfl⟩ := processBuilderExitRequest_builders ok; rfl)) exitsOk) <|
+      trans (keep (state := exited) (after := { exited with
+        validatorPqRegistrations := validatorRegistrations
+        builderPqRegistrations := builderRegistrations })
+        (BlockFrame.of_validators ⟨rfl, rfl⟩ (pqRegistrations := fun _ =>
+          processParentPqRegistrations_distinct registeredOk))
+        rfl) <|
+      -- From PQ the preregistrations write only their records.
+      trans (keep (after := { exited with
+        validatorPqRegistrations := validatorRegistrations
+        builderPqRegistrations := builderRegistrations
+        validatorPreregistrations := validatorRecords
+        builderPreregistrations := builderRecords }) (BlockFrame.of_validators ⟨rfl, rfl⟩) rfl) <|
+      trans (processParentVoluntaryExits_rel step refl trans voluntaryExit requestedOk)
         (keep (BlockFrame.of_validators ⟨rfl, rfl⟩) rfl)
 
 theorem frame_processParentExecutionPayload {gloas : .glamsterdam ≤ fork}
@@ -1791,7 +1958,7 @@ theorem frame_processParentExecutionPayload {gloas : .glamsterdam ≤ fork}
     BlockFrame state after :=
   processParentExecutionPayload_step_of BlockFrame BlockFrame.refl BlockFrame.trans
     (fun frame _ => frame) frame_processWithdrawalRequest frame_processConsolidationRequest
-    computed
+    frame_processVoluntaryExitRequest computed
 
 theorem frame_processExecutionPayloadBid {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadBid preset fork}
@@ -1831,7 +1998,8 @@ theorem frame_applySyncReward {reward proposerReward : Gwei}
     BlockFrame state after :=
   blockEpochFrameLaws.applySyncReward computed
 
-theorem frame_processSyncAggregate {altair : .altair ≤ fork} {aggregate : SyncAggregate preset}
+theorem frame_processSyncAggregate {altair : .altair ≤ fork ∧ fork < .pq}
+    {aggregate : SyncAggregate preset}
     (computed : processSyncAggregate config checks state altair aggregate = .ok after) :
     BlockFrame state after :=
   blockEpochFrameLaws.processSyncAggregate computed
@@ -1848,11 +2016,8 @@ theorem processBlsToExecutionChanges_step_of
     (computed : processBlsToExecutionChanges config checks state body = .ok after) :
     R state after := by
   unfold processBlsToExecutionChanges at computed
-  split at computed
-  · rw [← Array.foldlM_toList] at computed
-    exact foldlM_ok_rel R refl trans (fun _ _ _ ok => change ok) computed
-  · cases computed
-    exact refl _
+  rw [← Array.foldlM_toList] at computed
+  exact foldlM_ok_rel R refl trans (fun _ _ _ ok => change ok) computed
 
 /-- The deposits, exits and credential changes before execution requests preserve the relation. -/
 theorem processOperations_depositsExitsChanges_of
@@ -1868,7 +2033,7 @@ theorem processOperations_depositsExitsChanges_of
     {deposited exited : BeaconState preset fork}
     (depositedOk : (body.deposits before).data.toList.foldlM
       (processDeposit config checks before) state = .ok deposited)
-    (exitedOk : body.voluntaryExits.data.toList.foldlM
+    (exitedOk : body.exits.toList.foldlM
       (processVoluntaryExit config checks) deposited = .ok exited)
     (changedOk : processBlsToExecutionChanges config checks exited body = .ok after) :
     R state after :=
@@ -1892,7 +2057,7 @@ theorem processOperations_preGloas_folds (early : fork < .glamsterdam)
         slashings = .ok attested ∧
       (body.deposits before).data.toList.foldlM (processDeposit config checks before) attested =
         .ok deposited ∧
-      body.voluntaryExits.data.toList.foldlM (processVoluntaryExit config checks) deposited =
+      body.exits.toList.foldlM (processVoluntaryExit config checks) deposited =
         .ok exited ∧
       processBlsToExecutionChanges config checks exited body = .ok changed ∧
       (if electra : .pectra ≤ fork then
@@ -2005,7 +2170,7 @@ theorem processOperations_cut_of
     (refl : ∀ state, step state state)
     (trans : ∀ {first second third}, step first second → step second third → step first third)
     -- It must hold across the slashings, the attestations, the exits and the credential changes.
-    (proposer : ∀ {state after} {slashing : ProposerSlashing},
+    (proposer : ∀ {state after} {slashing : ProposerSlashing _},
       processProposerSlashing config checks state slashing = .ok after → step state after)
     (attester : ∀ {state after} {slashing : AttesterSlashing preset fork},
       processAttesterSlashing config checks state slashing = .ok after → step state after)
@@ -2058,7 +2223,7 @@ theorem processOperations_split_of
     (step : BeaconState preset fork → BeaconState preset fork → Prop)
     (refl : ∀ state, step state state)
     (trans : ∀ {first second third}, step first second → step second third → step first third)
-    (proposer : ∀ {state after} {slashing : ProposerSlashing},
+    (proposer : ∀ {state after} {slashing : ProposerSlashing _},
       processProposerSlashing config checks state slashing = .ok after → step state after)
     (attester : ∀ {state after} {slashing : AttesterSlashing preset fork},
       processAttesterSlashing config checks state slashing = .ok after → step state after)
@@ -2230,7 +2395,8 @@ theorem OperationsInput.validators_size_eq {engine : ExecutionEngine preset fork
       (fun a b => b.validators.data.size = a.validators.data.size) (fun _ => rfl)
       (fun one two => two.trans one) (fun _ same => by rw [same])
       (fun ok => (sameSizes_processWithdrawalRequest ok).1)
-      (fun ok => (sameSizes_processConsolidationRequest ok).1) paid)
+      (fun ok => (sameSizes_processConsolidationRequest ok).1)
+      (fun ok => (sameSizes_processVoluntaryExitRequest ok).1) paid)
     (fun ok => (sameSizes_processBlockHeader ok).1)
     (fun _ ok => processBlockExecution_step_of
       (fun a b => b.validators.data.size = a.validators.data.size) (fun _ => rfl)
@@ -2254,26 +2420,32 @@ structure BlockRun (config : Config) (checks : SignatureChecks)
     -- They read the slot of the parent from the latest block header before the block.
     processOperations config checks input.result block.body state.latestBlockHeader.slot =
       .ok operated
-  /-- The last state: from Altair after the sync aggregate, and before Altair after the operations. -/
+  /-- The last state: after the sync aggregate from Altair to Heze, else after the operations. -/
   synced : BeaconState preset fork
-  /-- From Altair, the sync aggregate succeeds from the state after the operations. -/
-  syncedOk : ∀ altair : .altair ≤ fork,
+  /-- From Altair to Heze, the sync aggregate succeeds from the state after the operations. -/
+  syncedOk : ∀ altair : .altair ≤ fork ∧ fork < .pq,
     processSyncAggregate config checks operated altair (block.body.syncAggregate altair) =
       .ok synced
-  /-- Before Altair no sync aggregate runs, so the last state is the one after the operations. -/
-  syncedBefore : fork < .altair → synced = operated
+  /-- Before Altair and from PQ no sync aggregate runs, and the last state is the operated one. -/
+  syncedBefore : ¬(.altair ≤ fork ∧ fork < .pq) → synced = operated
 
 /-- The state after a block: the state after the sync aggregate, if one runs. -/
 abbrev BlockRun.result {block : BeaconBlock preset fork}
     (run : BlockRun config checks engine state block) : BeaconState preset fork :=
-  -- From Altair the sync aggregate gives it, and before Altair the operations do.
+  -- From Altair to Heze the sync aggregate gives it, and elsewhere the operations do.
   run.synced
 
 /-- Before Altair, the result of a run is the state after the operations. -/
 theorem BlockRun.result_of_lt_altair {block : BeaconBlock preset fork}
     (run : BlockRun config checks engine state block) (before : fork < .altair) :
     run.result = run.operated :=
-  run.syncedBefore before
+  run.syncedBefore fun altair => absurd altair.1 (Nat.not_le_of_lt before)
+
+/-- From PQ, the result of a run is the state after the operations. -/
+theorem BlockRun.result_of_pq_le {block : BeaconBlock preset fork}
+    (run : BlockRun config checks engine state block) (pq : .pq ≤ fork) :
+    run.result = run.operated :=
+  run.syncedBefore fun altair => absurd pq (Nat.not_le_of_lt altair.2)
 
 /-- From Bellatrix, the execution part of a block has a run, whose result is the state after it.
 
@@ -2291,7 +2463,7 @@ theorem BlockRun.exists_execution {block : BeaconBlock preset fork}
 
 /-- A successful block gives a run whose result is the state it returns.
 
-The sync aggregate runs from Altair. -/
+The sync aggregate runs from Altair to Heze. -/
 theorem processBlock_ok {block : BeaconBlock preset fork}
     (computed : processBlock config checks engine state block = .ok after) :
     ∃ run : BlockRun config checks engine state block, after = run.result := by
@@ -2306,9 +2478,9 @@ theorem processBlock_ok {block : BeaconBlock preset fork}
     simp only [bind_ok_iff] at computed
     obtain ⟨_, startedOk, operated, operatedOk, syncedOk⟩ := computed
     obtain ⟨input, rfl⟩ := stateBeforeOperations_ok startedOk
-    -- From Altair the sync aggregate runs, and gives the state after the block.
+    -- From Altair to Heze the sync aggregate runs, and gives the state after the block.
     exact ⟨⟨input, operated, operatedOk, after, fun _ => syncedOk,
-      fun early => absurd altair (Nat.not_le_of_lt early)⟩, rfl⟩
+      fun notSynced => absurd altair notSynced⟩, rfl⟩
   · rename_i altair
     -- Name the state after each step.
     simp only [bind_ok_iff] at computed
@@ -2330,24 +2502,24 @@ theorem processBlock_eq_result {block : BeaconBlock preset fork}
     simp only [processBlockAltair, stateBeforeOperations_eq_result run.input, run.operatedOk,
       run.syncedOk altair, bind, Except.bind]
   · rename_i altair
-    -- Before Altair the result is the state after the operations.
-    rw [run.result_of_lt_altair (Nat.lt_of_not_le altair)]
+    -- Before Altair and from PQ the result is the state after the operations.
+    rw [show run.result = run.operated from run.syncedBefore altair]
     -- Each step succeeds with the state that the run names.
     simp only [stateBeforeOperations_eq_result run.input, run.operatedOk, bind, Except.bind]
 
 /-- Given a run, the step after the operations gives its result.
 
-That step is the sync aggregate from Altair, and before Altair nothing. -/
+That step is the sync aggregate from Altair to Heze, and at the other forks nothing. -/
 theorem BlockRun.syncAggregate_ok {block : BeaconBlock preset fork}
     (run : BlockRun config checks engine state block) :
-    (if altair : .altair ≤ fork then
+    (if altair : .altair ≤ fork ∧ fork < .pq then
         processSyncAggregate config checks run.operated altair (block.body.syncAggregate altair)
       else pure run.operated) = .ok run.result := by
   split
   · exact run.syncedOk _
   · rename_i altair
-    -- Before Altair the result is the state after the operations.
-    rw [run.result_of_lt_altair (Nat.lt_of_not_le altair)]
+    -- Before Altair and from PQ the result is the state after the operations.
+    rw [show run.result = run.operated from run.syncedBefore altair]
     rfl
 
 /-- A block fails when one of its attester slashings fails.
@@ -2389,23 +2561,41 @@ theorem processBlock_ne_ok_of_processAttesterSlashing {config : Config}
 
 /-- A relation holds from the state after the operations to the result of a run.
 
-It must hold of each state to itself, and across the sync aggregate, which runs from Altair. -/
+It must hold of each state to itself, and across the sync aggregate.
+
+The sync aggregate runs from Altair to Heze. -/
 theorem BlockRun.syncedStep_of {block : BeaconBlock preset fork}
     (step : BeaconState preset fork → BeaconState preset fork → Prop) (refl : ∀ s, step s s)
-    (sync : ∀ {s t} (altair : .altair ≤ fork),
+    (sync : ∀ {s t} (altair : .altair ≤ fork ∧ fork < .pq),
       processSyncAggregate config checks s altair (block.body.syncAggregate altair) = .ok t →
         step s t)
     (run : BlockRun config checks engine state block) : step run.operated run.result := by
-  by_cases altair : .altair ≤ fork
+  by_cases altair : .altair ≤ fork ∧ fork < .pq
   · exact sync altair (run.syncedOk altair)
-  -- Before Altair the result is the state after the operations.
-  · rw [run.result_of_lt_altair (Nat.lt_of_not_le altair)]
+  -- Before Altair and from PQ the result is the state after the operations.
+  · rw [show run.result = run.operated from run.syncedBefore altair]
     exact refl _
 
 /-- From the state after the operations to the result of a run, a block keeps its frame. -/
 theorem BlockRun.frame_syncAggregate {block : BeaconBlock preset fork}
     (run : BlockRun config checks engine state block) : BlockFrame run.operated run.result :=
   run.syncedStep_of BlockFrame BlockFrame.refl fun _ ok => frame_processSyncAggregate ok
+
+/-- A block runs the steps of its operations input, then its operations, then a block frame.
+
+The operations read the parent slot from the latest block header before the block.
+
+The block frame is the sync aggregate from Altair to Heze, and at the other forks nothing. -/
+theorem processBlock_operationsInput {block : BeaconBlock preset fork}
+    (computed : processBlock config checks engine state block = .ok after) :
+    ∃ input last, OperationsInput config checks engine state block input ∧
+      processOperations config checks input block.body state.latestBlockHeader.slot = .ok last ∧
+      BlockFrame last after ∧
+      (if altair : .altair ≤ fork ∧ fork < .pq then
+          processSyncAggregate config checks last altair (block.body.syncAggregate altair)
+        else pure last) = .ok after := by
+  obtain ⟨run, rfl⟩ := processBlock_ok computed
+  exact ⟨_, _, .of_run run.input, run.operatedOk, run.frame_syncAggregate, run.syncAggregate_ok⟩
 
 /-- A block runs the steps of its operations input, then three folds, then a block frame.
 
@@ -2522,11 +2712,14 @@ theorem updateRegistryEntry {index : Nat}
   have flag : queued.slashed = validator.slashed := by
     obtain ⟨_, rfl, -⟩ := queueForActivation_ok queuedOk
     rfl
+  have keysKept : validator.KeysAt fork → queued.KeysAt fork := by
+    obtain ⟨_, rfl, -⟩ := queueForActivation_ok queuedOk
+    exact id
   have set : R state marked := laws.setValidatorAt_of_sameBalance markedOk found
-    (queueForActivation_pubkey queuedOk) flag fun ordered => by
+    (queueForActivation_pubkey queuedOk) flag (fun ordered => by
       rw [exitSame, withdrawableSame]
-      exact ordered validator (mem_of_getValidatorAt found)
-    (balance := queueForActivation_effectiveBalance queuedOk)
+      exact ordered validator (mem_of_getValidatorAt found))
+    (balance := queueForActivation_effectiveBalance queuedOk) (keysKept := keysKept)
   split at computed
   · simp only [bind_ok_iff, liftAccessor_ok] at computed
     obtain ⟨_, _, exited⟩ := computed
@@ -2628,7 +2821,7 @@ theorem updateEffectiveBalance {index : Nat}
     (computed : Consensus.updateEffectiveBalance state index = .ok after) : R state after := by
   simp only [Consensus.updateEffectiveBalance, bind_ok_iff, liftAccessor_ok] at computed
   obtain ⟨validator, found, _, _, _, updated, set⟩ := computed
-  refine laws.setValidatorAt set found rfl rfl
+  refine laws.setValidatorAt set found ⟨rfl, id⟩ rfl
     (fun ordered => ordered validator (mem_of_getValidatorAt found)) fun maxAligned holds => ?_
   exact updatedEffectiveBalance_aligned (maxEffectiveBalanceAtFork_aligned maxAligned validator)
     (holds validator (mem_of_getValidatorAt found)) updated
@@ -2695,7 +2888,7 @@ theorem processParticipationRecordUpdates {before : fork < .altair}
   cases computed
   exact (laws.participationRecords _)
 
-theorem processSyncCommitteeUpdates {altair : .altair ≤ fork}
+theorem processSyncCommitteeUpdates {altair : .altair ≤ fork ∧ fork < .pq}
     (computed : Consensus.processSyncCommitteeUpdates state altair = .ok after) :
     R state after := by
   unfold Consensus.processSyncCommitteeUpdates at computed
@@ -2706,11 +2899,25 @@ theorem processSyncCommitteeUpdates {altair : .altair ≤ fork}
     | exact (laws.syncCommittees _ _ _)
 
 theorem processPtcWindow {gloas : .glamsterdam ≤ fork}
-    (computed : Consensus.processPtcWindow state gloas = .ok after) : R state after := by
+    (computed : Consensus.processPtcWindow config state gloas = .ok after) : R state after := by
   simp only [Consensus.processPtcWindow, bind_ok_iff, pure, Except.pure,
     Except.ok.injEq] at computed
   obtain ⟨_, _, _, _, rfl⟩ := computed
   exact (laws.ptcWindow _ _)
+
+theorem processAggregationCommitteeWindow {pq : .pq ≤ fork}
+    (computed : Consensus.processAggregationCommitteeWindow config state pq = .ok after) :
+    R state after := by
+  simp only [Consensus.processAggregationCommitteeWindow, bind_ok_iff, pure, Except.pure,
+    Except.ok.injEq] at computed
+  obtain ⟨_, _, rfl⟩ := computed
+  exact (laws.aggregationWindow _ _)
+
+theorem processPreregistrationExpiry
+    (computed : Consensus.processPreregistrationExpiry state = after) : R state after := by
+  obtain ⟨_, _, expired⟩ := processPreregistrationExpiry_eq state
+  rw [← computed, expired]
+  exact laws.preregistrations _ _ _
 
 end EpochBaseLaws
 
@@ -2759,6 +2966,8 @@ theorem epochEdge {stage : EpochStage}
          | exact laws.processSyncCommitteeUpdates edge
          | exact laws.processProposerLookahead edge
          | exact laws.processPtcWindow edge
+         | exact laws.processAggregationCommitteeWindow edge
+         | exact laws.processPreregistrationExpiry edge
        · first
          | exact laws.processHistoricalRootsUpdate edge
          | exact edge ▸ laws.refl _)
@@ -2802,7 +3011,7 @@ theorem processEpochAltair_paymentSplit {altair : .altair ≤ fork}
 /-- Before Altair, the epoch transition is justification, then steps in the relation. -/
 theorem processEpoch_split_of_lt_altair (before : fork < .altair)
     (computed : Consensus.processEpoch config checks state = .ok after) :
-    ∃ justified, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified, processJustificationAndFinalization config state = .ok justified ∧
       R justified after := by
   have notAltair : ¬ .altair ≤ fork := Nat.not_le_of_lt before
   have later (stage : Fork) (ordered : Fork.altair ≤ stage) : ¬ stage ≤ fork :=
@@ -2873,7 +3082,7 @@ theorem processPendingBalances
 /-- The steps of an epoch before the payments are justification, then steps in the relation. -/
 theorem epochBeforePayments_split
     (computed : epochBeforePayments config checks state = .ok after) :
-    ∃ justified, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified, processJustificationAndFinalization config state = .ok justified ∧
       R justified after := by
   rw [epochBeforePayments_eq_run] at computed
   have trace := EpochTrace.run_ok_iff.mp computed
@@ -2899,7 +3108,7 @@ theorem processEpochAltair_rotationSplit
       processBuilderPendingPayments state gloas = .ok after → R state after)
     {altair : .altair ≤ fork}
     (computed : Consensus.processEpochAltair config checks state altair = .ok after) :
-    ∃ justified rooted, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified rooted, processJustificationAndFinalization config state = .ok justified ∧
       R justified rooted ∧ R (processParticipationFlagUpdates rooted altair) after := by
   obtain ⟨pending, paid, rooted, initial, payment, middle, tail⟩ :=
     laws.processEpochAltair_paymentSplit computed
@@ -3033,7 +3242,7 @@ theorem frame_processHistoricalSummariesUpdate {capella : .shapella ≤ fork}
     MutatorFrame state after :=
   mutatorEpochFrameLaws.processHistoricalSummariesUpdate computed
 
-theorem frame_processSyncCommitteeUpdates {altair : .altair ≤ fork}
+theorem frame_processSyncCommitteeUpdates {altair : .altair ≤ fork ∧ fork < .pq}
     (computed : processSyncCommitteeUpdates state altair = .ok after) :
     MutatorFrame state after :=
   mutatorEpochFrameLaws.processSyncCommitteeUpdates computed
@@ -3043,7 +3252,7 @@ theorem frame_processProposerLookahead {fulu : .fusaka ≤ fork}
   mutatorEpochFrameLaws.processProposerLookahead computed
 
 theorem frame_processPtcWindow {gloas : .glamsterdam ≤ fork}
-    (computed : processPtcWindow state gloas = .ok after) : MutatorFrame state after :=
+    (computed : processPtcWindow config state gloas = .ok after) : MutatorFrame state after :=
   mutatorEpochFrameLaws.processPtcWindow computed
 
 theorem frame_processBuilderPendingPayments {gloas : .glamsterdam ≤ fork}
@@ -3061,7 +3270,7 @@ theorem frame_processParticipationFlagUpdates (state : BeaconState preset fork)
 The rotation of the participation flags follows, then another mutator frame. -/
 theorem processEpochAltair_split {altair : .altair ≤ fork}
     (computed : processEpochAltair config checks state altair = .ok after) :
-    ∃ justified rooted, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified rooted, processJustificationAndFinalization config state = .ok justified ∧
       MutatorFrame justified rooted ∧
       MutatorFrame (processParticipationFlagUpdates rooted altair) after := by
   exact mutatorEpochFrameLaws.processEpochAltair_rotationSplit
@@ -3070,7 +3279,7 @@ theorem processEpochAltair_split {altair : .altair ≤ fork}
 /-- From Altair, the epoch transition is justification, then steps that form an epoch frame. -/
 theorem processEpochAltair_frame {altair : .altair ≤ fork}
     (computed : processEpochAltair config checks state altair = .ok after) :
-    ∃ justified, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified, processJustificationAndFinalization config state = .ok justified ∧
       EpochFrame justified after := by
   obtain ⟨justified, rooted, justifiedOk, head, tail⟩ := processEpochAltair_split computed
   exact ⟨justified, justifiedOk, head.toEpochFrame.trans <|
@@ -3080,7 +3289,7 @@ theorem processEpochAltair_frame {altair : .altair ≤ fork}
 
 This holds at every fork. -/
 theorem processEpoch_frame (computed : processEpoch config checks state = .ok after) :
-    ∃ justified, processJustificationAndFinalization state = .ok justified ∧
+    ∃ justified, processJustificationAndFinalization config state = .ok justified ∧
       EpochFrame justified after := by
   by_cases altair : .altair ≤ fork
   · rw [processEpoch_of_altair altair] at computed
@@ -3099,7 +3308,7 @@ They keep the registry, the fork versions and the genesis validators root.
 
 They also keep the flags of both epochs. -/
 theorem processJustificationAndFinalization_keeps
-    (computed : processJustificationAndFinalization state = .ok after) :
+    (computed : processJustificationAndFinalization config state = .ok after) :
     after.genesisTime = state.genesisTime ∧ after.blockRoots = state.blockRoots ∧
       after.latestBlockHeader = state.latestBlockHeader ∧
       after.latestBlockHash = state.latestBlockHash ∧
@@ -3143,6 +3352,10 @@ structure Invariant (state : BeaconState preset fork) : Prop where
   partialWithdrawalsInside : PartialWithdrawalsInside state
   -- Each position of the registry fits a 64-bit validator index.
   registryIndexable : state.RegistryIndexable
+  -- Each validator holds zero in the keys that the layout of the fork omits.
+  keysOfFork : KeysOfFork state
+  -- From Gloas, each builder holds what the layout of the fork gives back.
+  builderKeysOfFork : BuilderKeysOfFork state
 
 theorem Frame.invariant (frame : Frame state after) (holds : Invariant state) :
     Invariant after where
@@ -3163,6 +3376,8 @@ theorem Frame.invariant (frame : Frame state after) (holds : Invariant state) :
   builderSweepStartInside := frame.builderSweepStartInside holds.builderSweepStartInside
   partialWithdrawalsInside := frame.partialWithdrawalsInside holds.partialWithdrawalsInside
   registryIndexable := frame.registryIndexable holds.registryIndexable
+  keysOfFork := frame.keysOfFork holds.keysOfFork
+  builderKeysOfFork := frame.builderKeysOfFork holds.builderKeysOfFork
 
 /-- Justification and finalization keep the checkpoints in order, and the finalized epoch rises.
 
@@ -3171,7 +3386,7 @@ They change neither the slot, nor the registry, nor the balances.
 The new current justified epoch is at most the current epoch. -/
 theorem processJustificationAndFinalization_invariant (ordered : CheckpointsOrdered state)
     (settled : JustifiedSettled state)
-    (computed : processJustificationAndFinalization state = .ok after) :
+    (computed : processJustificationAndFinalization config state = .ok after) :
     CheckpointsOrdered after ∧
       state.finalizedCheckpoint.epoch ≤ after.finalizedCheckpoint.epoch ∧
       after.currentJustifiedCheckpoint.epoch ≤ getCurrentEpoch state ∧
@@ -3196,7 +3411,7 @@ theorem processJustificationAndFinalization_invariant (ordered : CheckpointsOrde
 
 /-- What an epoch transition keeps when it is justification, then steps that keep the frame. -/
 private theorem epoch_invariant {justified : BeaconState preset fork} (holds : Invariant state)
-    (justifiedOk : processJustificationAndFinalization state = .ok justified)
+    (justifiedOk : processJustificationAndFinalization config state = .ok justified)
     (frame : Frame justified after) :
     after.slot = state.slot ∧ BalancesMatch after ∧ ExitsOrdered after ∧
       CheckpointsOrdered after ∧
@@ -3274,6 +3489,24 @@ theorem processEpoch_registryIndexable (holds : state.RegistryIndexable)
   rw [processJustificationAndFinalization_eq justifiedOk]
   exact holds
 
+/-- The epoch transition keeps what each validator holds in the fields its layout omits. -/
+theorem processEpoch_keysOfFork (holds : KeysOfFork state)
+    (computed : processEpoch config checks state = .ok after) : KeysOfFork after := by
+  obtain ⟨justified, justifiedOk, frame⟩ := processEpoch_frame computed
+  refine frame.keysOfFork ?_
+  -- Justification changes only the checkpoints and their bits.
+  rw [processJustificationAndFinalization_eq justifiedOk]
+  exact holds
+
+/-- The epoch transition keeps every builder fitting the layout of the fork. -/
+theorem processEpoch_builderKeysOfFork (holds : BuilderKeysOfFork state)
+    (computed : processEpoch config checks state = .ok after) : BuilderKeysOfFork after := by
+  obtain ⟨justified, justifiedOk, frame⟩ := processEpoch_frame computed
+  refine frame.builderKeysOfFork ?_
+  -- Justification changes only the checkpoints and their bits.
+  rw [processJustificationAndFinalization_eq justifiedOk]
+  exact holds
+
 /-- The epoch transition keeps the order of the checkpoints and the slot.
 
 The finalized epoch does not decrease.
@@ -3319,8 +3552,10 @@ theorem advanceSlot_invariant (holds : Invariant state)
     have partialsInside :=
       processEpoch_partialWithdrawalsInside cachedHolds.partialWithdrawalsInside epochedOk
     have indexable := processEpoch_registryIndexable cachedHolds.registryIndexable epochedOk
+    have keys := processEpoch_keysOfFork cachedHolds.keysOfFork epochedOk
+    have builderKeys := processEpoch_builderKeysOfFork cachedHolds.builderKeysOfFork epochedOk
     refine ⟨⟨balancesMatch, exitsOrdered, ordered, ?_, whole, inside, builderInside,
-      partialsInside, indexable⟩, ?_⟩
+      partialsInside, indexable, keys, builderKeys⟩, ?_⟩
     · have current' := UInt64.le_iff_toNat_le.mp current
       rw [getCurrentEpoch_toNat, cachedFrame.slot] at current'
       unfold JustifiedSettled
@@ -3333,7 +3568,8 @@ theorem advanceSlot_invariant (holds : Invariant state)
     have step := nextSlot_epoch_of_inside run.next_toNat notBoundary
     refine ⟨⟨cachedHolds.balancesMatch, cachedHolds.exitsOrdered, cachedHolds.ordered, ?_,
       cachedHolds.aligned, cachedHolds.sweepStartInside, cachedHolds.builderSweepStartInside,
-      cachedHolds.partialWithdrawalsInside, cachedHolds.registryIndexable⟩, ?_⟩
+      cachedHolds.partialWithdrawalsInside, cachedHolds.registryIndexable,
+      cachedHolds.keysOfFork, cachedHolds.builderKeysOfFork⟩, ?_⟩
     · have settled := UInt64.le_iff_toNat_le.mp holds.settled
       rw [getPreviousEpoch_toNat, getCurrentEpoch_toNat] at settled
       unfold JustifiedSettled

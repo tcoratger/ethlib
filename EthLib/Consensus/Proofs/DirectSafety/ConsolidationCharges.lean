@@ -439,7 +439,7 @@ private theorem Ledger.present {m : ForkedBeaconState preset} {run : Run config 
   intro c member
   rw [← queue] at member
   obtain ⟨tag, inside, rfl⟩ := List.mem_map.mp member
-  have size := run.registryLifecycle.size_le
+  have size := run.validators_size_le
   rcases List.mem_append.mp (List.mem_of_mem_drop inside) with initial | queued
   · obtain ⟨c, pending, rfl⟩ := List.mem_map.mp initial
     unfold pendingQueue fundingSources at pending
@@ -451,7 +451,7 @@ private theorem Ledger.present {m : ForkedBeaconState preset} {run : Run config 
     obtain ⟨a, b, -, -, post, -, -, z, -, found, -⟩ := run.departure_charge_site _ charge
     rw [← index p inAdded]
     exact Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp found).1
-      post.registryLifecycle.size_le
+      post.validators_size_le
 
 /-- The effective balance of the source of an entry at the end of a run is within its bound. -/
 private theorem effective_le_entryBound {m : ForkedBeaconState preset}

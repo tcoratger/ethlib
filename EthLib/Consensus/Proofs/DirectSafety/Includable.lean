@@ -40,10 +40,12 @@ variable {preset : Preset} {fork : Fork}
 
 Each attestation names the validator alone.
 
-The preset must allow one attester or more, so that one index fits the list before Gloas. -/
+The preset must allow one attester or more, so that one index fits the list before Gloas.
+
+It exists before PQ, while attestations carry a BLS signature. -/
 def singleAttesterSlashing (index : ValidatorIndex) (first second : AttestationData)
-    (firstSignature secondSignature : BLSSignature) (attesters : 1 ≤ maxAttesters preset fork) :
-    AttesterSlashing preset fork :=
+    (firstSignature secondSignature : BLSSignature) (attesters : 1 ≤ maxAttesters preset fork)
+    (before : fork < .pq) : AttesterSlashing preset fork :=
   -- An aggregate names all its signers, and its signature cannot drop one.
   --
   -- So an aggregate of one run may not verify against the registry of the other.
@@ -52,13 +54,17 @@ def singleAttesterSlashing (index : ValidatorIndex) (first second : AttestationD
   let indices : ForkList .glamsterdam fork ValidatorIndex (maxAttesters preset fork)
       (some (maxAttesters preset fork)) :=
     .ofSszList ⟨#[index], attesters⟩
-  ⟨⟨indices, first, firstSignature⟩, ⟨indices, second, secondSignature⟩⟩
+  ⟨⟨indices, first, fun _ => firstSignature, .absent before⟩,
+    ⟨indices, second, fun _ => secondSignature, .absent before⟩⟩
 
 /-- A state returns, on the slashing of a key by two signed conflicting data, what slashing returns.
 
-So it accepts exactly when it can slash. -/
+So it accepts exactly when it can slash.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem processAttesterSlashing_single_eq_slashValidator {config : Config}
     {checks : SignatureChecks} {state : BeaconState preset fork} {genesisRoot : Root}
+    (before : fork < .pq)
     {key : BLSPubkey} {first second : AttestationData} {firstFork secondFork : Fork}
     {firstDomain secondDomain : Domain} {firstRoot secondRoot : Root}
     -- The two data are a double or surround vote.
@@ -94,13 +100,15 @@ theorem processAttesterSlashing_single_eq_slashValidator {config : Config}
     (slashable : isSlashableValidator validator (getCurrentEpoch state) = true)
     (attesters : 1 ≤ maxAttesters preset fork) :
     processAttesterSlashing config checks state
-        (singleAttesterSlashing index first second firstSignature secondSignature attesters) =
+        (singleAttesterSlashing index first second firstSignature secondSignature attesters
+          before) =
       liftAccessor (slashValidator config state index) := by
   subst keyEq
   -- The state reads each fork version and the genesis root of its signature, so the same domain.
-  refine processAttesterSlashing_eq_slashValidator_of_single rfl rfl conflict found slashable
-    ⟨firstDomain, firstRoot, ?_, firstRooted, firstVerified⟩
-    ⟨secondDomain, secondRoot, ?_, secondRooted, secondVerified⟩
+  refine processAttesterSlashing_eq_slashValidator_of_single before rfl rfl conflict found
+    slashable
+      ⟨firstDomain, firstRoot, ?_, firstRooted, firstVerified⟩
+      ⟨secondDomain, secondRoot, ?_, secondRooted, secondVerified⟩
   · simp [singleAttesterSlashing, getDomain, windowFirst, rooted, firstDomained, Except.mapError]
   · simp [singleAttesterSlashing, getDomain, windowSecond, rooted, secondDomained, Except.mapError]
 
@@ -108,9 +116,12 @@ theorem processAttesterSlashing_single_eq_slashValidator {config : Config}
 
 Such a state has that genesis validators root, as each state of the runs does.
 
-So only the fork versions remain to check. -/
+So only the fork versions remain to check.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem processAttesterSlashing_single_eq_slashValidator_run {config : Config}
     {checks : SignatureChecks} {g y : ForkedBeaconState preset} (run : Run config checks g y)
+    (before : y.fork < .pq)
     {key : BLSPubkey} {first second : AttestationData} {firstFork secondFork : Fork}
     {firstDomain secondDomain : Domain} {firstRoot secondRoot : Root}
     (conflict : isSlashableAttestationData first second = true)
@@ -134,9 +145,10 @@ theorem processAttesterSlashing_single_eq_slashValidator_run {config : Config}
     (slashable : isSlashableValidator validator (getCurrentEpoch y.state) = true)
     (attesters : 1 ≤ maxAttesters preset y.fork) :
     processAttesterSlashing config checks y.state
-        (singleAttesterSlashing index first second firstSignature secondSignature attesters) =
+        (singleAttesterSlashing index first second firstSignature secondSignature attesters
+          before) =
       liftAccessor (slashValidator config y.state index) :=
-  processAttesterSlashing_single_eq_slashValidator conflict firstDomained firstRooted
+  processAttesterSlashing_single_eq_slashValidator before conflict firstDomained firstRooted
     secondDomained secondRooted firstSignature secondSignature firstVerified secondVerified
     run.genesisValidatorsRoot windowFirst windowSecond found keyEq slashable attesters
 
@@ -146,12 +158,15 @@ That slashing fails at its last check exactly when no validator in both is slash
 
 Each signer must keep its key there.
 
-That state must read their fork versions at the target epochs, and their genesis validators root. -/
+That state must read their fork versions at the target epochs, and their genesis validators root.
+
+All three forks are before PQ, while attestations carry a BLS signature. -/
 theorem processAttesterSlashing_eq_noneSlashed_iff_of_signerKeys_atFork {config : Config}
     {checks : SignatureChecks} {fork1 fork2 post : Base.Fork} {one : BeaconState preset fork1}
     {two : BeaconState preset fork2} {state : BeaconState preset post}
     {attestation1 : IndexedAttestation preset fork1}
     {attestation2 : IndexedAttestation preset fork2}
+    (before1 : fork1 < .pq) (before2 : fork2 < .pq) (beforePost : post < .pq)
     -- Each attestation fits the bound on the indices at the fork of the slashing state.
     (fits1 : attestation1.attestingIndices.data.size ≤ maxAttesters preset post)
     (fits2 : attestation2.attestingIndices.data.size ≤ maxAttesters preset post)
@@ -176,15 +191,21 @@ theorem processAttesterSlashing_eq_noneSlashed_iff_of_signerKeys_atFork {config 
     (root1 : state.genesisValidatorsRoot = one.genesisValidatorsRoot)
     (root2 : state.genesisValidatorsRoot = two.genesisValidatorsRoot) :
     processAttesterSlashing config checks state
-        ⟨attestation1.atFork fits1, attestation2.atFork fits2⟩ =
+        ⟨attestation1.atFork fits1 ⟨fun _ => beforePost, fun _ => before1⟩,
+          attestation2.atFork fits2 ⟨fun _ => beforePost, fun _ => before2⟩⟩ =
         .error (.noneSlashed (slashingIndices
-          ⟨attestation1.atFork fits1, attestation2.atFork fits2⟩).length) ↔
-      ∀ index ∈ slashingIndices ⟨attestation1.atFork fits1, attestation2.atFork fits2⟩,
+          ⟨attestation1.atFork fits1 ⟨fun _ => beforePost, fun _ => before1⟩,
+            attestation2.atFork fits2 ⟨fun _ => beforePost, fun _ => before2⟩⟩).length) ↔
+      ∀ index ∈ slashingIndices
+          ⟨attestation1.atFork fits1 ⟨fun _ => beforePost, fun _ => before1⟩,
+            attestation2.atFork fits2 ⟨fun _ => beforePost, fun _ => before2⟩⟩,
         ∀ validator, getValidator state index = .ok validator →
           isSlashableValidator validator (getCurrentEpoch state) = false :=
   processAttesterSlashing_eq_noneSlashed_iff conflict
-    (isValidIndexedAttestation_atFork_of_signerKeys fits1 valid1 keys1 version1 root1)
-    (isValidIndexedAttestation_atFork_of_signerKeys fits2 valid2 keys2 version2 root2)
+    (isValidIndexedAttestation_atFork_of_signerKeys before1 beforePost fits1 valid1 keys1 version1
+      root1)
+    (isValidIndexedAttestation_atFork_of_signerKeys before2 beforePost fits2 valid2 keys2 version2
+      root2)
 
 /-- A slashing of two attestations, each valid in its own state, at another state.
 
@@ -192,10 +213,12 @@ Each signer must name there the key that it named in its state.
 
 That state must read their fork versions at the target epochs, and their genesis validators root.
 
-The slashing then fails at its last check exactly when no validator in both is slashable. -/
+The slashing then fails at its last check exactly when no validator in both is slashable.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem processAttesterSlashing_eq_noneSlashed_iff_of_signerKeys {config : Config}
     {checks : SignatureChecks} {one two state : BeaconState preset fork}
-    {slashing : AttesterSlashing preset fork}
+    {slashing : AttesterSlashing preset fork} (before : fork < .pq)
     -- The two data are a double or surround vote.
     (conflict :
       isSlashableAttestationData slashing.attestation1.data slashing.attestation2.data = true)
@@ -221,7 +244,7 @@ theorem processAttesterSlashing_eq_noneSlashed_iff_of_signerKeys {config : Confi
         .error (.noneSlashed (slashingIndices slashing).length) ↔
       ∀ index ∈ slashingIndices slashing, ∀ validator, getValidator state index = .ok validator →
         isSlashableValidator validator (getCurrentEpoch state) = false :=
-  processAttesterSlashing_eq_noneSlashed_iff_of_signerKeys_atFork
+  processAttesterSlashing_eq_noneSlashed_iff_of_signerKeys_atFork before before before
     slashing.attestation1.attestingIndices.size_le_limit
     slashing.attestation2.attestingIndices.size_le_limit conflict valid1 valid2 keys1 keys2 version1
     version2 root1 root2
@@ -360,20 +383,23 @@ private theorem ages_slashingTurn {config : Config} {checks : SignatureChecks} {
 
 The epoch of `x` is below the far future, and steps of a chain lead from `x` to `y`.
 
-The record at position `i` of `y` is active at the epoch of `x`. -/
+The record at position `i` of `y` is active at the epoch of `x`.
+
+The steps must not cross into PQ, whose upgrade exits each unregistered validator. -/
 private theorem active_of_unexited {config : Config} {checks : SignatureChecks}
     {x y : ForkedBeaconState preset} (steps : Relation.ReflTransGen (ChainStep config checks) x y)
     {i : Nat} {validator : Validator} (found : x.state.validators.data[i]? = some validator)
     (activation : validator.activationEpoch ≤ getCurrentEpoch x.state)
     (far : validator.exitEpoch = FAR_FUTURE_EPOCH)
-    (belowFar : getCurrentEpoch x.state < FAR_FUTURE_EPOCH) :
+    (belowFar : getCurrentEpoch x.state < FAR_FUTURE_EPOCH)
+    (within : PqUncrossed x.fork y.fork) :
     ∃ record, y.state.validators.data[i]? = some record ∧
       isActiveValidator record (getCurrentEpoch x.state) = true := by
   have active : isActiveValidator validator (getCurrentEpoch x.state) = true := by
     simp only [isActiveValidator, Bool.and_eq_true, decide_eq_true_eq, far]
     exact ⟨activation, belowFar⟩
   have activeKept : isActiveAt y.state (getCurrentEpoch x.state) i = true := by
-    rw [activeKept_of_chainSteps steps _ (getCurrentEpoch_le_activityFixedEpoch x.state)]
+    rw [activeKept_of_chainSteps steps within _ (getCurrentEpoch_le_activityFixedEpoch x.state)]
     exact isActiveAt_eq_true_iff.mpr ⟨validator, found, active⟩
   exact isActiveAt_eq_true_iff.mp activeKept
 
@@ -414,9 +440,9 @@ private theorem slashable_of_active {config : Config} {checks : SignatureChecks}
 
 This holds for the validator at its position in the turn, if it is unslashed there. -/
 private theorem slashable_of_nextEpoch {config : Config} {checks : SignatureChecks}
-    -- The state `x` is reached by a run from a genesis of deposits.
+    -- The state `x` is reached by a run from a genesis of deposits, and is before PQ.
     {g x : ForkedBeaconState preset} (shared : Run config checks g x)
-    (genesis : Genesis config checks g)
+    (genesis : Genesis config checks g) (early : x.fork < .pq)
     -- The withdrawal delay must be positive.
     (withdrawableDelay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     -- The validator at position `i` of `x` is activated by the epoch of `x`.
@@ -442,7 +468,8 @@ private theorem slashable_of_nextEpoch {config : Config} {checks : SignatureChec
   have aged := ages_slashingTurn turned
   have farNat : FAR_FUTURE_EPOCH.toNat = 2 ^ 64 - 1 := rfl
   -- The record at `advanced`, which the slots keep at the same position.
-  obtain ⟨mid, midFound, midLife⟩ := slots.registryLifecycle.validators i validator found
+  obtain ⟨mid, midFound, midLife⟩ :=
+    (slots.registryLifecycle (.inl early)).validators i validator found
   have stays := aged.1.later i mid current midFound currentFound
   -- Unslashed at the turn, the record was unslashed at `x`, since a set flag is never cleared.
   have xUnslashed : validator.slashed = false := by
@@ -475,7 +502,7 @@ private theorem slashable_of_nextEpoch {config : Config} {checks : SignatureChec
   by_cases far : validator.exitEpoch = FAR_FUTURE_EPOCH
   · -- With no exit at `x`, the record is active at the epoch of `x`, up to `advanced`.
     obtain ⟨mid', midFound', midActive⟩ := active_of_unexited slots.chainSteps found activation
-      far (by rw [UInt64.lt_iff_toNat_lt, farNat]; omega)
+      far (by rw [UInt64.lt_iff_toNat_lt, farNat]; omega) (.inl early)
     rw [midFound, Option.some.injEq] at midFound'
     subst midFound'
     simp only [isActiveValidator, Bool.and_eq_true, decide_eq_true_eq] at midActive
@@ -492,16 +519,18 @@ private theorem slashable_of_nextEpoch {config : Config} {checks : SignatureChec
       exact slashable_of_active turned ordered epochTurn midFound midActiveNext currentFound
         unslashed
     · -- An exit set by `advanced` is after the epoch of `x`, and the delay follows it.
-      have delay := extended.exit_withdrawable_delay genesis i mid midFound midFar
+      have delay := extended.exit_withdrawable_delay genesis (absurd · (Nat.not_le_of_lt early))
+        i mid midFound midFar
       have rises := (stays.withdrawable midFar).1
       have exitAfter := UInt64.lt_iff_toNat_lt.mp midActive.2
       rw [UInt64.le_iff_toNat_le] at rises
       exact ofLate (by omega)
   · -- An exit set at `x` is kept, and its withdrawable epoch is the delay after it.
-    have exact := shared.withdrawable_eq_exit_delay genesis i validator found xUnslashed
+    have exact := shared.withdrawable_eq_exit_delay genesis early i validator found xUnslashed
     have midExit := midLife.exitEpoch far
     have midFar : mid.exitEpoch ≠ FAR_FUTURE_EPOCH := by rw [midExit]; exact far
-    have delay := extended.exit_withdrawable_delay genesis i mid midFound midFar
+    have delay := extended.exit_withdrawable_delay genesis (absurd · (Nat.not_le_of_lt early))
+      i mid midFound midFar
     have rises := (stays.withdrawable midFar).1
     rw [UInt64.le_iff_toNat_le] at rises
     rw [midExit] at delay
@@ -524,6 +553,7 @@ private theorem attesterSlashing_accepted_of_lifetime {config : Config} {checks 
     (withdrawable : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (activationIncrement : preset.EFFECTIVE_BALANCE_INCREMENT ≤ preset.MIN_ACTIVATION_BALANCE)
     (holds : ChainHolds config start step budget startEpoch blocks x.state)
+    (beforePq : x.fork < .pq)
     (within : (getCurrentEpoch x.state).toNat ≤ startEpoch + epochs)
     -- The validator is a validator of `x`, activated and not yet withdrawable at its epoch.
     {i : Nat} {validator : Validator} (found : x.state.validators.data[i]? = some validator)
@@ -581,10 +611,11 @@ private theorem attesterSlashing_accepted_of_lifetime {config : Config} {checks 
     (bounded : BlockBounded limits block.body)
     -- Its body contains the slashing of the validator by those votes, at a position.
     (atJ : block.body.attesterSlashings.data.toList[j]? =
-      some (singleAttesterSlashing i.toUInt64 d1 d2 s1 s2 attesters)) :
+      some (singleAttesterSlashing i.toUInt64 d1 d2 s1 s2 attesters beforePq)) :
     ∃ later, turn.validators.data[i]? = some later ∧ later.pubkey = validator.pubkey ∧
       (later.slashed = true ∨ ∃ after, processAttesterSlashing config checks turn
-        (singleAttesterSlashing i.toUInt64 d1 d2 s1 s2 attesters) = .ok after) := by
+        (singleAttesterSlashing i.toUInt64 d1 d2 s1 s2 attesters beforePq) =
+          .ok after) := by
   -- The registry of `x` is within its limit, so the position is the index.
   have registry : x.state.RegistryWithinLimit :=
     (RunBounded.size_le holds.bounded).trans (holds.run conditions within).load.1
@@ -615,7 +646,7 @@ private theorem attesterSlashing_accepted_of_lifetime {config : Config} {checks 
     ((advanceSlotsAcross_invariant holds.invariant advancedOk).1.exitsOrdered)
   -- The validator keeps its key at the turn.
   have prefixTurn : validatorKeys x.state <+: validatorKeys turn :=
-    ((validatorKeys_prefix_and_distinct_of_chainSteps slotsSteps).1.trans
+    ((validatorKeys_prefix_and_distinct_of_chainSteps slotsSteps (.inl beforePq)).1.trans
       frameTurn.pubkeysPrefix)
   obtain ⟨current, currentFound, currentKey⟩ :=
     validators_getElem?_of_validatorKeys_prefix prefixTurn found
@@ -652,7 +683,7 @@ private theorem attesterSlashing_accepted_of_lifetime {config : Config} {checks 
         · -- With no exit yet at `x`, it is active at the epoch of `x`, up to `advanced`.
           have below := getCurrentEpoch_succ_lt_farFuture conditions.run.roots.twoSlots x.state
           obtain ⟨mid, midFound, midActive⟩ := active_of_unexited slotsSteps found lifetime.1 far
-            (by rw [UInt64.lt_iff_toNat_lt]; omega)
+            (by rw [UInt64.lt_iff_toNat_lt]; omega) (.inl beforePq)
           exact slashable_of_active turned ordered epochTurn midFound
             (epochAdvanced ▸ midActive) currentFound unslashed
         · -- With an exit set, it keeps its activation, and its withdrawable epoch only rises.
@@ -672,13 +703,14 @@ private theorem attesterSlashing_accepted_of_lifetime {config : Config} {checks 
           block.slot.toNat / preset.SLOTS_PER_EPOCH.toNat := by omega
       obtain ⟨blockWithin, signers, withdrawableNext⟩ := crossing crossed
       refine ⟨blockWithin, signers, fun unslashed => slashable_of_nextEpoch shared genesis
-        withdrawable found lifetime.1 slots (by omega)
+        beforePq withdrawable found lifetime.1 slots (by omega)
         (fun flag => advancedEpoch ▸ withdrawableNext flag) turned ordered epochTurn
         currentFound unslashed⟩
   refine ⟨current, currentFound, currentKey, ?_⟩
   cases slashedFlag : current.slashed
   · right
     have slashable := slashableTurn slashedFlag
+    have bls : x.fork < .pq := beforePq
     -- The versions and the genesis root of the turn are those of the signatures.
     obtain ⟨hash, time, deposits, _, initialized⟩ := genesis
     obtain ⟨run1⟩ := pair.run1
@@ -699,7 +731,7 @@ private theorem attesterSlashing_accepted_of_lifetime {config : Config} {checks 
       exact versions2 ▸ pair.read2
     have currentRead : getValidator turn i.toUInt64 = .ok current :=
       getValidator_eq_ok_iff.mpr (by rwa [numeric])
-    have accepted := processAttesterSlashing_single_eq_slashValidator pair.conflict domained1
+    have accepted := processAttesterSlashing_single_eq_slashValidator bls pair.conflict domained1
       rooted1 domained2 rooted2 s1 s2 verified1 verified2 rooted window1 window2 currentRead
       currentKey slashable attesters
     -- Slashing the validator succeeds there.
@@ -707,7 +739,8 @@ private theorem attesterSlashing_accepted_of_lifetime {config : Config} {checks 
       rw [numeric]
       exact (Array.getElem?_eq_some_iff.mp currentFound).1
     obtain ⟨after, slashed⟩ := slashValidator_total_of_block conditions fits covers withdrawable
-      activationIncrement holds advancedOk later turned bounded blockWithin signers atJ
+      activationIncrement holds advancedOk later turned bounded blockWithin signers
+      (.of_fork_lt_pq advancedOk beforePq) atJ
       (by rfl) insideTurn
     refine ⟨after, ?_⟩
     rw [accepted, slashed]
@@ -719,10 +752,10 @@ private theorem processAttesterSlashing_single_slashed {config : Config}
     {checks : SignatureChecks} {turn after : BeaconState preset fork}
     {index : ValidatorIndex} {later : Validator}
     {d1 d2 : AttestationData} {s1 s2 : BLSSignature}
-    {attesters : 1 ≤ maxAttesters preset fork}
+    {attesters : 1 ≤ maxAttesters preset fork} {before : fork < .pq}
     (found : getValidator turn index = .ok later)
     (accepted : processAttesterSlashing config checks turn
-      (singleAttesterSlashing index d1 d2 s1 s2 attesters) = .ok after) :
+      (singleAttesterSlashing index d1 d2 s1 s2 attesters before) = .ok after) :
     ∃ slashed, getValidator after index = .ok slashed ∧
       slashed.pubkey = later.pubkey ∧ slashed.slashed = true := by
   -- Both lists of the slashing are `[index]`, so the slashed validator is the one at `index`.
@@ -763,6 +796,8 @@ theorem processAttesterSlashing_single_slashed_or_accepted_at {config : Config}
     (activationIncrement : preset.EFFECTIVE_BALANCE_INCREMENT ≤ preset.MIN_ACTIVATION_BALANCE)
     -- The facts of a chain hold at `x`, and the epoch of `x` is within the epochs of the chain.
     (holds : ChainHolds config start step budget startEpoch blocks x.state)
+    -- The state `x` is before PQ, where attester slashings carry BLS signatures.
+    (beforePq : x.fork < .pq)
     (within : (getCurrentEpoch x.state).toNat ≤ startEpoch + epochs)
     -- A key names a validator of `x` that is activated and not yet withdrawable at its epoch.
     --
@@ -846,17 +881,17 @@ theorem processAttesterSlashing_single_slashed_or_accepted_at {config : Config}
         BlockBounded limits block.body →
         -- Its body contains the slashing of that validator by those votes, at a position.
         block.body.attesterSlashings.data.toList[j]? =
-          some (singleAttesterSlashing index d1 d2 s1 s2 attesters) →
+          some (singleAttesterSlashing index d1 d2 s1 s2 attesters beforePq) →
         -- At the state that those steps reach, the validator still has the key.
         ∃ later, getValidator turn index = .ok later ∧ later.pubkey = key ∧
           -- Either the validator is already slashed there, and the slashing and the block fail,
           ((later.slashed = true ∧
               (∀ after, processAttesterSlashing config checks turn
-                (singleAttesterSlashing index d1 d2 s1 s2 attesters) ≠ .ok after) ∧
+                (singleAttesterSlashing index d1 d2 s1 s2 attesters beforePq) ≠ .ok after) ∧
               ∀ after, processBlock config checks engine advanced block ≠ .ok after) ∨
             -- or the slashing succeeds there.
             ∃ after slashed, processAttesterSlashing config checks turn
-            (singleAttesterSlashing index d1 d2 s1 s2 attesters) = .ok after ∧
+            (singleAttesterSlashing index d1 d2 s1 s2 attesters beforePq) = .ok after ∧
               -- Right after that operation, the validator still has the key and is slashed.
               getValidator after index = .ok slashed ∧ slashed.pubkey = key ∧
                 slashed.slashed = true) := by
@@ -869,8 +904,8 @@ theorem processAttesterSlashing_single_slashed_or_accepted_at {config : Config}
   refine ⟨i.toUInt64, validator, ⟨getValidator_eq_ok_iff.mpr (by rwa [numeric]), rfl⟩, ?_⟩
   intro engine block advanced turn j advancedOk later nextAtMost crossing turned bounded atJ
   obtain ⟨current, currentFound, currentKey, outcome⟩ := attesterSlashing_accepted_of_lifetime
-    shared genesis conditions fits covers withdrawable activationIncrement holds within found
-    ⟨activation, withdrawal⟩ pair sameFork1 sameFork2 s1 s2 verified1 verified2 attesters
+    shared genesis conditions fits covers withdrawable activationIncrement holds beforePq within
+    found ⟨activation, withdrawal⟩ pair sameFork1 sameFork2 s1 s2 verified1 verified2 attesters
     advancedOk later nextAtMost crossing turned bounded atJ
   have found : getValidator turn i.toUInt64 = .ok current :=
     getValidator_eq_ok_iff.mpr (by rwa [numeric])
@@ -878,7 +913,7 @@ theorem processAttesterSlashing_single_slashed_or_accepted_at {config : Config}
   refine ⟨current, found, currentKey, outcome.imp (fun already => ?_) fun ⟨after, accepted⟩ => ?_⟩
   · -- An accepted slashing needs a slashable validator in both lists, and the one there is slashed.
     have rejected : ∀ after, processAttesterSlashing config checks turn
-        (singleAttesterSlashing i.toUInt64 d1 d2 s1 s2 attesters) ≠ .ok after := by
+        (singleAttesterSlashing i.toUInt64 d1 d2 s1 s2 attesters beforePq) ≠ .ok after := by
       intro after accepted
       obtain ⟨named, member, validator, read, slashable⟩ :=
         processAttesterSlashing_slashable_of_ok accepted

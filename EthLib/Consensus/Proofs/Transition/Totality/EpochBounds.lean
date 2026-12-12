@@ -55,7 +55,8 @@ private theorem ScoresAtMost.of_eq {altair : .altair ≤ fork} {bound : Nat}
 /-- A new validator in the registry has a score of zero, which keeps the bound. -/
 private theorem ScoresAtMost.of_addValidator {altair : .altair ≤ fork} {bound : Nat}
     {pubkey : Cryptography.Bls.BLSPubkey} {credentials : Bytes32} {amount : Gwei}
-    (computed : addValidatorToRegistry state pubkey credentials amount = .ok after)
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey credentials amount extras = .ok after)
     (scored : ScoresAtMost altair bound state) : ScoresAtMost altair bound after := by
   obtain ⟨run, rfl⟩ := addValidatorToRegistry_ok computed
   intro score member

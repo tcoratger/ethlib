@@ -40,6 +40,7 @@ namespace EthLib.Consensus
 open Base Uint64 EpochStage EpochTrace
 
 variable {preset : Preset} {fork : Base.Fork} {state after : BeaconState preset fork}
+  {config : Config}
 
 /-- A bound on what the rewards of one epoch add to the supply, from Altair.
 
@@ -395,7 +396,7 @@ theorem measure_le_of_head {config : Config} {checks : SignatureChecks}
   obtain _ | ⟨rewardedOk, trace⟩ := trace
   cases trace
   rename_i justified scored
-  have justifiedEq : processJustificationAndFinalization state = .ok justified :=
+  have justifiedEq : processJustificationAndFinalization config state = .ok justified :=
     action_cases.mp justifiedOk
   have scoredEq := action_cases.mp scoredOk
   simp only [Edge, altair, ↓reduceDIte] at scoredEq
@@ -478,7 +479,8 @@ theorem supply_le_of_head {config : Config} {checks : SignatureChecks}
 It takes the amount rounded down to an increment, capped by its largest one. -/
 theorem effectiveBalanceSum_addValidatorToRegistry_le {pubkey : Cryptography.Bls.BLSPubkey}
     {credentials : Bytes32} {amount : Gwei}
-    (added : addValidatorToRegistry state pubkey credentials amount = .ok after) :
+    {extras : DepositExtras}
+    (added : addValidatorToRegistry state pubkey credentials amount extras = .ok after) :
     effectiveBalanceSum after ≤ effectiveBalanceSum state + amount.toNat := by
   unfold effectiveBalanceSum
   rw [addValidatorToRegistry_validators_eq_push added, Array.toList_push, List.map_append,

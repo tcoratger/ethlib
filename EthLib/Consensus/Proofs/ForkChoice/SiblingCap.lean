@@ -27,7 +27,7 @@ open Base Uint64 Models Models.ForkChoice
 
 variable {preset : Preset} {fork : Fork} {config : Config}
   {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
-  {store : Store preset fork}
+  {store : Store preset}
 
 /-- A slot of a range without a whole epoch is at most one epoch after the slot before the range.
 
@@ -65,10 +65,10 @@ variable {lower : store.ParentsBelow}
 
 The other block must be known too. -/
 theorem isAncestor_of_blockTree_ancestor {root ancestor : Root}
-    {block ancestorBlock : BeaconBlock preset fork} (found : store.blocks[root]? = some block)
+    {block ancestorBlock : ForkedBeaconBlock preset} (found : store.blocks[root]? = some block)
     (ancestorFound : store.blocks[ancestor]? = some ancestorBlock)
     (above : (blockTree lower).Ancestor (some ancestor) (some root)) :
-    store.isAncestor ⟨root, .pending⟩ ⟨ancestor, .pending⟩ = .ok true := by
+    store.isAncestor fork ⟨root, .pending⟩ ⟨ancestor, .pending⟩ = .ok true := by
   obtain ⟨n, chain⟩ := above
   induction n generalizing root block with
   | zero =>
@@ -93,7 +93,8 @@ end Store
 That holds when the store computes the weight of the committees of the range. -/
 private theorem isFullValidatorSetCovered_eq_false {head : Root} {state : BeaconState preset fork}
     {startSlot endSlot : Slot} {weight : Gwei}
-    (weightOk : store.computeCommitteeWeightBetweenSlots head state startSlot endSlot = .ok weight)
+    (weightOk : store.computeCommitteeWeightBetweenSlots config fork head state startSlot endSlot =
+      .ok weight)
     (notEmpty : startSlot ≤ endSlot)
     (whole : ¬ isFullValidatorSetCovered preset startSlot endSlot = .ok true) :
     isFullValidatorSetCovered preset startSlot endSlot = .ok false := by
@@ -114,11 +115,13 @@ Each member of the set must be active in the source of balances.
 When the range holds no whole epoch, each must be in every set of members read for the range. -/
 private theorem stake_le_of_active_of_reads {head : Root} {state : BeaconState preset fork}
     {startSlot endSlot : Slot} {weight : Gwei} {W : Finset ValidatorIndex}
-    (weightOk : store.computeCommitteeWeightBetweenSlots head state startSlot endSlot = .ok weight)
+    (weightOk : store.computeCommitteeWeightBetweenSlots config fork head state startSlot endSlot =
+      .ok weight)
     (active : ∀ v ∈ W, ∃ validator, state.validators.data[v.toNat]? = some validator ∧
       isActiveValidator validator (getCurrentEpoch state) = true)
     (reads : ¬ isFullValidatorSetCovered preset startSlot endSlot = .ok true → ∀ v ∈ W,
-      ∀ participants, store.getCommitteesBetweenSlots head startSlot endSlot = .ok participants →
+      ∀ participants, store.getCommitteesBetweenSlots config fork head startSlot endSlot =
+        .ok participants →
         v ∈ participants) :
     stake (fun v => balanceAt state v.toNat) W ≤ weight.toNat := by
   by_cases whole : isFullValidatorSetCovered preset startSlot endSlot = .ok true
@@ -138,7 +141,7 @@ private theorem stake_le_of_active_of_reads {head : Root} {state : BeaconState p
 
 Those are the slots from the one after the parent to the one before the current slot. -/
 theorem Store.slot_mem_range_of_voteOrigin (lower : store.ParentsBelow)
-    {child parentRoot : Root} {childBlock parentBlock : BeaconBlock preset fork}
+    {child parentRoot : Root} {childBlock parentBlock : ForkedBeaconBlock preset}
     {currentSlot firstSlot lastSlot : Slot} {v : ValidatorIndex}
     {attestation : Attestation preset fork}
     (parentFound : store.blocks[parentRoot]? = some parentBlock)
@@ -180,14 +183,14 @@ private theorem mem_committees_of_voteOrigin {checks : SignatureChecks}
     (maxLookahead : 1 ≤ preset.MAX_SEED_LOOKAHEAD.toNat)
     -- The ring of mixes must be longer than the minimum lookahead plus two epochs.
     (ring : preset.MIN_SEED_LOOKAHEAD.toNat + 2 < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
-    {head child parentRoot : Root} {childBlock parentBlock : BeaconBlock preset fork}
+    {head child parentRoot : Root} {childBlock parentBlock : ForkedBeaconBlock preset}
     {currentSlot firstSlot lastSlot : Slot} {participants : Std.TreeSet ValidatorIndex}
     {v : ValidatorIndex} {attestation : Attestation preset fork}
     (parentFound : store.blocks[parentRoot]? = some parentBlock)
     (childFound : store.blocks[child]? = some childBlock)
     (childParent : childBlock.parentRoot = parentRoot)
     -- The head descends from that block.
-    (descends : store.isAncestor ⟨head, .pending⟩ ⟨parentRoot, .pending⟩ = .ok true)
+    (descends : store.isAncestor fork ⟨head, .pending⟩ ⟨parentRoot, .pending⟩ = .ok true)
     (slotOk : store.getCurrentSlot config = .ok currentSlot)
     -- The range starts after that block.
     (firstOk : addChecked parentBlock.slot 1 = .ok firstSlot)
@@ -196,21 +199,28 @@ private theorem mem_committees_of_voteOrigin {checks : SignatureChecks}
     -- It holds no whole epoch.
     (partialRange : isFullValidatorSetCovered preset firstSlot lastSlot = .ok false)
     -- The rule reads its committees in the state of the head.
-    (participantsOk : store.getCommitteesBetweenSlots head firstSlot lastSlot = .ok participants)
+    (participantsOk : store.getCommitteesBetweenSlots config fork head firstSlot lastSlot =
+      .ok participants)
     (origin : store.VoteOrigin config v attestation)
     (above : (Store.blockTree lower).Ancestor (some child)
-      (some attestation.data.beaconBlockRoot)) :
+      (some attestation.data.beaconBlockRoot))
+    -- The next fork, if any, starts after the current epoch.
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork,
+      (computeEpochAtSlot preset currentSlot).toNat < next.2.toNat) :
     v ∈ participants := by
   obtain ⟨low, high⟩ := Store.slot_mem_range_of_voteOrigin lower parentFound childFound childParent
     slotOk firstOk lastOk origin above
   obtain ⟨voted, votedFound, -⟩ := origin.voted
   have isChild : (Store.blockTree lower).IsChild (some child) (some parentRoot) :=
     Store.blockTree_isChild_iff.mpr ⟨childBlock, childFound, childParent⟩
-  have voteDescends := Store.isAncestor_of_blockTree_ancestor (lower := lower) votedFound
+  have voteDescends :=
+      Store.isAncestor_of_blockTree_ancestor (fork := fork) (lower := lower) votedFound
     parentFound (isChild.ancestor.trans above)
   -- The head has a state, at or before the current slot.
   obtain ⟨headBlock, headBlockFound, -⟩ := Store.slot_le_of_isAncestor parentFound descends
-  obtain ⟨headState, headFound, -, -⟩ := reached.reachable.blockStatesFromParents headBlockFound
+  obtain ⟨value, atFork⟩ := reached.reachable.block_of_fork headBlockFound
+  obtain ⟨headState, headFound, -, -⟩ :=
+    reached.reachable.blockStatesFromParents (atFork ▸ headBlockFound)
   have headLe := reached.forwardReachable.slot_le_of_blockState_of_getCurrentSlot headFound
     slotOk
   -- The vote and the head state are each at most one epoch after the parent.
@@ -234,15 +244,23 @@ private theorem mem_committees_of_voteOrigin {checks : SignatureChecks}
     simp only [computeEpochAtSlot, UInt64.toNat_div]
     exact Nat.div_le_div_right headLe
   -- The target state and the head state agree on the committees of the vote.
-  obtain ⟨targetState, index, committee, targetFound, below, committeeOk, member⟩ :=
+  obtain ⟨targetForked, index, committee, targetFound, below, committeeOk, member⟩ :=
     origin.exists_mem_committee
+  -- The target epoch is at most the current one, so no upgrade comes before it.
+  obtain ⟨targetState, rfl⟩ := reached.reachable.checkpointState_of_fork
+    (fun next scheduled => by
+      have := forkWindow next scheduled
+      have := epoch_le_of_slot_le (preset := preset) attestation.data.slot currentSlot
+        (by omega)
+      rw [origin.targetEpoch]
+      omega) targetFound
   obtain ⟨kept, count⟩ := reached.committeesKept_of_voteOrigin anchorSlot minLookahead
     maxLookahead (by omega) parentFound descends origin
     (voted := ⟨attestation.data.beaconBlockRoot, .pending⟩) rfl voteDescends voteNear targetFound
     headFound (by omega)
   rw [← UInt64.le_iff_toNat_le] at low high
   exact Store.mem_getCommitteesBetweenSlots participantsOk low high
-    (Store.blockState_ok_iff.mpr headFound) (count ▸ below)
+    headFound (count ▸ below)
     ((kept _ _ rfl).trans committeeOk) member
 
 /-- A supporter of a child of a root voted with an attestation that the store checked.
@@ -256,7 +274,7 @@ theorem Store.ForwardReachableWith.exists_voteOrigin_of_mem_supporters {checks :
     (supporter : i ∈ supporters (Store.voters state) (Store.view lower nodes) c) :
     ∃ child childBlock attestation, c = some child ∧
       store.blocks[child]? = some childBlock ∧ childBlock.parentRoot = parentRoot ∧
-      store.VoteOrigin config i.toUInt64 attestation ∧
+      store.VoteOrigin (fork := fork) config i.toUInt64 attestation ∧
       (Store.blockTree lower).Ancestor (some child) (some attestation.data.beaconBlockRoot) := by
   classical
   simp only [supporters, Finset.mem_filter] at supporter
@@ -281,7 +299,7 @@ theorem Store.ForwardReachableWith.exists_voteOrigin_of_mem_supporters {checks :
 It must not be a known equivocator. -/
 private theorem not_mem_supporters_of_latest {lower : store.ParentsBelow}
     {state : BeaconState preset fork} {nodes : List ForkChoiceNode} {c : Option Root}
-    {parentRoot : Root} {v : ValidatorIndex} {message : LatestMessage fork}
+    {parentRoot : Root} {v : ValidatorIndex} {message : ForkedLatestMessage}
     (isChild : (Store.blockTree lower).IsChild c (some parentRoot))
     (honest : v ∉ store.equivocatingIndices)
     (latest : store.latestMessages[v]? = some message) (voteRoot : message.root = parentRoot) :
@@ -301,10 +319,10 @@ private theorem not_mem_supporters_of_latest {lower : store.ParentsBelow}
 /-- A voter counted for a parent supports no child of that parent. -/
 theorem Store.not_mem_supporters_of_mem_parentVotersOf {lower : store.ParentsBelow}
     {state : BeaconState preset fork} {nodes : List ForkChoiceNode} {c : Option Root}
-    {block parentBlock : BeaconBlock preset fork} {participants : Std.TreeSet ValidatorIndex}
+    {block parentBlock : ForkedBeaconBlock preset} {participants : Std.TreeSet ValidatorIndex}
     {v : ValidatorIndex}
     (isChild : (Store.blockTree lower).IsChild c (some block.parentRoot))
-    (member : v ∈ store.parentVotersOf state participants block parentBlock) :
+    (member : v ∈ store.parentVotersOf fork state participants block parentBlock) :
     v.toNat ∉ supporters (Store.voters state) (Store.view lower nodes) c := by
   obtain ⟨-, -, honest, message, supported, latest, supportedOk, isParent⟩ :=
     Store.mem_parentVotersOf.mp member
@@ -419,7 +437,7 @@ theorem Store.weight_add_weight_add_stake_le_stake_withBoost
     (lower : store.ParentsBelow) {state : BeaconState preset fork}
     (indexable : state.RegistryIndexable)
     (nodes : List ForkChoiceNode) (boosted : Option (Option Root)) (score : ℕ)
-    {root parent : Root} {sibling : Option Root} {block : BeaconBlock preset fork}
+    {root parent : Root} {sibling : Option Root} {block : ForkedBeaconBlock preset}
     {N window : Finset ValidatorIndex}
     (found : store.blocks[root]? = some block) (parentRoot : block.parentRoot = parent)
     (siblingChild : sibling ∈ children (view lower nodes) (some parent))
@@ -469,30 +487,34 @@ theorem Store.ForwardReachableWith.weight_add_weight_add_stake_le_withBoost
     --
     -- They hold for any boosted block and score.
     (nodes : List ForkChoiceNode) (boosted : Option (Option Root)) (score : ℕ)
-    {head root : Root} {sibling : Option Root} {block parentBlock : BeaconBlock preset fork}
+    {head root : Root} {sibling : Option Root} {block parentBlock : ForkedBeaconBlock preset}
     {currentSlot firstSlot lastSlot : Slot} {maximumSupport : Gwei}
     (found : store.blocks[root]? = some block)
     (parentFound : store.blocks[block.parentRoot]? = some parentBlock)
     (siblingChild : sibling ∈ children (view lower nodes) (some block.parentRoot))
     (distinct : sibling ≠ some root)
     -- The rule reads the committees in the state of the head, which descends from the parent.
-    (descends : store.isAncestor ⟨head, .pending⟩ ⟨block.parentRoot, .pending⟩ = .ok true)
+    (descends : store.isAncestor fork ⟨head, .pending⟩ ⟨block.parentRoot, .pending⟩ = .ok true)
     (slotOk : store.getCurrentSlot config = .ok currentSlot)
     (firstOk : addChecked parentBlock.slot 1 = .ok firstSlot)
     (lastOk : subChecked currentSlot 1 = .ok lastSlot)
-    (maximumOk : store.computeCommitteeWeightBetweenSlots head state firstSlot lastSlot =
+    (maximumOk : store.computeCommitteeWeightBetweenSlots config fork head state
+        firstSlot lastSlot =
       .ok maximumSupport)
     {N : Finset ValidatorIndex}
     -- Each validator of the set must count in that range.
     --
     -- It must be active in the source, and a member of its committees.
     (inside : ∀ v ∈ N, (∀ participants,
-      store.getCommitteesBetweenSlots head firstSlot lastSlot = .ok participants →
+      store.getCommitteesBetweenSlots config fork head firstSlot lastSlot = .ok participants →
         v ∈ participants) ∧ ∃ validator,
       state.validators.data[v.toNat]? = some validator ∧
         isActiveValidator validator (getCurrentEpoch state) = true)
     (neither : ∀ v ∈ N, v.toNat ∉ supporters (voters state) (view lower nodes) (some root) ∧
-      v.toNat ∉ supporters (voters state) (view lower nodes) sibling) :
+      v.toNat ∉ supporters (voters state) (view lower nodes) sibling)
+    -- The next fork, if any, starts after the current epoch.
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork,
+      (computeEpochAtSlot preset currentSlot).toNat < next.2.toNat) :
     weight (voters state).insertNone (boostStake (balanceAt state) score)
         ((view lower nodes).withBoost boosted) (some root) +
       weight (voters state).insertNone (boostStake (balanceAt state) score)
@@ -549,7 +571,7 @@ theorem Store.ForwardReachableWith.weight_add_weight_add_stake_le_withBoost
   exact mem_committees_of_voteOrigin lower anchorSlot reached minLookahead maxLookahead
     ring parentFound childFound childParent descends slotOk firstOk lastOk
     (isFullValidatorSetCovered_eq_false maximumOk (UInt64.le_trans low high) whole)
-    participantsOk origin above
+    participantsOk origin above forkWindow
 
 /-- Two children of a block and the rule's discount weigh at most its count, plus a boost score.
 
@@ -583,20 +605,25 @@ theorem Store.ForwardReachableWith.weight_add_weight_le_withBoost
     --
     -- They hold for any boosted block and score.
     (nodes : List ForkChoiceNode) (boosted : Option (Option Root)) (score : ℕ)
-    {head root : Root} {sibling : Option Root} {block parentBlock : BeaconBlock preset fork}
+    {head root : Root} {sibling : Option Root} {block parentBlock : ForkedBeaconBlock preset}
     {currentSlot firstSlot lastSlot : Slot} {maximumSupport discount : Gwei}
     (found : store.blocks[root]? = some block)
     (parentFound : store.blocks[block.parentRoot]? = some parentBlock)
     (siblingChild : sibling ∈ children (view lower nodes) (some block.parentRoot))
     (distinct : sibling ≠ some root)
     -- The count and the discount both read the state of the head, which descends from the parent.
-    (descends : store.isAncestor ⟨head, .pending⟩ ⟨block.parentRoot, .pending⟩ = .ok true)
+    (descends : store.isAncestor fork ⟨head, .pending⟩ ⟨block.parentRoot, .pending⟩ = .ok true)
     (slotOk : store.getCurrentSlot config = .ok currentSlot)
     (firstOk : addChecked parentBlock.slot 1 = .ok firstSlot)
     (lastOk : subChecked currentSlot 1 = .ok lastSlot)
-    (maximumOk : store.computeCommitteeWeightBetweenSlots head state firstSlot lastSlot =
+    (maximumOk : store.computeCommitteeWeightBetweenSlots config fork head state
+        firstSlot lastSlot =
       .ok maximumSupport)
-    (discountOk : store.computeEmptySlotSupportDiscount config head state root = .ok discount) :
+    (discountOk : store.computeEmptySlotSupportDiscount config fork head state
+        root = .ok discount)
+    -- The next fork, if any, starts after the current epoch.
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork,
+      (computeEpochAtSlot preset currentSlot).toNat < next.2.toNat) :
     weight (voters state).insertNone (boostStake (balanceAt state) score)
         ((view lower nodes).withBoost boosted) (some root) +
       weight (voters state).insertNone (boostStake (balanceAt state) score)
@@ -606,8 +633,10 @@ theorem Store.ForwardReachableWith.weight_add_weight_le_withBoost
     Store.exists_stake_parentVotersOf_of_computeEmptySlotSupportDiscount
       (Store.block_ok_iff.mpr found) (Store.block_ok_iff.mpr parentFound) firstOk discountOk
   -- The block is at or before the current slot, so the range of the discount ends in the count.
-  obtain ⟨blockState, blockStateFound, -, -⟩ := reached.reachable.blockStatesFromParents found
-  have blockLe := Store.Reachable.slot_le_of_blockState anchorSlot reached.reachable found
+  obtain ⟨value, atFork⟩ := reached.reachable.block_of_fork found
+  obtain ⟨blockState, blockStateFound, -, -⟩ :=
+    reached.reachable.blockStatesFromParents (atFork ▸ found)
+  have blockLe := Store.ReachableAt.slot_le_of_blockState anchorSlot reached.reachable found
     blockStateFound
   have stateLe := reached.forwardReachable.slot_le_of_blockState_of_getCurrentSlot
     blockStateFound slotOk
@@ -622,7 +651,7 @@ theorem Store.ForwardReachableWith.weight_add_weight_le_withBoost
     -- The votes for the parent from the empty slots before the block support neither child.
     --
     -- So they come off the count, and they bound the discount of the rule.
-    (N := store.parentVotersOf state participants block parentBlock)
+    (N := store.parentVotersOf fork state participants block parentBlock)
     (fun v member => by
       obtain ⟨inShort, ⟨validator, atIndex, -, isActive⟩, -⟩ := Store.mem_parentVotersOf.mp member
       exact ⟨fun read readOk =>
@@ -632,6 +661,7 @@ theorem Store.ForwardReachableWith.weight_add_weight_le_withBoost
       ⟨Store.not_mem_supporters_of_mem_parentVotersOf
         (Store.blockTree_isChild_iff.mpr ⟨block, found, rfl⟩) member,
       Store.not_mem_supporters_of_mem_parentVotersOf (mem_children.mp siblingChild).2 member⟩)
+    forkWindow
   omega
 
 end EthLib.Consensus

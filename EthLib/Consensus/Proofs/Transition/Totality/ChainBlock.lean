@@ -160,7 +160,7 @@ def SignersAtEnds (config : Config) (checks : SignatureChecks) (forked : ForkedB
     (count : Nat) : Prop :=
   ∀ steps < count, ∀ reached, advanceSlotsAcross config checks steps forked = .ok reached →
     (reached.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0 →
-    ∀ cached, processSlot reached.state = .ok cached → SignersWithinActive cached
+    ∀ cached, processSlot reached.state = .ok cached → SignersWithinActive config cached
 
 /-! ## The slots before a block -/
 
@@ -168,7 +168,9 @@ def SignersAtEnds (config : Config) (checks : SignatureChecks) (forked : ForkedB
 
 The epoch of its last slot is at most the first epoch of the chain plus the number of epochs.
 
-At the end of each epoch it crosses, the signers hold at most the active balance. -/
+At the end of each epoch it crosses, the signers hold at most the active balance.
+
+At a slot that reaches PQ, the consolidation backlog fits. -/
 theorem ChainHolds.of_advanceSlotsAcross {start : RunStart} {step : BlockStep}
     {budget epochs lastEpoch startEpoch blocks : Nat}
     (conditions : ChainConditions preset config start step budget epochs lastEpoch)
@@ -176,20 +178,21 @@ theorem ChainHolds.of_advanceSlotsAcross {start : RunStart} {step : BlockStep}
     ∀ (count : Nat) {forked next : ForkedBeaconState preset},
       ChainHolds config start step budget startEpoch blocks forked.state →
       (forked.state.slot.toNat + count) / preset.SLOTS_PER_EPOCH.toNat ≤ startEpoch + epochs →
-      SignersAtEnds config checks forked count →
+      SignersAtEnds config checks forked count → SlotBacklogsBounded config checks forked count →
       advanceSlotsAcross config checks count forked = .ok next →
       ChainHolds config start step budget startEpoch blocks next.state
-  | 0, forked, next, holds, _, _, computed => by
+  | 0, forked, next, holds, _, _, _, computed => by
     simp only [advanceSlotsAcross, pure, Except.pure, Except.ok.injEq] at computed
     subst computed
     exact holds
-  | count + 1, forked, next, holds, within, signers, computed => by
+  | count + 1, forked, next, holds, within, signers, backlogs, computed => by
     obtain ⟨reached, reachedOk, rest⟩ := bind_ok_iff.mp computed
     have stepWithin : (forked.state.slot.toNat + 1) / preset.SLOTS_PER_EPOCH.toNat ≤
         startEpoch + epochs :=
       (Nat.div_le_div_right (by omega)).trans within
     have reachedHolds := ChainHolds.of_advanceSlotAcross conditions fits holds stepWithin
-      (signers 0 (Nat.succ_pos _) forked rfl) reachedOk
+      (signers 0 (Nat.succ_pos _) forked rfl) (backlogs 0 (Nat.succ_pos _) forked rfl _ reachedOk)
+      reachedOk
     obtain ⟨advanced, advancedOk, upgraded⟩ := bind_ok_iff.mp reachedOk
     have reachedSlot : reached.state.slot.toNat = forked.state.slot.toNat + 1 := by
       rw [processUpgrades_slot upgraded]
@@ -202,27 +205,10 @@ theorem ChainHolds.of_advanceSlotsAcross {start : RunStart} {step : BlockStep}
     exact ChainHolds.of_advanceSlotsAcross conditions fits count reachedHolds
       (by rwa [reachedSlot, Nat.add_right_comm, Nat.add_assoc])
       (fun steps below after afterOk => signers (steps + 1) (by omega) after (shifted afterOk))
+      (fun steps below after afterOk => backlogs (steps + 1) (by omega) after (shifted afterOk))
       rest
 
 /-! ## The bounds across one block -/
-
-/-- A run of slots ends that many slots after its first state. -/
-theorem advanceSlotsAcross_slot :
-    ∀ (count : Nat) {forked next : ForkedBeaconState preset},
-      advanceSlotsAcross config checks count forked = .ok next →
-      next.state.slot.toNat = forked.state.slot.toNat + count
-  | 0, forked, next, computed => by
-    simp only [advanceSlotsAcross, pure, Except.pure, Except.ok.injEq] at computed
-    subst computed
-    rfl
-  | count + 1, forked, next, computed => by
-    obtain ⟨reached, reachedOk, rest⟩ := bind_ok_iff.mp computed
-    obtain ⟨advanced, advancedOk, upgraded⟩ := bind_ok_iff.mp reachedOk
-    have reachedSlot : reached.state.slot.toNat = forked.state.slot.toNat + 1 := by
-      rw [processUpgrades_slot upgraded]
-      exact advanceSlot_slot advancedOk
-    rw [advanceSlotsAcross_slot count rest, reachedSlot]
-    omega
 
 /-- Each withdrawal request costs at most the cap in increments, plus one. -/
 private theorem partialExitCost_le {fork : Fork} (cap : Nat) (body : BeaconBlockBody preset fork) :
@@ -534,8 +520,8 @@ private theorem ChainCharge.of_processBlock {fork : Fork} {engine : ExecutionEng
   -- The block keeps activity, so who left the active set, and who leaves now, stay.
   have kept := activeKept_processBlock computed
   have fixedLe := UInt64.le_iff_toNat_le.mp (getCurrentEpoch_le_activityFixedEpoch state)
-  have departed := departedSince_of_activeKept kept (congrArg UInt64.toNat epochEq) fixedLe
-    startEpoch
+  have departed := departedSince_of_activeKept kept (congrArg UInt64.toNat epochEq)
+    (Nat.le_succ_of_le fixedLe) startEpoch
   have departing := departingAt_of_activeKept kept (epoch := (getCurrentEpoch state).toNat)
     fixedLe
   -- The weight does not fall in the block.
@@ -744,8 +730,8 @@ theorem ChainHolds.of_processBlock {fork : Fork} {engine : ExecutionEngine prese
   -- The block keeps activity, so who left the active set, and who leaves now, stay.
   have kept := activeKept_processBlock blockOk
   have fixedLe := UInt64.le_iff_toNat_le.mp (getCurrentEpoch_le_activityFixedEpoch state)
-  have departedAfter := departedSince_of_activeKept kept (congrArg UInt64.toNat epochEq) fixedLe
-    startEpoch
+  have departedAfter := departedSince_of_activeKept kept (congrArg UInt64.toNat epochEq)
+    (Nat.le_succ_of_le fixedLe) startEpoch
   have departingAfter := departingAt_of_activeKept kept
     (epoch := (getCurrentEpoch state).toNat) fixedLe
   -- The block raises the slashed balances by at most the largest cap of each named validator.
@@ -849,6 +835,9 @@ theorem ChainHolds.of_stateTransitionAcross {fork : Fork} {engine : ExecutionEng
     -- At the end of each epoch before the block, the signers hold at most the active balance.
     (signers : SignersAtEnds config checks forked
       (signed.message.slot.toNat - forked.state.slot.toNat))
+    -- At a slot before the block that reaches PQ, the consolidation backlog fits.
+    (backlogs : SlotBacklogsBounded config checks forked
+      (signed.message.slot.toNat - forked.state.slot.toNat))
     (computed :
       stateTransitionAcross config checks engine forked signed validateResult = .ok after) :
     ChainHolds config (start.spend (blockSpend signed.message.body))
@@ -858,7 +847,7 @@ theorem ChainHolds.of_stateTransitionAcross {fork : Fork} {engine : ExecutionEng
   -- The slots before the block keep the facts, with the same count of blocks.
   have advancedHolds : ChainHolds config start step budget startEpoch blocks advanced :=
     ChainHolds.of_advanceSlotsAcross conditions fits _ holds
-      (by rwa [Nat.add_sub_cancel' later.le]) signers advancedOk
+      (by rwa [Nat.add_sub_cancel' later.le]) signers backlogs advancedOk
   have positive : 0 < preset.SLOTS_PER_EPOCH.toNat := by
     have := conditions.run.slots
     omega
@@ -1214,6 +1203,9 @@ theorem slashValidator_total_of_block [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR
     (within : block.slot.toNat / preset.SLOTS_PER_EPOCH.toNat ≤ startEpoch + epochs)
     -- The signers are within the active balance at each epoch end of the slots.
     (signers : SignersAtEnds config checks forked (block.slot.toNat - forked.state.slot.toNat))
+    -- At a slot that reaches PQ, the consolidation backlog fits.
+    (backlogs : SlotBacklogsBounded config checks forked
+      (block.slot.toNat - forked.state.slot.toNat))
     {slashing : AttesterSlashing preset fork}
     (atJ : block.body.attesterSlashings.data.toList[j]? = some slashing)
     -- That attester slashing counts at least one name, and supplies the budget of one name.
@@ -1223,7 +1215,7 @@ theorem slashValidator_total_of_block [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR
   -- The slots keep the facts of the chain, and one more block fits its count.
   have advancedHolds : ChainHolds config start step budget startEpoch blocks advanced :=
     ChainHolds.of_advanceSlotsAcross conditions fits _ holds
-      (by rwa [Nat.add_sub_cancel' later.le]) signers advancedOk
+      (by rwa [Nat.add_sub_cancel' later.le]) signers backlogs advancedOk
   have advancedSlot : advanced.slot.toNat = block.slot.toNat := by
     have := advanceSlotsAcross_slot _ advancedOk
     dsimp only at this

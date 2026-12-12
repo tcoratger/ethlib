@@ -19,17 +19,17 @@ namespace EthLib.Consensus.BeaconApi
 
 open Base Cryptography.Bls
 
-variable {preset : Preset} {fork : Fork}
+variable {preset : Preset} {fork : Fork} {config : Config}
 
 /-- An attester duty comes from the committee assignment of its validator. -/
 private theorem attesterDuty_some {state : BeaconState preset fork} {epoch : Epoch}
     {index : ValidatorIndex} {duty : AttesterDuty}
-    (computed : attesterDuty state epoch index = .ok (some duty)) :
-    ∃ committee, getCommitteeAssignment state epoch index =
+    (computed : attesterDuty config state epoch index = .ok (some duty)) :
+    ∃ committee, getCommitteeAssignment config state epoch index =
         .ok (some (committee, duty.committeeIndex, duty.slot)) ∧
       duty.validatorIndex = index ∧ duty.committeeLength = committee.size.toUInt64 ∧
       duty.validatorCommitteeIndex = (committee.idxOf index).toUInt64 ∧
-      duty.committeesAtSlot = getCommitteeCountPerSlot state epoch := by
+      duty.committeesAtSlot = getCommitteeCountPerSlot config state epoch := by
   unfold attesterDuty at computed
   obtain ⟨validator, -, computed⟩ := bind_ok_iff.mp computed
   obtain ⟨assignment, assigned, computed⟩ := bind_ok_iff.mp computed
@@ -43,9 +43,9 @@ private theorem attesterDuty_some {state : BeaconState preset fork} {epoch : Epo
 /-- Attester duties pass the epoch check and keep the duties of the requested validators. -/
 private theorem attesterDuties_ok {state : BeaconState preset fork} {epoch : Epoch}
     {indices : List ValidatorIndex} {duties : List AttesterDuty}
-    (computed : attesterDuties state epoch indices = .ok duties) :
+    (computed : attesterDuties config state epoch indices = .ok duties) :
     checkDutyEpoch state epoch = .ok () ∧ ∃ found,
-      indices.mapM (attesterDuty state epoch) = .ok found ∧ duties = found.filterMap id := by
+      indices.mapM (attesterDuty config state epoch) = .ok found ∧ duties = found.filterMap id := by
   unfold attesterDuties at computed
   by_cases empty : indices.isEmpty
   · simp [empty, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at computed
@@ -58,9 +58,9 @@ private theorem attesterDuties_ok {state : BeaconState preset fork} {epoch : Epo
 /-- Each attester duty comes from a requested validator. -/
 private theorem attesterDuties_mem {state : BeaconState preset fork} {epoch : Epoch}
     {indices : List ValidatorIndex} {duties : List AttesterDuty}
-    (computed : attesterDuties state epoch indices = .ok duties) {duty : AttesterDuty}
+    (computed : attesterDuties config state epoch indices = .ok duties) {duty : AttesterDuty}
     (mem : duty ∈ duties) :
-    ∃ index ∈ indices, attesterDuty state epoch index = .ok (some duty) := by
+    ∃ index ∈ indices, attesterDuty config state epoch index = .ok (some duty) := by
   obtain ⟨-, found, mapped, rfl⟩ := attesterDuties_ok computed
   obtain ⟨_, member, rfl⟩ := List.mem_filterMap.mp mem
   exact mapM_ok_mem mapped _ member
@@ -70,10 +70,10 @@ private theorem attesterDuties_mem {state : BeaconState preset fork} {epoch : Ep
 The committee has the length of the duty, and the validator at the position of the duty. -/
 theorem attesterDuties_committee {state : BeaconState preset fork} {epoch : Epoch}
     {indices : List ValidatorIndex} {duties : List AttesterDuty}
-    (computed : attesterDuties state epoch indices = .ok duties) {duty : AttesterDuty}
+    (computed : attesterDuties config state epoch indices = .ok duties) {duty : AttesterDuty}
     (mem : duty ∈ duties) :
     ∃ (committee : Array ValidatorIndex) (position : Nat),
-      getBeaconCommittee state duty.slot duty.committeeIndex = .ok committee ∧
+      getBeaconCommittee config state duty.slot duty.committeeIndex = .ok committee ∧
       duty.committeeLength = committee.size.toUInt64 ∧
       duty.validatorCommitteeIndex = position.toUInt64 ∧
       committee[position]? = some duty.validatorIndex := by
@@ -91,11 +91,12 @@ theorem attesterDuties_committee {state : BeaconState preset fork} {epoch : Epoc
 The request must not repeat an index. -/
 theorem attesterDuties_complete {state : BeaconState preset fork} {epoch : Epoch}
     {indices : List ValidatorIndex} {duties : List AttesterDuty}
-    (computed : attesterDuties state epoch indices = .ok duties) (distinct : indices.Nodup)
+    (computed : attesterDuties config state epoch indices = .ok duties) (distinct : indices.Nodup)
     {index : ValidatorIndex} (requested : index ∈ indices) {committee : Array ValidatorIndex}
     {committeeIndex : CommitteeIndex} {slot : Slot}
     (assigned :
-      getCommitteeAssignment state epoch index = .ok (some (committee, committeeIndex, slot))) :
+      getCommitteeAssignment config state epoch index = .ok (some (committee, committeeIndex,
+        slot))) :
     (duties.filter (·.validatorIndex = index)).length = 1 := by
   obtain ⟨-, found, mapped, rfl⟩ := attesterDuties_ok computed
   clear computed
@@ -169,12 +170,12 @@ private theorem checkDutyEpoch_cases (state : BeaconState preset fork) (epoch : 
 theorem attesterDuties_epoch_bound {state : BeaconState preset fork} {epoch : Epoch}
     {index : ValidatorIndex} {rest : List ValidatorIndex}
     (far : (getCurrentEpoch state).toNat + 1 < epoch.toNat) :
-    attesterDuties state epoch (index :: rest) = .error (invalidEpoch epoch) := by
+    attesterDuties config state epoch (index :: rest) = .error (invalidEpoch epoch) := by
   simp [attesterDuties, checkDutyEpoch_far far, bind, Except.bind]
 
 /-- An attester request with no index gets the error of an empty request, code 400. -/
 theorem attesterDuties_nil {state : BeaconState preset fork} {epoch : Epoch} :
-    attesterDuties state epoch [] = .error emptyIndicesError := by
+    attesterDuties config state epoch [] = .error emptyIndicesError := by
   simp [attesterDuties, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
 
 /-- An attester epoch whose seed is gone gets the error of an invalid epoch, code 400.
@@ -184,7 +185,7 @@ theorem attesterDuties_seed_gone {state : BeaconState preset fork} {epoch : Epoc
     {index : ValidatorIndex} {rest : List ValidatorIndex}
     (gone : epoch.toNat + preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat ≤
       (getCurrentEpoch state).toNat + preset.MIN_SEED_LOOKAHEAD.toNat + 1) :
-    attesterDuties state epoch (index :: rest) = .error (invalidEpoch epoch) := by
+    attesterDuties config state epoch (index :: rest) = .error (invalidEpoch epoch) := by
   simp [attesterDuties, checkDutyEpoch_seed_gone gone, bind, Except.bind]
 
 /-- From Gloas, a PTC request for an epoch after the next one gets the error of an invalid epoch.
@@ -241,10 +242,10 @@ theorem ptcDuties_eq {config : Config} {state : BeaconState preset fork}
 That count is the number of committees per slot of the epoch. -/
 theorem attesterDuties_epoch {state : BeaconState preset fork} {epoch : Epoch}
     {indices : List ValidatorIndex} {duties : List AttesterDuty}
-    (computed : attesterDuties state epoch indices = .ok duties) {duty : AttesterDuty}
+    (computed : attesterDuties config state epoch indices = .ok duties) {duty : AttesterDuty}
     (mem : duty ∈ duties) :
     computeEpochAtSlot preset duty.slot = epoch ∧
-      duty.committeesAtSlot = getCommitteeCountPerSlot state epoch ∧
+      duty.committeesAtSlot = getCommitteeCountPerSlot config state epoch ∧
       duty.committeeIndex < duty.committeesAtSlot := by
   obtain ⟨index, -, made⟩ := attesterDuties_mem computed mem
   obtain ⟨committee, assigned, -, -, -, count⟩ := attesterDuty_some made
@@ -669,8 +670,8 @@ theorem dutiesResponse_nil {config : Config} {state : BeaconState preset fork}
 /-- The duty lookup of a validator of the state succeeds when its committee assignment does. -/
 private theorem attesterDuty_exists {state : BeaconState preset fork} {epoch : Epoch}
     {index : ValidatorIndex} (known : ∃ validator, getValidator state index = .ok validator)
-    (assigned : ∃ assignment, getCommitteeAssignment state epoch index = .ok assignment) :
-    ∃ duty, attesterDuty state epoch index = .ok duty := by
+    (assigned : ∃ assignment, getCommitteeAssignment config state epoch index = .ok assignment) :
+    ∃ duty, attesterDuty config state epoch index = .ok duty := by
   obtain ⟨validator, validatorOk⟩ := known
   obtain ⟨assignment, assignedOk⟩ := assigned
   rcases assignment with _ | ⟨committee, committeeIndex, slot⟩ <;>
@@ -686,7 +687,7 @@ theorem dutiesResponse_attester_too_old {config : Config} {state : BeaconState p
     (known : ∀ member ∈ index :: rest, ∃ validator, getValidator state member = .ok validator)
     -- The committee assignment of each requested validator succeeds.
     (assigned : ∀ member ∈ index :: rest, ∃ assignment,
-      getCommitteeAssignment state epoch member = .ok assignment)
+      getCommitteeAssignment config state epoch member = .ok assignment)
     -- The epoch before the requested one starts after slot 0.
     (started : 0 < (epoch.toNat - 1) * preset.SLOTS_PER_EPOCH.toNat)
     -- The slot of the state is at least that start plus the length of the buffer of roots.
@@ -695,7 +696,7 @@ theorem dutiesResponse_attester_too_old {config : Config} {state : BeaconState p
     dutiesResponse config state .attester epoch (index :: rest) genesisRoot =
       .error (invalidEpoch epoch) := by
   rcases checkDutyEpoch_cases state epoch with checked | refused
-  · obtain ⟨found, mapped⟩ := mapM_exists_ok (f := attesterDuty state epoch)
+  · obtain ⟨found, mapped⟩ := mapM_exists_ok (f := attesterDuty config state epoch)
       fun member inside => attesterDuty_exists (known member inside) (assigned member inside)
     simp [dutiesResponse, attesterDuties, checked, mapped, dependentRoot_too_old started old,
       bind, Except.bind, pure, Except.pure]
@@ -719,20 +720,20 @@ theorem dutiesResponse_attester_unknown {config : Config} {state : BeaconState p
       epoch.toNat + preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     (known : ∀ member ∈ before, ∃ validator, getValidator state member = .ok validator)
     (assigned : ∀ member ∈ before, ∃ assignment,
-      getCommitteeAssignment state epoch member = .ok assignment)
+      getCommitteeAssignment config state epoch member = .ok assignment)
     (unknown : state.validators.data.size ≤ index.toNat) :
     dutiesResponse config state .attester epoch (before ++ index :: after) genesisRoot =
       .error (invalidIndex index) := by
-  obtain ⟨found, mapped⟩ := mapM_exists_ok (f := attesterDuty state epoch)
+  obtain ⟨found, mapped⟩ := mapM_exists_ok (f := attesterDuty config state epoch)
     fun member inside => attesterDuty_exists (known member inside) (assigned member inside)
-  have failed : attesterDuty state epoch index = .error (invalidIndex index) := by
+  have failed : attesterDuty config state epoch index = .error (invalidIndex index) := by
     simp [attesterDuty, requestedValidator_unknown unknown, bind, Except.bind]
   simp [dutiesResponse, attesterDuties, checkDutyEpoch_ok near seeded, mapped, failed, bind,
     Except.bind]
 
-/-- The sync committee of the current or the next period of the state is found. -/
+/-- Before PQ, the sync committee of the current or the next period of the state is found. -/
 private theorem syncCommitteeOf_exists {state : BeaconState preset fork}
-    (altair : .altair ≤ fork) {epoch : Epoch}
+    (altair : .altair ≤ fork) (early : fork < .pq) {epoch : Epoch}
     (period : (computeSyncCommitteePeriod preset (getCurrentEpoch state)).toNat ≤
         (computeSyncCommitteePeriod preset epoch).toNat ∧
       (computeSyncCommitteePeriod preset epoch).toNat ≤
@@ -741,12 +742,12 @@ private theorem syncCommitteeOf_exists {state : BeaconState preset fork}
   unfold syncCommitteeOf syncCommitteeOfPeriod
   by_cases same : computeSyncCommitteePeriod preset epoch =
       computeSyncCommitteePeriod preset (getCurrentEpoch state)
-  · simp [same]
+  · simp [early, same]
   · have next : (computeSyncCommitteePeriod preset epoch).toNat =
         (computeSyncCommitteePeriod preset (getCurrentEpoch state)).toNat + 1 := by
       have := mt UInt64.toNat_inj.mp same
       omega
-    simp [same, next]
+    simp [early, same, next]
 
 /-- The sync duty lookup of a validator of the state succeeds. -/
 private theorem syncDuty_exists {state : BeaconState preset fork}
@@ -759,12 +760,12 @@ private theorem syncDuty_exists {state : BeaconState preset fork}
 
 /-- A sync index that names no validator gets the error of an invalid index, code 400.
 
-It needs a fork from Altair, and an epoch in the current or the next period of the state.
+It needs a fork from Altair to Heze, and an epoch in the current or the next period of the state.
 
 It needs each earlier index to name a validator. -/
 theorem dutiesResponse_sync_unknown {config : Config} {state : BeaconState preset fork}
     {epoch : Epoch} {before after : List ValidatorIndex} {index : ValidatorIndex}
-    {genesisRoot : Root} (altair : .altair ≤ fork)
+    {genesisRoot : Root} (altair : .altair ≤ fork) (early : fork < .pq)
     (period : (computeSyncCommitteePeriod preset (getCurrentEpoch state)).toNat ≤
         (computeSyncCommitteePeriod preset epoch).toNat ∧
       (computeSyncCommitteePeriod preset epoch).toNat ≤
@@ -773,7 +774,7 @@ theorem dutiesResponse_sync_unknown {config : Config} {state : BeaconState prese
     (unknown : state.validators.data.size ≤ index.toNat) :
     dutiesResponse config state .sync epoch (before ++ index :: after) genesisRoot =
       .error (invalidIndex index) := by
-  obtain ⟨committee, committeeOk⟩ := syncCommitteeOf_exists altair period
+  obtain ⟨committee, committeeOk⟩ := syncCommitteeOf_exists altair early period
   obtain ⟨found, mapped⟩ := mapM_exists_ok (f := syncDuty state committee)
     fun member inside => syncDuty_exists (known member inside)
   have failed : syncDuty state committee index = .error (invalidIndex index) := by
@@ -832,14 +833,18 @@ theorem dutiesResponse_sync_error {config : Config} {state : BeaconState preset 
     exact .inr (.inl refused.symm)
   simp only [empty, Bool.false_eq_true, ↓reduceIte] at refused
   rcases bind_eq_error refused with outside | ⟨committee, -, refused⟩
-  · -- The committee of a period fails only outside the current and next periods.
+  · -- The committee of a period fails only outside the current and next periods, or from PQ.
+    by_cases early : fork < .pq
+    case neg =>
+      simp [syncCommitteeOf, syncCommitteeOfPeriod, early] at outside
+      exact .inr (.inr (.inl outside.symm))
     by_cases same : computeSyncCommitteePeriod preset epoch =
         computeSyncCommitteePeriod preset (getCurrentEpoch state)
-    · simp [syncCommitteeOf, syncCommitteeOfPeriod, same] at outside
+    · simp [syncCommitteeOf, syncCommitteeOfPeriod, early, same] at outside
     by_cases next : (computeSyncCommitteePeriod preset epoch).toNat =
         (computeSyncCommitteePeriod preset (getCurrentEpoch state)).toNat + 1
-    · simp [syncCommitteeOf, syncCommitteeOfPeriod, same, next] at outside
-    simp [syncCommitteeOf, syncCommitteeOfPeriod, same, next] at outside
+    · simp [syncCommitteeOf, syncCommitteeOfPeriod, early, same, next] at outside
+    simp [syncCommitteeOf, syncCommitteeOfPeriod, early, same, next] at outside
     exact .inr (.inr (.inl outside.symm))
   rcases bind_eq_error refused with unknown | ⟨_, -, refused⟩
   · -- Each duty fails only by an index that names no validator.
@@ -1510,9 +1515,9 @@ private theorem dependentRoot_next_error {state : BeaconState preset fork} {epoc
 /-- An attester duty fails at an index that names no validator, or at its committee assignment. -/
 private theorem attesterDuty_error {state : BeaconState preset fork} {epoch : Epoch}
     {index : ValidatorIndex} {error : ErrorMessage}
-    (failed : attesterDuty state epoch index = .error error) :
+    (failed : attesterDuty config state epoch index = .error error) :
     (∃ fault, getValidator state index = .error fault) ∧ error = invalidIndex index ∨
-      ∃ fault, getCommitteeAssignment state epoch index = .error fault ∧
+      ∃ fault, getCommitteeAssignment config state epoch index = .error fault ∧
         error = dutyError epoch fault := by
   unfold attesterDuty at failed
   rcases bind_eq_error failed with unknown | ⟨_, -, failed⟩
@@ -1528,10 +1533,10 @@ private theorem attesterDuty_error {state : BeaconState preset fork} {epoch : Ep
 Past the check, they fail with the error of the duty of a requested index. -/
 private theorem attesterDuties_error {state : BeaconState preset fork} {epoch : Epoch}
     {indices : List ValidatorIndex} {error : ErrorMessage}
-    (failed : attesterDuties state epoch indices = .error error) :
+    (failed : attesterDuties config state epoch indices = .error error) :
     error = emptyIndicesError ∨ error = invalidEpoch epoch ∨
       checkDutyEpoch state epoch = .ok () ∧
-        ∃ index ∈ indices, attesterDuty state epoch index = .error error := by
+        ∃ index ∈ indices, attesterDuty config state epoch index = .error error := by
   unfold attesterDuties at failed
   by_cases empty : indices.isEmpty
   · simp [empty, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at failed
@@ -1564,7 +1569,8 @@ theorem dutiesResponse_attester_internal_iff {config : Config} {state : BeaconSt
       epoch.toNat ≤ (getCurrentEpoch state).toNat + 1 ∧
         (getCurrentEpoch state).toNat + preset.MIN_SEED_LOOKAHEAD.toNat + 1 <
           epoch.toNat + preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat ∧
-        ∃ index ∈ indices, ∃ fault, getCommitteeAssignment state epoch index = .error fault := by
+        ∃ index ∈ indices, ∃ fault, getCommitteeAssignment config state epoch index =
+          .error fault := by
   constructor
   · rintro ⟨error, failed, code⟩
     simp only [dutiesResponse] at failed
@@ -1584,11 +1590,11 @@ theorem dutiesResponse_attester_internal_iff {config : Config} {state : BeaconSt
     · cases failed
   · rintro ⟨near, seeded, index, member, fault, assigned⟩
     obtain ⟨validator, validatorOk⟩ := known index member
-    have stepFailed : attesterDuty state epoch index = .error (dutyError epoch fault) := by
+    have stepFailed : attesterDuty config state epoch index = .error (dutyError epoch fault) := by
       simp [attesterDuty, requestedValidator, validatorOk, assigned, Except.mapError, bind,
         Except.bind]
     -- The duties fail at a first index, which names a validator, so its assignment fails.
-    cases mapped : indices.mapM (attesterDuty state epoch) with
+    cases mapped : indices.mapM (attesterDuty config state epoch) with
     | ok found =>
       obtain ⟨_, stepOk⟩ := mapM_ok_of_mem mapped index member
       rw [stepFailed] at stepOk
@@ -1611,8 +1617,11 @@ theorem dutiesResponse_attester_internal_iff {config : Config} {state : BeaconSt
 
 /-- Each refusal of the attester answer is one of three errors, all with code 400.
 
-They are the errors of an empty request, of an invalid epoch and of an invalid index. -/
-theorem dutiesResponse_attester_error {config : Config} {state : BeaconState preset fork}
+They are the errors of an empty request, of an invalid epoch and of an invalid index.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
+theorem dutiesResponse_attester_error {config : Config} (valid : config.CommitteeCountsValid preset)
+    {state : BeaconState preset fork}
     {epoch : Epoch} {indices : List ValidatorIndex} {genesisRoot : Root} {error : ErrorMessage}
     -- The first slot after the epoch fits in 64 bits.
     (slotsFit : (epoch.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
@@ -1622,11 +1631,11 @@ theorem dutiesResponse_attester_error {config : Config} {state : BeaconState pre
     (room : state.slot.toNat + preset.SLOTS_PER_HISTORICAL_ROOT.toNat ≤ 2 ^ 64)
     -- It needs at most `2^40` validators in the registry.
     (few : state.validators.data.size ≤ 2 ^ 40)
-    -- Their number times a bound on the committees of an epoch is below `2^64`.
+    -- One more than their number times a bound on the committees of an epoch is below `2^64`.
     --
     -- The bound is one more than the most committees of a slot, times the slots of an epoch.
-    (committeeRoom : state.validators.data.size * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) *
-      preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
+    (committeeRoom : (state.validators.data.size + 1) *
+      ((maxCommitteesPerSlot preset fork).toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
     (failed : dutiesResponse config state .attester epoch indices genesisRoot = .error error) :
     error = emptyIndicesError ∨ error = invalidEpoch epoch ∨
       ∃ index ∈ indices, error = invalidIndex index := by
@@ -1639,7 +1648,7 @@ theorem dutiesResponse_attester_error {config : Config} {state : BeaconState pre
     rcases attesterDuty_error step with ⟨-, rfl⟩ | ⟨fault, assigned, -⟩
     · exact .inr (.inr ⟨index, member, rfl⟩)
     -- The check leaves a seed lookahead shorter than the history, and a next epoch that fits.
-    obtain ⟨_, assignedOk⟩ := getCommitteeAssignment_exists (validatorIndex := index)
+    obtain ⟨_, assignedOk⟩ := getCommitteeAssignment_exists valid (validatorIndex := index)
       (by omega) near slotsFit seedRoom (by omega) few committeeRoom
     rw [assignedOk] at assigned
     cases assigned
@@ -1648,8 +1657,11 @@ theorem dutiesResponse_attester_error {config : Config} {state : BeaconState pre
     exact .inr (.inl (dependentRoot_next_error (checkDutyEpoch_bounds passed).1 room refused))
   · cases failed
 
-/-- An attester answer fails only with code 400. -/
-theorem dutiesResponse_attester_error_code {config : Config} {state : BeaconState preset fork}
+/-- An attester answer fails only with code 400.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
+theorem dutiesResponse_attester_error_code {config : Config}
+    (valid : config.CommitteeCountsValid preset) {state : BeaconState preset fork}
     {epoch : Epoch} {indices : List ValidatorIndex} {genesisRoot : Root} {error : ErrorMessage}
     -- The first slot after the epoch fits in 64 bits.
     (slotsFit : (epoch.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
@@ -1659,14 +1671,14 @@ theorem dutiesResponse_attester_error_code {config : Config} {state : BeaconStat
     (room : state.slot.toNat + preset.SLOTS_PER_HISTORICAL_ROOT.toNat ≤ 2 ^ 64)
     -- It needs at most `2^40` validators in the registry.
     (few : state.validators.data.size ≤ 2 ^ 40)
-    -- Their number times a bound on the committees of an epoch is below `2^64`.
+    -- One more than their number times a bound on the committees of an epoch is below `2^64`.
     --
     -- The bound is one more than the most committees of a slot, times the slots of an epoch.
-    (committeeRoom : state.validators.data.size * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) *
-      preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
+    (committeeRoom : (state.validators.data.size + 1) *
+      ((maxCommitteesPerSlot preset fork).toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
     (failed : dutiesResponse config state .attester epoch indices genesisRoot = .error error) :
     error.code = 400 := by
-  rcases dutiesResponse_attester_error slotsFit seedRoom room few committeeRoom failed with
+  rcases dutiesResponse_attester_error valid slotsFit seedRoom room few committeeRoom failed with
     rfl | rfl | ⟨_, -, rfl⟩ <;> rfl
 
 /-- From Gloas, PTC duties that succeed come from an epoch at most the next one. -/

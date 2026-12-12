@@ -22,7 +22,7 @@ variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 
 /-- The calls of both headers of a proposer slashing, under the key of its proposer in the state. -/
 def proposerSlashingCalls {fork : Fork} (config : Config) (state : BeaconState preset fork)
-    (slashing : ProposerSlashing) : List (BLSPubkey × ByteArray × BLSSignature) :=
+    (slashing : ProposerSlashing fork) : List (BLSPubkey × ByteArray × BLSSignature) :=
   match state.validators.data[slashing.signedHeader1.message.proposerIndex.toNat]? with
   | none => []
   | some proposer =>
@@ -78,7 +78,7 @@ theorem _root_.EthLib.Consensus.Run.mem_headerCallList {g a : ForkedBeaconState 
   simp only [Step.headerCallList, blockHeaderCalls, c.stateBeforeOperations_eq]
   -- The proposer slashings before the checked one reach the state that the check reads.
   refine mem_foldlMCollect_of_visits ⟨c.pre, c.post, c.split, c.earlier⟩ ?_
-  obtain ⟨proposer, found, rfl⟩ := c.proposer
+  obtain ⟨proposer, found, rfl, -⟩ := c.proposer
   simp only [proposerSlashingCalls, found]
   rcases List.mem_pair.mp which with rfl | rfl <;> simp [called]
 

@@ -217,18 +217,19 @@ theorem processBlock_supplyPotential_le {engine : ExecutionEngine preset fork}
         unfold pendingDepositSum
         rw [pending]
       omega
-  -- From Altair the sync aggregate pays at most its bound, read before the block.
+  -- From Altair to Heze the sync aggregate pays at most its bound, read before the block.
   have sync : PotentialRise (getCurrentEpoch state).toNat (syncRewardCap preset state)
       run.operated run.result := by
-    by_cases altair : .altair ≤ fork
+    have start := syncStart_same computed run.syncAggregate_ok
+    by_cases altair : .altair ≤ fork ∧ fork < .pq
     · have synced := run.syncedOk altair
       have same : syncRewardCap preset run.operated = syncRewardCap preset state := by
         unfold syncRewardCap
-        rw [syncStart_same computed altair synced]
+        rw [start]
       rw [← same]
       exact potentialRise_syncAggregate synced
-    -- Before Altair no sync aggregate runs, so the result is the state after the operations.
-    · rw [run.result_of_lt_altair (Nat.lt_of_not_le altair)]
+    -- Before Altair and from PQ no sync aggregate runs, so the result is the operated state.
+    · rw [show run.result = run.operated from run.syncedBefore altair]
       exact (PotentialRiseOn.refl _ _).mono (Nat.zero_le _)
   have whole := head.trans (slashed.trans (votes.trans (tail.trans sync)))
   obtain ⟨-, -, bound⟩ := whole ⟨matched, capped, exiting, rfl⟩

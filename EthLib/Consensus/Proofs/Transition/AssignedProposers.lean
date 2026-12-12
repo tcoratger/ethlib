@@ -124,13 +124,43 @@ private theorem assignedProposers_advanceSlot {fork : Fork} {s t : BeaconState p
       exact cachedHeld
   exact epochedHeld.transfer (.of_data rfl) (fun late => ⟨late, rfl⟩)
 
+/-- The upgrade to PQ copies the lookahead and keeps every activation epoch. -/
+private theorem assignedProposers_upgradeToPq {pre : BeaconState preset .hegota}
+    {after : BeaconState preset .pq} (computed : upgradeToPq config pre = .ok after)
+    (held : AssignedProposers pre) : AssignedProposers after := by
+  intro late i member
+  have same : after.proposerLookahead late = pre.proposerLookahead (by decide) := by
+    obtain ⟨_, _, _, _, _, -, -, -, -, -, rfl⟩ := upgradeToPq_ok_iff.mp computed
+    rfl
+  rw [same] at member
+  obtain ⟨v, found, assigned⟩ := held (by decide) i member
+  obtain ⟨w, read, migrated⟩ := upgradeToPq_validator computed found
+  refine ⟨w, read, ?_⟩
+  unfold PqMigrated at migrated
+  split at migrated
+  · subst migrated
+    exact assigned
+  · obtain ⟨-, rfl⟩ := migrated
+    exact assigned
+
 private theorem assignedProposers_upgradeNext {pre : ForkedBeaconState preset}
     {post : {post : ForkedBeaconState preset // pre.fork < post.fork}}
     (held : AssignedProposers pre.state) (ok : upgradeNext config checks pre = .ok post) :
     AssignedProposers post.val.state := by
+  by_cases pq : post.val.fork < .pq
+  case neg =>
+    -- Only the upgrade from Heze reaches PQ.
+    obtain ⟨fork, state⟩ := pre
+    cases fork <;>
+      simp only [upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq, throw,
+        throwThe, MonadExceptOf.throw, reduceCtorEq] at ok
+    case hegota =>
+      obtain ⟨_, upgraded, rfl⟩ := ok
+      exact assignedProposers_upgradeToPq upgraded held
+    all_goals (obtain ⟨_, _, rfl⟩ := ok; exact absurd (by dsimp only; decide) pq)
   by_cases early : .fusaka ≤ pre.fork
   -- From Fulu the upgrades to Gloas and to Heze copy the lookahead.
-  · exact held.transfer (registryLifecycle_upgradeNext ok)
+  · exact held.transfer (registryLifecycle_upgradeNext ok pq)
       (fun _ => ⟨early, upgradeNext_proposerLookahead ok early⟩)
   -- The upgrade to Fulu draws the lookahead from its registry.
   · intro late i member
@@ -160,7 +190,7 @@ private theorem assignedProposers_chainStep {x y : ForkedBeaconState preset}
       (assignedProposers_advanceSlot held advancedOk) upgraded
   | block engine signed validated ok =>
     obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps ok
-    exact held.transfer (RegistryLifecycle.chainStep (.block engine signed validated ok))
+    exact held.transfer (registryLifecycle_processBlock blockRun.processedOk)
       (fun late => ⟨late, congrFun (processBlock_proposerLookahead blockRun.processedOk)
         late⟩)
 
@@ -200,6 +230,53 @@ theorem AssignedProposers.selected {f : Fork} {s : BeaconState preset f}
       (mem_iff_of_getActiveValidatorIndicesChecked_ok checked).mp
         (List.mem_toArray.mp (mem_of_computeProposerIndex drawn))
     exact ⟨v, found, Internal.assigned_of_active live⟩
+
+/-- The proposer that the state reads names a validator activated by the current epoch. -/
+def ProposerActivated {f : Fork} (s : BeaconState preset f) : Prop :=
+  ∀ proposer, getBeaconProposerIndex s = .ok proposer →
+    ∃ v, s.validators.data[proposer.toNat]? = some v ∧
+      v.activationEpoch ≠ FAR_FUTURE_EPOCH ∧ v.activationEpoch ≤ getCurrentEpoch s
+
+/-- Before Fulu, the proposer is drawn from the active validators, so it is activated. -/
+theorem proposerActivated_of_lt_fulu {f : Fork} {s : BeaconState preset f}
+    (early : ¬ .fusaka ≤ f) : ProposerActivated s := by
+  intro proposer ok
+  unfold getBeaconProposerIndex at ok
+  rw [dite_eq_right early] at ok
+  obtain ⟨seed, _, rest⟩ := bind_ok_iff.mp ok
+  obtain ⟨active, checked, drawn⟩ := bind_ok_iff.mp rest
+  obtain ⟨v, found, live⟩ :=
+    (mem_iff_of_getActiveValidatorIndicesChecked_ok checked).mp
+      (List.mem_toArray.mp (mem_of_computeProposerIndex drawn))
+  exact ⟨v, found, Internal.assigned_of_active live, activationLe_of_active live⟩
+
+/-- A step that keeps the slot, the lookahead and the lifecycle keeps the proposer activated. -/
+theorem ProposerActivated.transfer {f : Fork} {s t : BeaconState preset f}
+    (held : ProposerActivated s) (life : RegistryLifecycle s t) (slot : t.slot = s.slot)
+    (lookahead : t.proposerLookahead = s.proposerLookahead) : ProposerActivated t := by
+  by_cases fulu : .fusaka ≤ f
+  · -- From Fulu both states read the same entry of the same lookahead.
+    have same : getBeaconProposerIndex t = getBeaconProposerIndex s := by
+      unfold getBeaconProposerIndex
+      simp only [fulu, ↓reduceDIte]
+      split
+      · rfl
+      · congr 1
+        have entry : ∀ (a b : Vector ValidatorIndex
+            ((preset.MIN_SEED_LOOKAHEAD.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat))
+            (i j : Nat) (hi : i < _) (hj : j < _), a = b → i = j → a[i]'hi = b[j]'hj := by
+          intro a b i j hi hj same index
+          subst same index
+          rfl
+        exact entry _ _ _ _ _ _ (congrFun lookahead fulu) (by rw [slot])
+    intro proposer ok
+    rw [same] at ok
+    obtain ⟨v, found, assigned, activated⟩ := held proposer ok
+    obtain ⟨w, read, kept⟩ := life.validators proposer.toNat v found
+    have epoch : getCurrentEpoch t = getCurrentEpoch s := by simp only [getCurrentEpoch, slot]
+    exact ⟨w, read, by rw [kept.activationEpoch assigned]; exact assigned,
+      by rw [kept.activationEpoch assigned, epoch]; exact activated⟩
+  · exact proposerActivated_of_lt_fulu fulu
 
 /-- From Fulu, a state that a run reaches from genesis has a proposer for its slot.
 

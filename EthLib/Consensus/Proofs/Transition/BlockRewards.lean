@@ -7,7 +7,9 @@ import EthLib.Consensus.Proofs.Participation
 /-!
 # Proofs: the rewards paid inside a block
 
-From Altair, a block pays its proposer for slashings, attestations and the sync aggregate.
+From Altair, a block pays its proposer for slashings and attestations.
+
+From Altair to Heze, it also pays for the sync aggregate.
 
 This module covers the attestations and the sync aggregate.
 
@@ -42,6 +44,7 @@ namespace EthLib.Consensus
 open Base Uint64 Serialization.Ssz
 
 variable {preset : Preset} {fork : Base.Fork} {state after : BeaconState preset fork}
+  {config : Config}
 
 /-! ## The sync aggregate -/
 
@@ -158,7 +161,7 @@ theorem syncParticipantReward_mul_lt {reward : Gwei}
 
 No addition overflows. -/
 theorem processSyncAggregate_balance {config : Config} {checks : SignatureChecks}
-    {altair : .altair ≤ fork} {aggregate : SyncAggregate preset}
+    {altair : .altair ≤ fork ∧ fork < .pq} {aggregate : SyncAggregate preset}
     (computed : processSyncAggregate config checks state altair aggregate = .ok after) :
     ∃ (reward proposerReward : Gwei) (members : Array ValidatorIndex) (chosen : ValidatorIndex),
       -- The participant reward is the total base reward of a slot, weighted.
@@ -240,11 +243,11 @@ private theorem le_foldl_syncReward_of_signed (reward proposerReward : Gwei)
     · have := raised ⟨m, member, same⟩
       omega
 
-/-- From Altair, running the sync aggregate step again changes its result or fails.
+/-- From Altair to Heze, running the sync aggregate step again changes its result or fails.
 
 It needs a positive reward, and every member of the committee to have signed. -/
 theorem processSyncAggregate_replay_ne {checks : SignatureChecks}
-    {altair : .altair ≤ fork} {aggregate : SyncAggregate preset}
+    {altair : .altair ≤ fork ∧ fork < .pq} {aggregate : SyncAggregate preset}
     (run : SyncAggregateRun config checks state altair aggregate) (positive : 0 < run.reward)
     (signed : ∀ m ∈ (run.members.zip aggregate.syncCommitteeBits.bits.toArray).toList,
       m.2 = true) :
@@ -564,7 +567,7 @@ theorem foldlM_addAttesterFlags_hasFlag {total : Gwei} {earned : List UInt64}
 /-- The attesters of an attestation name each validator once. -/
 theorem getAttestingIndices_nodup {attestation : Attestation preset fork}
     {attesters : List ValidatorIndex}
-    (computed : getAttestingIndices state attestation = .ok attesters) :
+    (computed : getAttestingIndices config state attestation = .ok attesters) :
     (attesters.map UInt64.toNat).Nodup :=
   List.pairwise_map.mpr ((getAttestingIndices_sorted computed).imp fun less same =>
     UInt64.ne_of_lt less (UInt64.toNat_inj.mp same))
@@ -584,7 +587,7 @@ theorem processAttestationAltair_balance {config : Config} {checks : SignatureCh
       -- From Electra the attesters may come from several committees, as [EIP-7549] specifies.
       --
       -- [EIP-7549]: https://eips.ethereum.org/EIPS/eip-7549#consensus-layer
-      getAttestingIndices state attestation = .ok attesters ∧
+      getAttestingIndices config state attestation = .ok attesters ∧
       getBeaconProposerIndex state = .ok proposer ∧
       -- A flag is newly set when the attestation earns it and the attester's flags did not have it.
       --

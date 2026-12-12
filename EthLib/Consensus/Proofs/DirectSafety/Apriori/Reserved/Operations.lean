@@ -314,13 +314,13 @@ private theorem initialOwnership_potential {x : ForkedBeaconState preset} {high 
 /-- An unslashed key active at the start is supported at its effective balance. -/
 private theorem initialOwnership_weight {g x : ForkedBeaconState preset}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
-    {i : Nat} {v : Validator}
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys) {i : Nat} {v : Validator}
     (found : x.state.validators.data[i]? = some v)
     (now : isActiveValidator v (getCurrentEpoch x.state) = true) (clean : v.slashed = false) :
     Models.supported (unslashedKeys x.state) (effectiveWeight x.state) v.pubkey =
       v.effectiveBalance.toNat := by
   have indexable := (run_justified_separated shared genesis).1.registryIndexable
-  have unique := shared.pubkeysDistinct genesis
+  have unique := shared.pubkeysDistinct_of_keys genesis keys
   have member := Array.mem_toList_iff.mpr (Array.mem_of_getElem? found)
   have inside := (Array.getElem?_eq_some_iff.mp found).1
   have back := toNat_toUInt64_of_indexable indexable inside
@@ -335,10 +335,14 @@ private theorem initialOwnership_weight {g x : ForkedBeaconState preset}
 
 /-- The initial ownership of a window: the four initial pots, each unit owned by its key.
 
-It meets the initial ownership facts and the reserve cut at `x` itself. -/
+It meets the initial ownership facts and the reserve cut at `x` itself.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes. -/
 theorem initialOwnership_exists {g x : ForkedBeaconState preset}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
-    (high : Nat) :
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys) (high : Nat) :
     ∃ owned : Ownership, owned = initialOwnership x high ∧ OwnedInitial x high owned ∧
       ReserveCut x high x (getCurrentEpoch x.state) (pendingQueue x) owned := by
   -- The reserve cut reads the actual pending queue.
@@ -348,7 +352,7 @@ theorem initialOwnership_exists {g x : ForkedBeaconState preset}
   -- The entries are its capped excess, its potential, and its due pending principal and headroom.
   have valid := initialOwnership_valid x high
   have indexable := (run_justified_separated shared genesis).1.registryIndexable
-  have unique := shared.pubkeysDistinct genesis
+  have unique := shared.pubkeysDistinct_of_keys genesis keys
   -- The capped excess of an active key is held at its endpoint.
   have excess : ∀ i v, x.state.validators.data[i]? = some v →
       isActiveValidator v (getCurrentEpoch x.state) = true →
@@ -497,7 +501,7 @@ theorem initialOwnership_exists {g x : ForkedBeaconState preset}
       exact ⟨i.toUInt64, (mem_getActiveValidatorIndices_of_indexable indexable).mpr
         ⟨v, by rw [back]; exact found, active⟩, by simp [back, found]⟩
     by_cases now : isActiveValidator v (getCurrentEpoch x.state) = true
-    · have weight := initialOwnership_weight shared genesis found now supp.1
+    · have weight := initialOwnership_weight shared genesis keys found now supp.1
       rw [weight, effective found]
       omega
     · -- Only previously active, its key would be previous-only.
@@ -1568,19 +1572,24 @@ The pass applies it only under one condition.
 
 The status of the deposit target must find its validator not yet withdrawable at the next epoch.
 
-So that validator is not due at the current epoch, and the deposit raises only its balance. -/
+So that validator is not due at the current epoch, and the deposit raises only its balance.
+
+The key is in the form of the registry. -/
 private theorem applyPendingDeposit_churn_eligible {fork : Fork} {s t : BeaconState preset fork}
     {deposit : PendingDeposit} {nextEpoch : Epoch} {exited : Bool} {position : Nat}
     (status : depositTargetStatus s nextEpoch deposit.pubkey = .ok (exited, false))
     (next : nextEpoch.toNat = (getCurrentEpoch s).toNat + 1)
-    (known : s.validators.data.findIdx? (·.pubkey == deposit.pubkey) = some position)
+    (known : s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) =
+      some position)
     (ok : applyPendingDeposit config checks s deposit = .ok t) :
     t.validators.data = s.validators.data ∧ getCurrentEpoch t = getCurrentEpoch s ∧
       ∀ i, actualBalanceAt (⟨fork, s⟩ : ForkedBeaconState preset) i <
           actualBalanceAt (⟨fork, t⟩ : ForkedBeaconState preset) i →
         (s.validators.data[i]?.map (fun v =>
           decide (v.withdrawableEpoch.toNat ≤ (getCurrentEpoch s).toNat))).getD false = false := by
-  obtain ⟨index, indexEq, raised⟩ := applyPendingDeposit_known_increase known ok
+  simp only [applyPendingDeposit, known, liftAccessor_ok, bind_ok_iff] at ok
+  obtain ⟨index, converted, raised⟩ := ok
+  have indexEq := (Uint64.ofNatChecked_ok_iff.mp (mapError_ok_iff.mp converted)).2
   apply increaseBalance_credit_eligible raised
   -- The status read the same position and found the validator not withdrawable.
   simp only [depositTargetStatus, known, bind_ok_iff] at status
@@ -1603,13 +1612,22 @@ open Cryptography.Bls
 It changes nothing, or appends one validator with its balance. -/
 theorem applyPendingDeposit_absent_balances {fork : Fork}
     {u v : BeaconState preset fork} {deposit : PendingDeposit} (altair : .altair ≤ fork)
-    (absent : u.validators.data.findIdx? (·.pubkey == deposit.pubkey) = none)
+    (absent : u.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) =
+      none)
     (ok : applyPendingDeposit config checks u deposit = .ok v) {i : Nat}
     (inside : i < u.validators.data.size) :
     v.balances.data[i]? = u.balances.data[i]? := by
-  rcases applyPendingDeposit_new_cases absent ok with rfl | ⟨-, added⟩
-  · rfl
-  · exact (addValidatorToRegistry_kept altair added inside).2.1
+  simp only [applyPendingDeposit, absent] at ok
+  split at ok
+  · cases ok
+    rfl
+  simp only [bind_ok_iff] at ok
+  obtain ⟨_, _, ok⟩ := ok
+  split at ok
+  · obtain ⟨_, _, ok⟩ := bind_ok_iff.mp ok
+    exact (addValidatorToRegistry_kept altair ok inside).2.1
+  · cases ok
+    rfl
 
 /-- One deposit pass appends to the registry and keeps the slot.
 
@@ -1622,6 +1640,10 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
     {postponed : Array PendingDeposit} {pass : PendingDepositsPass preset fork}
     {read applied moved : List PendingDeposit}
     (electra : .pectra ≤ fork)
+    -- From PQ the least withdrawal delay is positive.
+    --
+    -- So a legacy validator is not withdrawable before the next epoch.
+    (delay : .pq ≤ fork → config.WithdrawalDelayPositive)
     (facts : PassPendingDepositsFacts config checks stop nextEpoch available s processed count
       postponed deposits pass read applied moved)
     (next : nextEpoch.toNat = (getCurrentEpoch s).toNat + 1) :
@@ -1634,17 +1656,21 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
         decide (v.withdrawableEpoch.toNat ≤ (getCurrentEpoch s).toNat))).getD false = false ∨
       ∃ deposit ∈ applied, ∃ exited,
         depositTargetStatus s nextEpoch deposit.pubkey = .ok (exited, true) ∧
-        s.validators.data.findIdx? (·.pubkey == deposit.pubkey) = some i) ∧
+        s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) = some i) ∧
     -- With matched balances, each appended validator waits to activate and is funded.
+    --
+    -- It is not withdrawable before the next epoch, which the reserve proof at PQ is to read.
     (BalancesMatch s → BalancesMatch pass.state ∧
       ∀ j w, s.validators.data.size ≤ j → pass.state.validators.data[j]? = some w →
-        w.activationEpoch = FAR_FUTURE_EPOCH ∧ w.exitEpoch = FAR_FUTURE_EPOCH ∧
-        w.withdrawableEpoch = FAR_FUTURE_EPOCH ∧
+        w.activationEpoch = FAR_FUTURE_EPOCH ∧
+        (getCurrentEpoch s).toNat + 1 ≤ w.withdrawableEpoch.toNat ∧
         w.effectiveBalance.toNat ≤
           actualBalanceAt (⟨fork, pass.state⟩ : ForkedBeaconState preset) j) := by
   -- The fold over the applied deposits reads each deposit's status at the start of the pass.
   --
-  -- A deposit keeps every status, so the start status is also the status when it applies.
+  -- A deposit keeps the status at each key of the start registry.
+  --
+  -- A deposit raises a balance in the start registry only at such a key.
   --
   -- With matched balances, each appended validator comes from a deposit.
   --
@@ -1654,11 +1680,13 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
   have altair : .altair ≤ fork := Nat.le_trans (by decide) electra
   let Shape := fun u : BeaconState preset fork =>
     (∃ added : Array Validator, u.validators.data = s.validators.data ++ added) ∧
-    u.slot = s.slot ∧ depositTargetStatus u = depositTargetStatus s ∧
+    u.slot = s.slot ∧
+    (∀ pubkey : BLSPubkey, (∃ v ∈ s.validators.data, v.pubkey = depositRegistryKey fork pubkey) →
+      depositTargetStatus u nextEpoch pubkey = depositTargetStatus s nextEpoch pubkey) ∧
     (BalancesMatch s → BalancesMatch u ∧
       ∀ j w, s.validators.data.size ≤ j → u.validators.data[j]? = some w →
-        w.activationEpoch = FAR_FUTURE_EPOCH ∧ w.exitEpoch = FAR_FUTURE_EPOCH ∧
-        w.withdrawableEpoch = FAR_FUTURE_EPOCH ∧
+        w.activationEpoch = FAR_FUTURE_EPOCH ∧
+        (getCurrentEpoch s).toNat + 1 ≤ w.withdrawableEpoch.toNat ∧
         w.effectiveBalance.toNat ≤ actualBalanceAt (⟨fork, u⟩ : ForkedBeaconState preset) j) ∧
     ∀ i, actualBalanceAt (⟨fork, s⟩ : ForkedBeaconState preset) i <
         actualBalanceAt (⟨fork, u⟩ : ForkedBeaconState preset) i →
@@ -1667,8 +1695,8 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
         decide (v.withdrawableEpoch.toNat ≤ (getCurrentEpoch s).toNat))).getD false = false ∨
       ∃ deposit ∈ applied, ∃ exited,
         depositTargetStatus s nextEpoch deposit.pubkey = .ok (exited, true) ∧
-        s.validators.data.findIdx? (·.pubkey == deposit.pubkey) = some i
-  have start : Shape s := ⟨⟨#[], by simp⟩, rfl, rfl,
+        s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) = some i
+  have start : Shape s := ⟨⟨#[], by simp⟩, rfl, fun _ _ => rfl,
     fun matched => ⟨matched, fun j _ outside found => by
       rw [Array.getElem?_eq_none outside] at found
       cases found⟩,
@@ -1692,8 +1720,8 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
     -- Old appended validators stay and only gain balance; a new one comes from the deposit.
     have classifiedV : BalancesMatch s → BalancesMatch v ∧
         ∀ j w, s.validators.data.size ≤ j → v.validators.data[j]? = some w →
-          w.activationEpoch = FAR_FUTURE_EPOCH ∧ w.exitEpoch = FAR_FUTURE_EPOCH ∧
-          w.withdrawableEpoch = FAR_FUTURE_EPOCH ∧
+          w.activationEpoch = FAR_FUTURE_EPOCH ∧
+          (getCurrentEpoch s).toNat + 1 ≤ w.withdrawableEpoch.toNat ∧
           w.effectiveBalance.toNat ≤
             actualBalanceAt (⟨fork, v⟩ : ForkedBeaconState preset) j := by
       intro matchedS
@@ -1714,8 +1742,8 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
       rcases applyPendingDeposit_cases ok with rfl | ⟨_, raised⟩ | ⟨_, appended⟩
       · exact old j w outside found
       · rw [increaseBalance_validators raised] at found
-        obtain ⟨a, b, c, d⟩ := old j w outside found
-        exact ⟨a, b, c, d.trans (raisedAt w found)⟩
+        obtain ⟨a, b, d⟩ := old j w outside found
+        exact ⟨a, b, d.trans (raisedAt w found)⟩
       · obtain ⟨pushedValidators, pushedBalances⟩ := addValidatorToRegistry_push appended matchedU
         rw [pushedValidators, Array.getElem?_push] at found
         split at found
@@ -1723,19 +1751,36 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
           cases found
           have capped := UInt64.le_iff_toNat_le.mp
             (getValidatorFromDeposit_effectiveBalance_le (preset := preset) (fork := fork)
-              deposit.pubkey deposit.withdrawalCredentials deposit.amount)
+              (extras := depositExtras config u deposit) deposit.pubkey
+              deposit.withdrawalCredentials deposit.amount)
           have balance : actualBalanceAt (⟨fork, v⟩ : ForkedBeaconState preset) j =
               deposit.amount.toNat := by
             have atBalances : j = u.balances.data.size := by rw [matchedU]; exact atEnd
             simp [actualBalanceAt, pushedBalances, atBalances]
-          refine ⟨rfl, rfl, rfl, ?_⟩
-          rw [balance]
-          exact capped
-        · obtain ⟨a, b, c, d⟩ := old j w outside found
-          exact ⟨a, b, c, d.trans (raisedAt w found)⟩
+          refine ⟨rfl, ?_, by rw [balance]; exact capped⟩
+          -- The next epoch fits 64 bits, and the least withdrawal delay is positive from PQ.
+          change _ ≤ (depositExtras config u deposit).withdrawableEpoch.toNat
+          have := nextEpoch.toNat_lt
+          rcases depositExtras_cases (config := config) (state := u) deposit with
+            ⟨-, far⟩ | ⟨late, -, -, withdrawable⟩
+          · rw [far]
+            change _ ≤ 2 ^ 64 - 1
+            omega
+          · have positive := delay late
+            unfold Config.WithdrawalDelayPositive at positive
+            rw [withdrawable, epoch]
+            omega
+        · obtain ⟨a, b, d⟩ := old j w outside found
+          exact ⟨a, b, d.trans (raisedAt w found)⟩
     refine ⟨⟨added ++ more, by rw [extended, grownRegistry, Array.append_assoc]⟩,
-      slotStep.trans slot, (depositTargetStatus_applyPendingDeposit ok).trans status,
-      classifiedV, fun i grew => ?_⟩
+      slotStep.trans slot, fun pubkey held => ?_, classifiedV, fun i grew => ?_⟩
+    · -- A key of the start registry is a key of the registry before the deposit.
+      obtain ⟨w, member, key⟩ := held
+      have memberU : w ∈ u.validators.data := by
+        rw [grownRegistry]
+        exact Array.mem_append_left _ member
+      exact (depositTargetStatus_applyPendingDeposit_of_ne_or_held (.inr ⟨w, memberU, key⟩)
+        ok).trans (status pubkey ⟨w, member, key⟩)
     by_cases before : actualBalanceAt (⟨fork, s⟩ : ForkedBeaconState preset) i <
         actualBalanceAt (⟨fork, u⟩ : ForkedBeaconState preset) i
     · exact grown i before
@@ -1754,16 +1799,38 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
       omega
     have sameValidator : u.validators.data[i]? = s.validators.data[i]? := by
       rw [grownRegistry, Array.getElem?_append_left inside]
-    -- The status at the start of the pass exists and is not the postponed one.
+    -- The status at the start of the pass exists.
     have memberRead : deposit ∈ read := facts.appliedSublist.subset member
     obtain ⟨⟨exited, withdrawn⟩, statusS⟩ := facts.statusOk deposit memberRead
-    have statusU : depositTargetStatus u nextEpoch deposit.pubkey = .ok (exited, withdrawn) := by
-      rw [status]
-      exact statusS
-    cases found : u.validators.data.findIdx? (·.pubkey == deposit.pubkey) with
+    cases found : u.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey)
+      with
     | none =>
       exact (unchanged (applyPendingDeposit_absent_balances altair found ok insideU)).elim
     | some position =>
+      -- A deposit to a known key raises only the balance of its target.
+      have atTarget : i = position := by
+        by_contra other
+        exact unchanged (applyPendingDeposit_known_others found ok i other)
+      subst atTarget
+      -- The target lies in the start registry, so the start registry finds it first.
+      have foundS :
+          s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) =
+            some i := by
+        rw [grownRegistry, Array.findIdx?_append] at found
+        cases foundS : s.validators.data.findIdx?
+            (·.pubkey == depositRegistryKey fork deposit.pubkey) with
+        | some p => rw [foundS] at found; simpa using found
+        | none =>
+          rw [foundS] at found
+          obtain ⟨p, _, rfl⟩ := Option.map_eq_some_iff.mp found
+          omega
+      -- So a validator of the start registry has the key, and the status stays.
+      have held : ∃ w ∈ s.validators.data, w.pubkey = depositRegistryKey fork deposit.pubkey := by
+        obtain ⟨below, keyed, _⟩ := Array.findIdx?_eq_some_iff_getElem.mp foundS
+        exact ⟨_, Array.getElem_mem below, beq_iff_eq.mp keyed⟩
+      have statusU : depositTargetStatus u nextEpoch deposit.pubkey = .ok (exited, withdrawn) := by
+        rw [status deposit.pubkey held]
+        exact statusS
       cases withdrawn with
       | false =>
         -- A churned deposit raises only a validator not due at the current epoch.
@@ -1774,32 +1841,24 @@ private theorem pass_deposit_shape_appended {fork : Fork} {stop : PendingDeposit
         exact Or.inr (Or.inl notDue)
       | true =>
         -- A withdrawn deposit raises only its target, which the start state already holds.
-        have atTarget : i = position := by
-          by_contra other
-          exact unchanged ((applyPendingDeposit_known_balances found ok).2 i other)
-        subst atTarget
-        cases foundS : s.validators.data.findIdx? (·.pubkey == deposit.pubkey) with
-        | none =>
-          simp [depositTargetStatus, foundS, pure, Except.pure] at statusS
-        | some p =>
-          have same : u.validators.data.findIdx? (·.pubkey == deposit.pubkey) = some p := by
-            rw [grownRegistry, Array.findIdx?_append, foundS]
-            rfl
-          rw [found] at same
-          cases same
-          exact Or.inr (Or.inr ⟨deposit, member, exited, statusS, foundS⟩)
+        exact Or.inr (Or.inr ⟨deposit, member, exited, statusS, foundS⟩)
   have kept := foldlM_ok_invariant_of_mem Shape stepKeeps start facts.applies
   exact ⟨kept.1, kept.2.1, kept.2.2.2.2, kept.2.2.2.1⟩
 
 /-- A validator waiting to activate at the far future is never active, so never supported. -/
 private theorem far_never_supported {w : Validator}
-    (activation : w.activationEpoch = FAR_FUTURE_EPOCH) (exit : w.exitEpoch = FAR_FUTURE_EPOCH)
-    (t : Epoch) : ¬ SupportedAt t w := by
+    (activation : w.activationEpoch = FAR_FUTURE_EPOCH) (t : Epoch) : ¬ SupportedAt t w := by
   have never : ∀ e : Epoch, isActiveValidator w e = false := by
     intro e
-    simp only [isActiveValidator, activation, exit, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+    simp only [isActiveValidator, activation, Bool.and_eq_false_iff, decide_eq_false_iff_not]
     by_cases late : FAR_FUTURE_EPOCH ≤ e
-    · exact Or.inr (UInt64.not_lt.mpr late)
+    · -- Only the far future itself is at least the far future, and no exit epoch is above it.
+      refine Or.inr fun below => ?_
+      rw [UInt64.le_iff_toNat_le] at late
+      rw [UInt64.lt_iff_toNat_lt] at below
+      have := w.exitEpoch.toNat_lt
+      change 2 ^ 64 - 1 ≤ e.toNat at late
+      omega
     · exact Or.inl late
   rintro ⟨_, active | active⟩ <;> simp [never] at active
 
@@ -1814,8 +1873,8 @@ private theorem appended_credit_obligations {x : ForkedBeaconState preset}
     (matched : BalancesMatch e.before.state)
     (classified : ∀ j w, e.before.state.validators.data.size ≤ j →
       e.after.state.validators.data[j]? = some w →
-      w.activationEpoch = FAR_FUTURE_EPOCH ∧ w.exitEpoch = FAR_FUTURE_EPOCH ∧
-      w.withdrawableEpoch = FAR_FUTURE_EPOCH ∧
+      w.activationEpoch = FAR_FUTURE_EPOCH ∧
+      (getCurrentEpoch e.before.state).toNat + 1 ≤ w.withdrawableEpoch.toNat ∧
       w.effectiveBalance.toNat ≤ actualBalanceAt e.after j) :
     (∀ j w, e.before.state.validators.data.size ≤ j →
       e.after.state.validators.data[j]? = some w → ∀ t, ¬ SupportedAt t w) ∧
@@ -1834,8 +1893,8 @@ private theorem appended_credit_obligations {x : ForkedBeaconState preset}
   have unsupported : ∀ j w, e.before.state.validators.data.size ≤ j →
       e.after.state.validators.data[j]? = some w → ∀ t, ¬ SupportedAt t w := by
     intro j w outside found t
-    obtain ⟨activation, exit, _⟩ := classified j w outside found
-    exact far_never_supported activation exit t
+    obtain ⟨activation, _⟩ := classified j w outside found
+    exact far_never_supported activation t
   refine ⟨unsupported, fun j w outside found => ?_,
     fun j w outside found support => absurd support (unsupported j w outside found epoch)⟩
   have inside : j < e.after.state.validators.data.size := (Array.getElem?_eq_some_iff.mp found).1
@@ -1850,7 +1909,7 @@ private theorem appended_credit_obligations {x : ForkedBeaconState preset}
     simp [eventCreditUnits, Array.getElem?_eq_none outside, noBalance]
   have effective : effectiveAt e.after j = w.effectiveBalance.toNat := by
     simp [effectiveAt, found]
-  have covered := (classified j w outside found).2.2.2
+  have covered := (classified j w outside found).2.2
   rw [units, effective]
   have := Nat.min_le_left (actualBalanceAt e.after j)
     (maxEffectiveBalanceAtFork preset e.after.fork w).toNat
@@ -1863,7 +1922,7 @@ private theorem pending_source_not_withdrawn {fork : Fork} {s : BeaconState pres
     (v : Validator) (found : s.validators.data[c.sourceIndex.toNat]? = some v)
     (next : nextEpoch.toNat = (getCurrentEpoch s).toNat + 1) :
     ¬ v.withdrawableEpoch < nextEpoch := by
-  have later := ((ordered.2 electra).2 c member v found).2.2
+  have later := ((ordered.2 electra).2 c member v found).2
   rw [UInt64.lt_iff_toNat_lt]
   omega
 
@@ -1875,7 +1934,8 @@ private theorem pending_source_not_bypass {fork : Fork} {s : BeaconState preset 
     (source : c.sourceIndex.toNat = i)
     (next : nextEpoch.toNat = (getCurrentEpoch s).toNat + 1)
     (status : depositTargetStatus s nextEpoch deposit.pubkey = .ok (exited, true))
-    (known : s.validators.data.findIdx? (·.pubkey == deposit.pubkey) = some i) : False := by
+    (known : s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) =
+      some i) : False := by
   simp only [depositTargetStatus, known, bind_ok_iff] at status
   obtain ⟨index, converted, v, found, status⟩ := status
   have indexEq := (Uint64.ofNatChecked_ok_iff.mp (mapError_ok_iff.mp converted)).2
@@ -1956,7 +2016,8 @@ private theorem bypass_reserve_hidden {fork : Fork} {s : BeaconState preset fork
     (suffixIn : ∀ c ∈ suffix, c ∈ (s.pendingConsolidations electra).data.toList)
     (next : nextEpoch.toNat = (getCurrentEpoch s).toNat + 1)
     (status : depositTargetStatus s nextEpoch deposit.pubkey = .ok (exited, true))
-    (known : s.validators.data.findIdx? (·.pubkey == deposit.pubkey) = some i) :
+    (known : s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) =
+      some i) :
     ∀ w, s.validators.data[i]? = some w →
       ¬ FundingRelevant (⟨fork, s⟩ : ForkedBeaconState preset) (getCurrentEpoch s) suffix i ∧
         (∀ e, getCurrentEpoch s ≤ e → ¬ SupportedAt e w) ∧
@@ -1991,7 +2052,7 @@ private theorem pass_deposit_due_hidden_of_shape {fork : Fork}
         decide (v.withdrawableEpoch.toNat ≤ (getCurrentEpoch s).toNat))).getD false = false ∨
       ∃ deposit ∈ applied, ∃ exited,
         depositTargetStatus s nextEpoch deposit.pubkey = .ok (exited, true) ∧
-        s.validators.data.findIdx? (·.pubkey == deposit.pubkey) = some i)
+        s.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) = some i)
     (next : nextEpoch.toNat = (getCurrentEpoch s).toNat + 1)
     (ordered : PendingConsolidationsOrdered config (getCurrentEpoch s).toNat s)
     (exits : ExitsOrdered s) (finite : getCurrentEpoch s < FAR_FUTURE_EPOCH)
@@ -2041,14 +2102,18 @@ def EndpointCoverAll (x u : ForkedBeaconState preset) (o : Ownership) : Prop :=
 
 An active key is supported at its effective balance and holds its capped excess at the endpoint.
 
-A key still to activate holds its potential at the endpoint. -/
+A key still to activate holds its potential at the endpoint.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes. -/
 theorem initialOwnership_endpointCover {g x : ForkedBeaconState preset}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
-    (high : Nat) :
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys) (high : Nat) :
     EndpointCoverAll x x (initialOwnership x high) := by
   intro i v found clean notExited _
   by_cases now : isActiveValidator v (getCurrentEpoch x.state) = true
-  · have weight := initialOwnership_weight shared genesis found now clean
+  · have weight := initialOwnership_weight shared genesis keys found now clean
     have kept := initialOwnership_excess (high := high) found now
     simp only [potential, found, Option.map_some, Option.getD_some] at kept
     have effective : effectiveAt x i = v.effectiveBalance.toNat := by simp [effectiveAt, found]
@@ -2060,9 +2125,11 @@ theorem initialOwnership_endpointCover {g x : ForkedBeaconState preset}
       (min (actualBalanceAt x i) (maxEffectiveBalanceAtFork preset x.fork v).toNat)
     omega
 
-/-- Take an unslashed validator that is not yet active and whose exit is after the window start.
+/-- Take an unslashed validator still to activate whose exit is after the window start.
 
-The endpoint covers its effective balance. -/
+The endpoint covers its effective balance.
+
+Still to activate means that both its activation and its exit are ahead. -/
 def FutureEffectiveCover (x u : ForkedBeaconState preset) (o : Ownership) : Prop :=
   -- A validator still to activate may hold an effective balance above its balance.
   --
@@ -2073,18 +2140,51 @@ def FutureEffectiveCover (x u : ForkedBeaconState preset) (o : Ownership) : Prop
   -- The registry updates only assign an activation from the far future.
   --
   -- So they keep every guarded validator guarded.
+  --
+  -- A validator whose exit has passed before it activates never activates.
+  --
+  -- From PQ such a validator exists, so the guard asks for an exit ahead too.
+  ∀ (i : Nat) (v : Validator), u.state.validators.data[i]? = some v →
+    getCurrentEpoch u.state < v.activationEpoch → getCurrentEpoch u.state < v.exitEpoch →
+    v.slashed = false → getCurrentEpoch x.state < v.exitEpoch →
+    effectiveAt u i ≤ Models.supported (unslashedKeys x.state) (effectiveWeight x.state) v.pubkey +
+      (held o i ∩ o.endpoint).card
+
+/-- The future cover that also guards a validator whose exit has passed before its activation.
+
+From genesis to a state before PQ, no validator exits before it activates, so both agree. -/
+def FutureEffectiveCoverWithStranded (x u : ForkedBeaconState preset) (o : Ownership) : Prop :=
   ∀ (i : Nat) (v : Validator), u.state.validators.data[i]? = some v →
     getCurrentEpoch u.state < v.activationEpoch → v.slashed = false →
     getCurrentEpoch x.state < v.exitEpoch →
     effectiveAt u i ≤ Models.supported (unslashedKeys x.state) (effectiveWeight x.state) v.pubkey +
       (held o i ∩ o.endpoint).card
 
+/-- When every activation is at most its exit, both forms of the future cover agree. -/
+theorem futureEffectiveCover_iff_withStranded {x u : ForkedBeaconState preset} {o : Ownership}
+    (order : ActivationExitOrder u.state) :
+    FutureEffectiveCover x u o ↔ FutureEffectiveCoverWithStranded x u o := by
+  constructor
+  · intro cover i v found later clean notExited
+    exact cover i v found later
+      (UInt64.lt_of_lt_of_le later (order v (Array.mem_of_getElem? found))) clean notExited
+  · intro cover i v found later _ clean notExited
+    exact cover i v found later clean notExited
+
+/-- From genesis to a state before PQ, both forms of the future cover agree. -/
+theorem _root_.EthLib.Consensus.Run.futureEffectiveCover_iff_withStranded
+    {g x u : ForkedBeaconState preset} {o : Ownership}
+    (run : Run config checks g u) (genesis : Genesis (config := config) (checks := checks) g)
+    (early : u.fork < .pq) :
+    FutureEffectiveCover x u o ↔ FutureEffectiveCoverWithStranded x u o :=
+  Internal.futureEffectiveCover_iff_withStranded (run.activationExitOrder genesis early)
+
 /-- The initial ownership covers every validator still to activate at its potential.
 
 That potential is at least its effective balance. -/
 theorem initialOwnership_futureCover (x : ForkedBeaconState preset) (high : Nat) :
     FutureEffectiveCover x x (initialOwnership x high) := by
-  intro i v found later _ notExited
+  intro i v found later _ _ notExited
   -- An activation after the current epoch is not yet active.
   have quiet : isActiveValidator v (getCurrentEpoch x.state) = false := by
     simp only [isActiveValidator, Bool.and_eq_false_iff, decide_eq_false_iff_not, UInt64.not_le]
@@ -2102,19 +2202,20 @@ Every guarded validator after it was guarded before it, with no higher effective
 No key loses endpoint tokens. -/
 theorem futureCover_mono {x u v : ForkedBeaconState preset} {before after : Ownership}
     (lookup : ∀ (i : Nat) (w : Validator), v.state.validators.data[i]? = some w →
-      getCurrentEpoch v.state < w.activationEpoch → w.slashed = false →
-      getCurrentEpoch x.state < w.exitEpoch → ∃ w₀,
+      getCurrentEpoch v.state < w.activationEpoch → getCurrentEpoch v.state < w.exitEpoch →
+      w.slashed = false → getCurrentEpoch x.state < w.exitEpoch → ∃ w₀,
         u.state.validators.data[i]? = some w₀ ∧ getCurrentEpoch u.state < w₀.activationEpoch ∧
-        w₀.slashed = false ∧ getCurrentEpoch x.state < w₀.exitEpoch ∧ w₀.pubkey = w.pubkey ∧
+        getCurrentEpoch u.state < w₀.exitEpoch ∧ w₀.slashed = false ∧
+        getCurrentEpoch x.state < w₀.exitEpoch ∧ w₀.pubkey = w.pubkey ∧
         effectiveAt v i ≤ effectiveAt u i)
     (endpointKept : ∀ i, (held before i ∩ before.endpoint).card ≤
       (held after i ∩ after.endpoint).card)
     (cover : FutureEffectiveCover x u before) :
     FutureEffectiveCover x v after := by
-  intro i w found later clean notExited
-  obtain ⟨w₀, foundU, later₀, clean₀, notExited₀, key, effective⟩ :=
-    lookup i w found later clean notExited
-  have was := cover i w₀ foundU later₀ clean₀ notExited₀
+  intro i w found later ahead clean notExited
+  obtain ⟨w₀, foundU, later₀, ahead₀, clean₀, notExited₀, key, effective⟩ :=
+    lookup i w found later ahead clean notExited
+  have was := cover i w₀ foundU later₀ ahead₀ clean₀ notExited₀
   rw [key] at was
   have kept := endpointKept i
   omega
@@ -2127,11 +2228,12 @@ theorem futureCover_records {x : ForkedBeaconState preset} {fork : Fork}
     (validators : v.validators = u.validators) (later : getCurrentEpoch u ≤ getCurrentEpoch v)
     (cover : FutureEffectiveCover x ⟨fork, u⟩ o) : FutureEffectiveCover x ⟨fork, v⟩ o := by
   apply futureCover_mono (u := ⟨fork, u⟩) ?_ (fun _ => Nat.le_refl _) cover
-  intro i w found after clean notExited
+  intro i w found after ahead clean notExited
   have foundU : u.validators.data[i]? = some w := by
     change v.validators.data[i]? = some w at found
     rwa [validators] at found
-  refine ⟨w, foundU, UInt64.lt_of_le_of_lt later after, clean, notExited, rfl, ?_⟩
+  refine ⟨w, foundU, UInt64.lt_of_le_of_lt later after, UInt64.lt_of_le_of_lt later ahead, clean,
+    notExited, rfl, ?_⟩
   simp only [effectiveAt, validators, le_refl]
 
 /-- The credit ownership mints each validator's credit units at the endpoint.
@@ -2241,7 +2343,7 @@ theorem futureCover_credit {x : ForkedBeaconState preset} {e : BalanceEvent pres
     (cover : FutureEffectiveCover x e.before before) :
     FutureEffectiveCover x e.after (creditOwnership position e before) := by
   obtain ⟨added, registry⟩ := registry
-  intro i w found later clean notExited
+  intro i w found later ahead clean notExited
   have inside : i < e.after.state.validators.data.size := (Array.getElem?_eq_some_iff.mp found).1
   have tokens := creditOwnership_endpoint fresh credit inside
   have effective : effectiveAt e.after i = w.effectiveBalance.toNat := by
@@ -2250,7 +2352,7 @@ theorem futureCover_credit {x : ForkedBeaconState preset} {e : BalanceEvent pres
   · have foundBefore : e.before.state.validators.data[i]? = some w := by
       rw [← Array.getElem?_append_left (ys := added) old, ← registry]
       exact found
-    have was := cover i w foundBefore (epochs ▸ later) clean notExited
+    have was := cover i w foundBefore (epochs ▸ later) (epochs ▸ ahead) clean notExited
     have same : effectiveAt e.before i = w.effectiveBalance.toNat := by
       simp [effectiveAt, foundBefore]
     omega
@@ -2417,7 +2519,8 @@ private theorem processPendingDeposits_reserve_covers {fork : Fork}
     {s t : BeaconState preset fork}
     {x : ForkedBeaconState preset} {high position : Nat} {before : Ownership}
     {suffix : List PendingConsolidation}
-    (electra : .pectra ≤ fork) (matched : BalancesMatch s)
+    (electra : .pectra ≤ fork) (positive : config.WithdrawalDelayPositive)
+    (matched : BalancesMatch s)
     (ordered : PendingConsolidationsOrdered config (getCurrentEpoch s).toNat s)
     (exits : ExitsOrdered s) (finite : getCurrentEpoch s < FAR_FUTURE_EPOCH)
     (delay : ∀ (i : Nat) (v : Validator), s.validators.data[i]? = some v →
@@ -2457,15 +2560,16 @@ private theorem processPendingDeposits_reserve_covers {fork : Fork}
     processPendingDeposits_pass ok
   have next := (Uint64.addChecked_ok_iff.mp (mapError_ok_iff.mp nextOk)).2
   obtain ⟨_, _, _, facts⟩ := passPendingDeposits_applied passOk
-  have shape := pass_deposit_shape_appended electra facts (by simpa using next)
+  have shape := pass_deposit_shape_appended electra
+    (fun _ => positive) facts (by simpa using next)
   obtain ⟨matchedPass, classifiedPass⟩ := shape.2.2.2 matched
   have registry : ∃ added : Array Validator, t.validators.data = s.validators.data ++ added := by
     simpa only [validators] using shape.1
   have matchedAfter : BalancesMatch t := by
     simpa only [BalancesMatch, validators, balances] using matchedPass
   have classified : ∀ j w, s.validators.data.size ≤ j → t.validators.data[j]? = some w →
-      w.activationEpoch = FAR_FUTURE_EPOCH ∧ w.exitEpoch = FAR_FUTURE_EPOCH ∧
-        w.withdrawableEpoch = FAR_FUTURE_EPOCH ∧
+      w.activationEpoch = FAR_FUTURE_EPOCH ∧
+        (getCurrentEpoch s).toNat + 1 ≤ w.withdrawableEpoch.toNat ∧
           w.effectiveBalance.toNat ≤ actualBalanceAt (⟨fork, t⟩ : ForkedBeaconState preset) j := by
     simpa only [validators, actualBalanceAt, balances] using classifiedPass
   have hiddenPass := pass_deposit_due_hidden_of_shape electra shape.2.2.1
@@ -2482,7 +2586,7 @@ private theorem processPendingDeposits_reserve_covers {fork : Fork}
     (fun _ i v found due => endpoint_dueExited finite (exits v (Array.mem_of_getElem? found))
       (delay i v found) due) fresh credit cover,
     fun cover => futureCover_credit (e := event) registry epoch matched
-      (fun j w outside found => (classified j w outside found).2.2.2) fresh credit cover⟩
+      (fun j w outside found => (classified j w outside found).2.2) fresh credit cover⟩
   apply reserveCut_credit_hidden_append (e := event)
     (fun i _ due grew => hidden i due grew) rfl registry matchedAfter.symm fresh credit
   · intro j w outside _
@@ -2503,7 +2607,8 @@ private theorem reservedEvent_processPendingDeposits_cover {fork : Fork}
     {s t : BeaconState preset fork} {x : ForkedBeaconState preset}
     {high eventPosition paymentPosition : Nat} {before : Ownership}
     {rounding : Nat → Nat} {queue : List TaggedEntry}
-    (electra : .pectra ≤ fork) (matched : BalancesMatch s)
+    (electra : .pectra ≤ fork) (positive : config.WithdrawalDelayPositive)
+    (matched : BalancesMatch s)
     (ordered : PendingConsolidationsOrdered config (getCurrentEpoch s).toNat s)
     (exits : ExitsOrdered s) (finite : getCurrentEpoch s < FAR_FUTURE_EPOCH)
     (delay : ∀ (i : Nat) (v : Validator), s.validators.data[i]? = some v →
@@ -2526,7 +2631,8 @@ private theorem reservedEvent_processPendingDeposits_cover {fork : Fork}
   let event : BalanceEvent preset :=
     ⟨.deposits, ⟨fork, s⟩, ⟨fork, t⟩, consumedDeposits s t electra, 0⟩
   have credit := ownedCredit_deposit (e := event) rfl electra reserve.1 fresh
-  have transported := processPendingDeposits_reserve_covers electra matched ordered exits finite
+  have transported := processPendingDeposits_reserve_covers electra positive matched ordered exits
+    finite
     delay queueIn referenceSize ok fresh reserve
   refine ⟨?_, transported.2.1, transported.2.2⟩
   refine ⟨?_, assignment, assignmentCut_credit assignment credit (List.Sublist.refl _), ?_⟩
@@ -2541,6 +2647,9 @@ private theorem reservedEvent_processPendingDeposits_cover {fork : Fork}
     rw [epoch]
     exact transported.1
 
+/-- The epoch stages before the pending deposits keep the facts that the deposits read.
+
+They keep the slot, the order of the pending consolidations and of the exits, and the delay. -/
 theorem deposit_prefix_facts {fork : Fork} {s t : BeaconState preset fork}
     (trace : EpochTrace (EpochStage.action config checks)
       [.justification, .inactivity, .rewards, .registry, .slashings, .eth1Reset] s t)
@@ -3296,7 +3405,8 @@ theorem reservedReplay_processPendingDeposits_frame {fork : Fork}
     {s t : BeaconState preset fork} {x start : ForkedBeaconState preset}
     {high eventPosition paymentPosition callPosition : Nat} {startEpoch : Epoch}
     {rounding : Nat → Nat} {queue : List TaggedEntry} {before eventOwned : Ownership}
-    (electra : .pectra ≤ fork) (matched : BalancesMatch s)
+    (electra : .pectra ≤ fork) (positive : config.WithdrawalDelayPositive)
+    (matched : BalancesMatch s)
     (ordered : PendingConsolidationsOrdered config (getCurrentEpoch s).toNat s)
     (exits : ExitsOrdered s) (finite : getCurrentEpoch s < FAR_FUTURE_EPOCH)
     (delay : ∀ (i : Nat) (v : Validator), s.validators.data[i]? = some v →
@@ -3334,7 +3444,8 @@ theorem reservedReplay_processPendingDeposits_frame {fork : Fork}
   have tagged := tagEvent_processPendingDeposits (position := callPosition) electra ok erasure
   obtain ⟨owned, cover, future⟩ := reservedEvent_processPendingDeposits_cover
     (paymentPosition := paymentPosition)
-    electra matched ordered exits finite delay queueIn referenceSize ok fresh reserve assignment
+    electra positive matched ordered exits finite delay queueIn referenceSize ok fresh reserve
+    assignment
   have notTransfer : BalanceSource.deposits ≠ .consolidations := by decide
   -- The event's own reserve, assignment and outgoing erasure form the frame at its output.
   have reserveT := owned.2.2.2
@@ -3640,15 +3751,21 @@ theorem futureCover_of_kept {x : ForkedBeaconState preset} {fork : Fork}
     (cover : FutureEffectiveCover x ⟨fork, u⟩ o) :
     FutureEffectiveCover x ⟨fork, v⟩ o := by
   apply futureCover_mono (u := ⟨fork, u⟩) ?_ (fun _ => Nat.le_refl _) cover
-  intro i w found later clean notExited
+  intro i w found later ahead clean notExited
   obtain ⟨w₀, foundU, key, effective, _, slashed, life⟩ := kept i w found
   have laterU : getCurrentEpoch u < w.activationEpoch := epoch ▸ later
-  refine ⟨w₀, foundU, ?_, slashed clean, ?_, key.symm, ?_⟩
+  have aheadU : getCurrentEpoch u < w.exitEpoch := epoch ▸ ahead
+  refine ⟨w₀, foundU, ?_, ?_, slashed clean, ?_, key.symm, ?_⟩
   · by_cases unset : w₀.activationEpoch = FAR_FUTURE_EPOCH
     · rw [unset]
       exact UInt64.lt_of_lt_of_le laterU (le_far _)
     · rw [← life.activationEpoch unset]
       exact laterU
+  · by_cases unset : w₀.exitEpoch = FAR_FUTURE_EPOCH
+    · rw [unset]
+      exact UInt64.lt_of_lt_of_le aheadU (le_far _)
+    · rw [← life.exitEpoch unset]
+      exact aheadU
   · by_cases unset : w₀.exitEpoch = FAR_FUTURE_EPOCH
     · rw [unset]
       exact UInt64.lt_of_lt_of_le notExited (le_far _)

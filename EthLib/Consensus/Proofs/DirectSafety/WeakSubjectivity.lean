@@ -405,6 +405,8 @@ theorem source_safety_of_weakSubjectivityPeriod_gloas {g x a b : ForkedBeaconSta
     -- Assume that from Gloas the registry at the end of each run has at most `2^40` keys.
     (roomA : .glamsterdam ≤ a.fork → a.state.validators.data.size ≤ 2 ^ 40)
     (roomB : .glamsterdam ≤ b.fork → b.state.validators.data.size ≤ 2 ^ 40)
+    -- Both runs end before PQ.
+    (beforePqA : a.fork < .pq) (beforePqB : b.fork < .pq)
     -- Each run keeps enough active stake through one epoch past its finalized epoch.
     (enoughA : EnoughStake (shared.append left) b.state.finalizedCheckpoint.epoch.toNat)
     (enoughB : EnoughStake (shared.append right) b.state.finalizedCheckpoint.epoch.toNat)
@@ -436,9 +438,17 @@ theorem source_safety_of_weakSubjectivityPeriod_gloas {g x a b : ForkedBeaconSta
     have early := epoch_le_of_conflict shared left right ordered conflict
     have later := UInt64.le_iff_toNat_le.mp ordered
     omega
-  rcases (accountable_safety shared left right parameters genesis enoughA enoughB ordered
-    conflict).aprioriFork genesis parameters caps aligned twoSlots roomA roomB start with
-    bound | hashes
+  rcases (accountable_safety_of_lt_pq shared left right parameters genesis beforePqA beforePqB
+    enoughA enoughB ordered
+    conflict).aprioriFork genesis parameters caps aligned twoSlots roomA roomB
+      (.of_lt_pq beforePqA) (.of_lt_pq beforePqB)
+      (shared.not_legacyKeyCollision_of_lt_pq
+        (Nat.lt_of_le_of_lt (fork_le_of_chainSteps left.chainSteps) beforePqA))
+      (fun late => absurd (Nat.lt_of_le_of_lt (fork_le_of_chainSteps left.chainSteps) beforePqA)
+        (Nat.not_lt_of_le late))
+      (fun late => absurd (Nat.lt_of_le_of_lt (fork_le_of_chainSteps left.chainSteps) beforePqA)
+        (Nat.not_lt_of_le late))
+    start with bound | hashes
   swap
   · exact .inr hashes
   refine .inl ?_
@@ -587,6 +597,8 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope {g x a b : ForkedB
     (aligned : MaxEffectiveBalancesAligned preset)
     -- The reference state is from Gloas.
     (gloas : .glamsterdam ≤ x.fork)
+    -- Both runs end before PQ.
+    (beforePqA : a.fork < .pq) (beforePqB : b.fork < .pq)
     -- Each run keeps enough active stake through one epoch past its finalized epoch.
     (enoughA : EnoughStake (shared.append left) b.state.finalizedCheckpoint.epoch.toNat)
     (enoughB : EnoughStake (shared.append right) b.state.finalizedCheckpoint.epoch.toNat)
@@ -639,7 +651,8 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope {g x a b : ForkedB
   -- With the flag set, no run must end before Gloas, and no run crosses from before Electra.
   obtain ⟨eventsA, eventsB, replayedA, replayedB, bound⟩ := source_safetyWith shared left right
     parameters genesis delay twoSlots caps aligned true (fun off => by simp at off)
-    (fun off => by simp at off) (fun before _ => absurd before (Nat.not_lt_of_le electra)) start
+    (fun off => by simp at off) beforePqA beforePqB
+    (fun before _ => absurd before (Nat.not_lt_of_le electra)) start
     enoughA enoughB ordered conflict
   refine ⟨eventsA, eventsB, replayedA, replayedB, ?_⟩
   rcases bound with bound | hashes
@@ -713,6 +726,8 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope_of_guard
     (bands : preset.IncrementWithinUpwardBand)
     -- The reference state is from Gloas.
     (gloas : .glamsterdam ≤ x.fork)
+    -- Both runs end before PQ.
+    (beforePqA : a.fork < .pq) (beforePqB : b.fork < .pq)
     -- Assume that the registry at the end of each run has at most `2^40` keys.
     (roomA : a.state.validators.data.size ≤ 2 ^ 40)
     (roomB : b.state.validators.data.size ≤ 2 ^ 40)
@@ -772,14 +787,16 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope_of_guard
     omega
   obtain ⟨eventsA, eventsB, replayedA, replayedB, bound⟩ :=
     source_safety_of_weakSubjectivityPeriod_gloasEnvelope shared left right parameters genesis
-      delay twoSlots caps aligned gloas enoughA enoughB ordered conflict periodOk totalOk churnOk
-      within
+      delay twoSlots caps aligned gloas beforePqA beforePqB enoughA enoughB ordered conflict
+      periodOk totalOk churnOk within
   refine ⟨eventsA, eventsB, replayedA, replayedB, bound.imp_left fun margin => margin.trans ?_⟩
   -- Each run is cut after its last step from epoch `high + 1`, where its losses fit the budget.
   have lossA := lossCorrection_le_lossBudgetWith_of_guard shared left genesis parameters caps
-    aligned true (fun off => by simp at off) (fun _ => roomA) start guard twoSlots bands replayedA
+    aligned true (fun off => by simp at off) (fun _ => roomA) (.of_lt_pq beforePqA) start guard
+    twoSlots bands replayedA
   have lossB := lossCorrection_le_lossBudgetWith_of_guard shared right genesis parameters caps
-    aligned true (fun off => by simp at off) (fun _ => roomB) start guard twoSlots bands replayedB
+    aligned true (fun off => by simp at off) (fun _ => roomB) (.of_lt_pq beforePqB) start guard
+    twoSlots bands replayedB
   gcongr
   · exact gloasEnvelopeExcess_mono_loss _ _ _ _ _ _ _ lossA
   · exact gloasEnvelopeExcess_mono_loss _ _ _ _ _ _ _ lossB
@@ -921,6 +938,8 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope_mainnet
     (right : Run Config.mainnet checks x b) (genesis : Genesis Config.mainnet checks g)
     -- The reference state is from Gloas.
     (gloas : .glamsterdam ≤ x.fork)
+    -- Both runs end before PQ.
+    (beforePqA : a.fork < .pq) (beforePqB : b.fork < .pq)
     -- Each run keeps enough active stake through one epoch past its finalized epoch.
     (enoughA : EnoughStake (shared.append left) b.state.finalizedCheckpoint.epoch.toNat)
     (enoughB : EnoughStake (shared.append right) b.state.finalizedCheckpoint.epoch.toNat)
@@ -968,8 +987,8 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope_mainnet
   obtain ⟨eventsA, eventsB, replayedA, replayedB, bound⟩ :=
     source_safety_of_weakSubjectivityPeriod_gloasEnvelope shared left right
       ⟨by decide, by decide, by decide⟩ genesis (by decide) (by decide) CapOrder.mainnet
-      maxEffectiveBalancesAligned_mainnet gloas enoughA enoughB ordered conflict periodOk totalOk
-      churnOk within
+      maxEffectiveBalancesAligned_mainnet gloas beforePqA beforePqB enoughA enoughB ordered
+      conflict periodOk totalOk churnOk within
   refine ⟨eventsA, eventsB, replayedA, replayedB, bound.imp_left fun margin => margin.trans ?_⟩
   -- On mainnet the rate beyond three weighted churns fits its bound, in each run.
   have rateA := gloasEnvelopeRate_sub_le_mainnet gloas totalOk churnOk
@@ -994,6 +1013,8 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope_mainnet_of_guard
     (right : Run Config.mainnet checks x b) (genesis : Genesis Config.mainnet checks g)
     -- The reference state is from Gloas.
     (gloas : .glamsterdam ≤ x.fork)
+    -- Both runs end before PQ.
+    (beforePqA : a.fork < .pq) (beforePqB : b.fork < .pq)
     -- Assume that the registry at the end of each run has at most `2^40` keys.
     (roomA : a.state.validators.data.size ≤ 2 ^ 40)
     (roomB : b.state.validators.data.size ≤ 2 ^ 40)
@@ -1051,16 +1072,16 @@ theorem source_safety_of_weakSubjectivityPeriod_gloasEnvelope_mainnet_of_guard
     omega
   obtain ⟨eventsA, eventsB, replayedA, replayedB, bound⟩ :=
     source_safety_of_weakSubjectivityPeriod_gloasEnvelope_mainnet shared left right genesis gloas
-      enoughA enoughB ordered conflict periodOk totalOk churnOk within
+      beforePqA beforePqB enoughA enoughB ordered conflict periodOk totalOk churnOk within
   refine ⟨eventsA, eventsB, replayedA, replayedB, bound.imp_left fun margin => margin.trans ?_⟩
   -- Each run is cut after its last step from epoch `high + 1`, where its losses fit the budget.
   have lossA := lossCorrection_le_lossBudgetWith_of_guard shared left genesis
     ⟨by decide, by decide, by decide⟩ CapOrder.mainnet maxEffectiveBalancesAligned_mainnet true
-    (fun off => by simp at off) (fun _ => roomA) start guard (by decide)
+    (fun off => by simp at off) (fun _ => roomA) (.of_lt_pq beforePqA) start guard (by decide)
     Preset.incrementWithinUpwardBand_mainnet replayedA
   have lossB := lossCorrection_le_lossBudgetWith_of_guard shared right genesis
     ⟨by decide, by decide, by decide⟩ CapOrder.mainnet maxEffectiveBalancesAligned_mainnet true
-    (fun off => by simp at off) (fun _ => roomB) start guard (by decide)
+    (fun off => by simp at off) (fun _ => roomB) (.of_lt_pq beforePqB) start guard (by decide)
     Preset.incrementWithinUpwardBand_mainnet replayedB
   gcongr
   · exact gloasEnvelopeExcess_mono_loss _ _ _ _ _ _ _ lossA

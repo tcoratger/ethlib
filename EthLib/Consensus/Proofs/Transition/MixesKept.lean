@@ -164,7 +164,7 @@ theorem mixesKeptBut_processBlock {block : BeaconBlock preset fork}
       (frame_processBlockExecution ok).slot⟩)
     randao
     (fun _ ok => Writes.of_kept (Kept.of_payloadInputs (payloadInputs_processEth1Data ok)))
-  -- From Altair the sync aggregate keeps the mixes and the slot.
+  -- From Altair to Heze the sync aggregate keeps the mixes and the slot, and elsewhere none runs.
   have tail : Writes run.operated run.result := run.syncedStep_of Writes Writes.refl fun _ synced =>
     Writes.of_kept (Kept.of_payloadInputs (payloadInputsLaws.processSyncAggregate synced))
   exact head.trans <| (Writes.of_kept (Kept.of_payloadInputs
@@ -180,11 +180,11 @@ theorem committeesKept_processBlock
     {block : BeaconBlock preset fork}
     (computed : processBlock config checks engine state block = .ok after) {epoch : Epoch}
     (low : getPreviousEpoch state ≤ epoch) (high : epoch ≤ getCurrentEpoch state) :
-    CommitteesKept epoch state after := by
+    CommitteesKept config epoch state after := by
   have previous := getPreviousEpoch_toNat state
   have lowNat := UInt64.le_iff_toNat_le.mp low
   -- The block writes at most the mix of the current epoch, which the seed never reads.
-  exact CommitteesKept.of_activeKept apart
+  exact CommitteesKept.of_activeKept Iff.rfl apart
     ((activeKept_processBlock computed).mono
       (UInt64.le_trans high (getCurrentEpoch_le_activityFixedEpoch state)))
     (mixesKeptBut_processBlock computed) high (by omega)
@@ -200,7 +200,7 @@ theorem committeesKept_advanceSlot
     (apart : preset.MIN_SEED_LOOKAHEAD.toNat + 2 < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     (computed : advanceSlot config checks state = .ok after) {epoch : Epoch}
     (low : getPreviousEpoch after ≤ epoch) (high : epoch ≤ getCurrentEpoch state) :
-    CommitteesKept epoch state after := by
+    CommitteesKept config epoch state after := by
   have slots := advanceSlot_slot computed
   -- The slot never moves the current epoch back.
   have current : (getCurrentEpoch state).toNat ≤ (getCurrentEpoch after).toNat := by
@@ -210,7 +210,7 @@ theorem committeesKept_advanceSlot
   have lowNat := UInt64.le_iff_toNat_le.mp low
   have highNat := UInt64.le_iff_toNat_le.mp high
   -- The slot writes at most the mix of the epoch it reaches, which the seed never reads.
-  exact CommitteesKept.of_activeKept apart
+  exact CommitteesKept.of_activeKept Iff.rfl apart
     ((activeKept_advanceSlot computed).mono
       (UInt64.le_trans high (getCurrentEpoch_le_activityFixedEpoch state)))
     (mixesKeptBut_advanceSlot computed) (UInt64.le_iff_toNat_le.mpr (by omega)) (by omega)

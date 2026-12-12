@@ -6,7 +6,9 @@ import EthLib.Base.Proofs.Uint64
 import EthLib.Consensus.Proofs.Transition.Totality.PendingDeposits
 
 /-!
-# Proofs: the helpers of the deposit queue and of the effective balance
+# Proofs: the helpers of the upgrades, of the deposit queue and of the effective balance
+
+An upgrade carries a list with a fixed limit as the same elements.
 
 A queue holds a validator for a key when one of its deposits has the key and a valid signature.
 
@@ -20,6 +22,12 @@ A balance leaves the band around its effective balance when it falls below or ri
 namespace EthLib.Consensus
 
 open Base Uint64 Cryptography.Bls Serialization.Ssz
+
+/-- A list carried to another fork holds the same elements. -/
+theorem carryLimited_data {fork post : Fork} {α : Type} {limit : Nat}
+    (list : ForkList .glamsterdam fork α limit (some limit)) :
+    (carryLimited (post := post) list).data = list.data := by
+  rfl
 
 /-- A short-circuit test over a list whose tests never fail finds exactly a passing element. -/
 private theorem anyM_eq_ok_iff {α ε : Type} {test : α → Except ε Bool}

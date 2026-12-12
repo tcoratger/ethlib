@@ -22,7 +22,7 @@ open Base Uint64 Models DirectSafety DirectSafety.Apriori.Internal
 variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 
 /-- Epochs cannot decrease, so a step inside a same-epoch run starts in that epoch. -/
-private theorem step_start_epoch_eq {m n a b : ForkedBeaconState preset}
+theorem step_start_epoch_eq {m n a b : ForkedBeaconState preset}
     (r : Run config checks m n) (same : getCurrentEpoch n.state = getCurrentEpoch m.state)
     (step : Step config checks a b) (member : r.Contains step) :
     getCurrentEpoch a.state = getCurrentEpoch m.state := by
@@ -32,7 +32,7 @@ private theorem step_start_epoch_eq {m n a b : ForkedBeaconState preset}
     (currentEpoch_le_of_chainSteps before.chainSteps)
 
 /-- A final step can cross the boundary, but it still starts in the prefix's epoch. -/
-private theorem snoc_step_start_epoch_eq {m z n a b : ForkedBeaconState preset}
+theorem snoc_step_start_epoch_eq {m z n a b : ForkedBeaconState preset}
     (pre : Run config checks m z) (last : Step config checks z n)
     (same : getCurrentEpoch z.state = getCurrentEpoch m.state)
     (step : Step config checks a b) (member : (pre.snoc last).Contains step) :
@@ -99,6 +99,8 @@ theorem epochFloor {g m n : ForkedBeaconState preset} (shared : Run config check
     (fits : .pectra ≤ m.fork ∨ (.altair ≤ m.fork ∧ n.fork ≤ m.fork))
     -- From Gloas the registry at `n` has at most `2^40` keys.
     (small : .glamsterdam ≤ n.fork → n.state.validators.data.size ≤ 2 ^ 40)
+    -- The run does not cross into PQ, whose upgrade rewrites each key.
+    (within : PqUncrossed m.fork n.fork)
     -- The run stays in the epoch of `m`.
     --
     -- Or it ends with the slot step that leaves that epoch, at the first slot of the next epoch.
@@ -232,8 +234,8 @@ theorem epochFloor {g m n : ForkedBeaconState preset} (shared : Run config check
       preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat / 2 := by simp
   obtain ⟨last, trace, balance, debt, -, w, final, -, used, -, bounded, startSlashed⟩ :=
     FloorTrace.run_of_le_cap_general_any_fork shared r genesis caps delay small
-      (getCurrentEpoch m.state).toNat endEpoch iv val hval (.inl (hact.imp_right (Nat.le_trans (by
-          decide : Fork.pectra ≤ .fusaka))))
+      within (getCurrentEpoch m.state).toNat endEpoch iv val hval
+      (.inl (hact.imp_right (Nat.le_trans (by decide : Fork.pectra ≤ .fusaka))))
       (min (actualBalanceAt m iv.toNat) C) (effectiveAt m iv.toNat)
       (EthLib.Consensus.parameters preset m.fork).MIN_SLASHING_PENALTY_QUOTIENT.toNat
       hC positive
@@ -245,8 +247,11 @@ theorem epochFloor {g m n : ForkedBeaconState preset} (shared : Run config check
           ((Run.nil.snoc step).append post').chainSteps)
         refine ⟨Or.inl ?_, ⟨fun clean => ?_, fun slashed => ?_⟩, ?_,
           fun evs hevs => no_crossing_of_regime_any_fork shared pre' genesis caps step regime
+            ((pre'.pqUncrossed_suffix within).prefix (fork_le_of_chainSteps post'.chainSteps))
             hevs⟩
-        · obtain ⟨w', found', life⟩ := post'.registryLifecycle.validators iv.toNat w found
+        · obtain ⟨w', found', life⟩ :=
+            (post'.registryLifecycle ((pre'.snoc step).pqUncrossed_suffix within)).validators
+              iv.toNat w found
           have kept := hexit w' found'
           have small := w'.exitEpoch.toNat_lt
           by_cases assigned : w.exitEpoch = FAR_FUTURE_EPOCH

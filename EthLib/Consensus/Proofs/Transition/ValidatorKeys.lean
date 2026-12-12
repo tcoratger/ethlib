@@ -48,10 +48,12 @@ Its indices must fit the bound of that fork, and its signers must keep their key
 
 The other state must read the fork version of the first at the target epoch of the data.
 
-It must also have the genesis validators root of the first. -/
+It must also have the genesis validators root of the first.
+
+This holds before PQ at both forks, while attestations carry a BLS signature. -/
 theorem isValidIndexedAttestation_atFork_of_signerKeys {post : Fork}
     {one : BeaconState preset fork} {other : BeaconState preset post}
-    {indexed : IndexedAttestation preset fork}
+    {indexed : IndexedAttestation preset fork} (before : fork < .pq) (beforePost : post < .pq)
     -- The indices fit the bound of the fork of the other state.
     (fits : indexed.attestingIndices.data.size ≤ maxAttesters preset post)
     (valid : isValidIndexedAttestation config checks one indexed = .ok true)
@@ -63,7 +65,8 @@ theorem isValidIndexedAttestation_atFork_of_signerKeys {post : Fork}
     (version : other.forkVersions.versionAt indexed.data.target.epoch =
       one.forkVersions.versionAt indexed.data.target.epoch)
     (genesisValidatorsRoot : other.genesisValidatorsRoot = one.genesisValidatorsRoot) :
-    isValidIndexedAttestation config checks other (indexed.atFork fits) = .ok true := by
+    isValidIndexedAttestation config checks other
+      (indexed.atFork fits ⟨fun _ => beforePost, fun _ => before⟩) = .ok true := by
   -- Each signer is in the first registry, so it reads one key in either state.
   have read : ∀ index ∈ indexed.attestingIndices.data.toList,
       (Validator.pubkey <$> liftAccessor (getValidator other index)) =
@@ -79,7 +82,8 @@ theorem isValidIndexedAttestation_atFork_of_signerKeys {post : Fork}
       getDomain config one DOMAIN_BEACON_ATTESTER (some indexed.data.target.epoch) := by
     simp only [getDomain, Option.getD_some, version, genesisValidatorsRoot]
   unfold isValidIndexedAttestation at valid ⊢
-  simp only [IndexedAttestation.atFork, bind_pure_comp, Array.mapM_eq_mapM_toList] at valid ⊢
+  simp only [before, beforePost, ↓reduceDIte, IndexedAttestation.atFork, bind_pure_comp,
+    Array.mapM_eq_mapM_toList] at valid ⊢
   -- The two reads of the keys agree on every signer, so the two maps agree.
   rw [mapM_congr read, domain]
   exact valid
@@ -88,9 +92,11 @@ theorem isValidIndexedAttestation_atFork_of_signerKeys {post : Fork}
 
 The other state must read the fork version of the first at the target epoch of the data.
 
-It must also have the genesis validators root of the first. -/
+It must also have the genesis validators root of the first.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem isValidIndexedAttestation_of_signerKeys {one other : BeaconState preset fork}
-    {indexed : IndexedAttestation preset fork}
+    {indexed : IndexedAttestation preset fork} (before : fork < .pq)
     (valid : isValidIndexedAttestation config checks one indexed = .ok true)
     -- Each signer names in the other state the key that it names in the first.
     (keys : ∀ index ∈ indexed.attestingIndices.data.toList, ∀ validator,
@@ -101,8 +107,8 @@ theorem isValidIndexedAttestation_of_signerKeys {one other : BeaconState preset 
       one.forkVersions.versionAt indexed.data.target.epoch)
     (genesisValidatorsRoot : other.genesisValidatorsRoot = one.genesisValidatorsRoot) :
     isValidIndexedAttestation config checks other indexed = .ok true :=
-  isValidIndexedAttestation_atFork_of_signerKeys indexed.attestingIndices.size_le_limit valid keys
-    version genesisValidatorsRoot
+  isValidIndexedAttestation_atFork_of_signerKeys before before
+    indexed.attestingIndices.size_le_limit valid keys version genesisValidatorsRoot
 
 /-- An indexed attestation valid in one state is valid in another state.
 
@@ -112,10 +118,12 @@ So it is enough that both registries are prefixes of the keys of a common state.
 
 The signers must be in the other registry.
 
-The two states must agree on the fork versions and the genesis validators root. -/
+The two states must agree on the fork versions and the genesis validators root.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem isValidIndexedAttestation_of_keys {post : Fork} {one other : BeaconState preset fork}
     {common : BeaconState preset post}
-    {indexed : IndexedAttestation preset fork}
+    {indexed : IndexedAttestation preset fork} (before : fork < .pq)
     (valid : isValidIndexedAttestation config checks one indexed = .ok true)
     (oneKeys : validatorKeys one <+: validatorKeys common)
     (otherKeys : validatorKeys other <+: validatorKeys common)
@@ -127,8 +135,8 @@ theorem isValidIndexedAttestation_of_keys {post : Fork} {one other : BeaconState
     (inside : ∀ index ∈ indexed.attestingIndices.data.toList,
       index.toNat < other.validators.data.size) :
     isValidIndexedAttestation config checks other indexed = .ok true := by
-  refine isValidIndexedAttestation_of_signerKeys valid (fun index member validator read => ?_)
-    (by rw [forkVersions]) genesisValidatorsRoot
+  refine isValidIndexedAttestation_of_signerKeys before valid
+    (fun index member validator read => ?_) (by rw [forkVersions]) genesisValidatorsRoot
   -- Each signer has the key of the common state at its position, in either state.
   have found := getValidator_eq_ok_iff.mp read
   obtain ⟨w, foundOther⟩ : ∃ w, other.validators.data[index.toNat]? = some w :=
@@ -145,10 +153,12 @@ It is enough that the keys of a common state are a prefix of the keys of both.
 
 The signers must be in the registry of that common state.
 
-The two states must agree on the fork versions and the genesis validators root. -/
+The two states must agree on the fork versions and the genesis validators root.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem isValidIndexedAttestation_of_common_keys {post : Fork}
     {one other : BeaconState preset fork} {common : BeaconState preset post}
-    {indexed : IndexedAttestation preset fork}
+    {indexed : IndexedAttestation preset fork} (before : fork < .pq)
     (valid : isValidIndexedAttestation config checks one indexed = .ok true)
     (oneKeys : validatorKeys common <+: validatorKeys one)
     (otherKeys : validatorKeys common <+: validatorKeys other)
@@ -160,8 +170,8 @@ theorem isValidIndexedAttestation_of_common_keys {post : Fork}
     (inside : ∀ index ∈ indexed.attestingIndices.data.toList,
       index.toNat < common.validators.data.size) :
     isValidIndexedAttestation config checks other indexed = .ok true := by
-  refine isValidIndexedAttestation_of_signerKeys valid (fun index member validator read => ?_)
-    (by rw [forkVersions]) genesisValidatorsRoot
+  refine isValidIndexedAttestation_of_signerKeys before valid
+    (fun index member validator read => ?_) (by rw [forkVersions]) genesisValidatorsRoot
   -- Each signer has the key of the common state at its position, in either state.
   obtain ⟨c, foundC⟩ : ∃ c, common.validators.data[index.toNat]? = some c :=
     ⟨_, Array.getElem?_eq_getElem (inside index member)⟩
@@ -197,26 +207,29 @@ theorem keys_advanceSlot {state after : BeaconState preset fork}
       exact ⟨List.prefix_refl _, id⟩
   exact ⟨first.pubkeysPrefix.trans second.1, second.2 ∘ first.pubkeysDistinct⟩
 
-/-- One step of a chain keeps the public keys as a prefix, and keeps distinct keys distinct. -/
+/-- One step of a chain keeps the public keys as a prefix, and keeps distinct keys distinct.
+
+The step must not cross into PQ, whose upgrade rewrites the key field of each validator. -/
 private theorem keys_chainStep {forked after : ForkedBeaconState preset}
-    (step : ChainStep config checks forked after) :
+    (step : ChainStep config checks forked after)
+    (within : PqUncrossed forked.fork after.fork) :
     validatorKeys forked.state <+: validatorKeys after.state ∧
       (PubkeysDistinct forked.state → PubkeysDistinct after.state) := by
-  -- The prefix and the distinct keys hold at every fork that the specification covers.
+  -- The prefix and the distinct keys hold at every fork before PQ.
   --
   -- They hold for slots, epochs, blocks and upgrades.
   cases step with
   | slot computed =>
     obtain ⟨advanced, advancedOk, upgraded⟩ := bind_ok_iff.mp computed
-    -- Each upgrade is an upgrade frame, which carries the keys.
-    obtain ⟨kept, distinct⟩ := processUpgrades_induction
+    -- Each upgrade is an upgrade frame, which carries the keys before PQ.
+    obtain ⟨kept, distinct⟩ := processUpgrades_induction_within (forked := ⟨forked.fork, advanced⟩)
       (property := fun upgraded =>
         validatorKeys advanced <+: validatorKeys upgraded.state ∧
           (PubkeysDistinct advanced → PubkeysDistinct upgraded.state))
-      (fun holds stepOk =>
+      (fun holds stepOk early =>
         have frame := upgradeFrame_upgradeNext stepOk
-        ⟨holds.1.trans frame.pubkeysPrefix, frame.pubkeysDistinct ∘ holds.2⟩)
-      ⟨List.prefix_refl _, id⟩ upgraded
+        ⟨holds.1.trans (frame.pubkeysPrefix early), frame.pubkeysDistinct early ∘ holds.2⟩)
+      ⟨List.prefix_refl _, id⟩ upgraded within
     obtain ⟨first, firstDistinct⟩ := keys_advanceSlot advancedOk
     exact ⟨first.trans kept, distinct ∘ firstDistinct⟩
   | block engine signed validateResult computed =>
@@ -244,16 +257,23 @@ private theorem keys_chainStep {forked after : ForkedBeaconState preset}
 
 Keys that are distinct in the first state are distinct in the last.
 
-So a chain from a later state keeps its keys distinct when they are distinct in that state. -/
+So a chain from a later state keeps its keys distinct when they are distinct in that state.
+
+The run must not cross into PQ: it ends before PQ or starts at PQ. -/
 theorem validatorKeys_prefix_and_distinct_of_chainSteps {first last : ForkedBeaconState preset}
-    (steps : Relation.ReflTransGen (ChainStep config checks) first last) :
+    (steps : Relation.ReflTransGen (ChainStep config checks) first last)
+    (within : PqUncrossed first.fork last.fork) :
     validatorKeys first.state <+: validatorKeys last.state ∧
       (PubkeysDistinct first.state → PubkeysDistinct last.state) := by
   induction steps with
   | refl => exact ⟨List.prefix_refl _, id⟩
-  | tail _ step more =>
-    obtain ⟨kept, distinct⟩ := keys_chainStep step
-    exact ⟨more.1.trans kept, distinct ∘ more.2⟩
+  | @tail middle last steps step more =>
+    -- The fork never goes back along the run, so each step stays on one side of PQ.
+    obtain ⟨before, stepWithin⟩ :=
+      within_pq_split (fork_le_of_chainSteps steps) step.fork_le within
+    obtain ⟨kept, distinct⟩ := keys_chainStep step stepWithin
+    obtain ⟨keptBefore, distinctBefore⟩ := more before
+    exact ⟨keptBefore.trans kept, distinct ∘ distinctBefore⟩
 
 /-- Along a chain from genesis, the public keys of the validators stay a prefix and stay distinct.
 
@@ -261,7 +281,7 @@ The keys of the genesis state, built from deposits, are a prefix of the keys of 
 
 The keys of every state of the chain are distinct.
 
-The specification defines genesis only at Phase 0. -/
+The specification defines genesis only at Phase 0, and the chain must end before PQ. -/
 theorem validatorKeys_prefix_and_distinct_of_genesis_chainSteps
     {eth1BlockHash : Hash32} {eth1Timestamp : UInt64} {deposits : Array Deposit}
     {genesis : BeaconState preset fork} {last : ForkedBeaconState preset}
@@ -269,7 +289,8 @@ theorem validatorKeys_prefix_and_distinct_of_genesis_chainSteps
     (initialized :
       initializeBeaconStateFromEth1 config checks eth1BlockHash eth1Timestamp deposits phase0 =
         .ok genesis)
-    (steps : Relation.ReflTransGen (ChainStep config checks) ⟨fork, genesis⟩ last) :
+    (steps : Relation.ReflTransGen (ChainStep config checks) ⟨fork, genesis⟩ last)
+    (early : last.fork < .pq) :
     validatorKeys genesis <+: validatorKeys last.state ∧ PubkeysDistinct last.state := by
   have before := lt_altair_of_phase0 phase0
   obtain ⟨genesisTime, bodyRoot, _, root, frame, rfl⟩ :=
@@ -280,7 +301,7 @@ theorem validatorKeys_prefix_and_distinct_of_genesis_chainSteps
     simp [PubkeysDistinct, validatorKeys, emptyGenesisState]
   -- The genesis state has distinct keys, since it is built from the empty registry by deposits.
   have distinct := frame.pubkeysDistinct empty
-  obtain ⟨kept, carried⟩ := validatorKeys_prefix_and_distinct_of_chainSteps steps
+  obtain ⟨kept, carried⟩ := validatorKeys_prefix_and_distinct_of_chainSteps steps (.inl early)
   exact ⟨kept, carried distinct⟩
 
 /-- The key at a registry position, or the default key past the end. -/

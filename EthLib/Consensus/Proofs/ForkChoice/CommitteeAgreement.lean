@@ -23,16 +23,16 @@ open Base
 
 variable {preset : Preset} {fork : Fork} {config : Config}
   {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
-  {store : Store preset fork}
+  {store : Store preset}
 
 /-- A walk from another payload status of the start reaches the same root. -/
 private theorem Store.getAncestor_ok_of_status {node reached : ForkChoiceNode} {slot : Slot}
-    (status : PayloadStatus) (walk : store.getAncestor node slot = .ok reached) :
-    ∃ other, store.getAncestor ⟨node.root, status⟩ slot = .ok other ∧
+    (status : PayloadStatus) (walk : store.getAncestor fork node slot = .ok reached) :
+    ∃ other, store.getAncestor fork ⟨node.root, status⟩ slot = .ok other ∧
       other.root = reached.root := by
-  have same := Store.getAncestor_root (store := store) node status slot
+  have same := Store.getAncestor_root (fork := fork) (store := store) node status slot
   rw [walk] at same
-  cases other : store.getAncestor ⟨node.root, status⟩ slot with
+  cases other : store.getAncestor fork ⟨node.root, status⟩ slot with
   | error e => simp [other, Functor.map, Except.map] at same
   | ok other' =>
     rw [other] at same
@@ -56,23 +56,23 @@ When the block is after the start of the target epoch, the target state runs to 
 private theorem Store.ForwardReachableWith.runs_of_voteOrigin {checks : SignatureChecks}
     (anchorSlot : anchorBlock.slot ≤ anchorState.slot)
     (reached : Store.ForwardReachableWith config checks anchorState anchorBlock store)
-    {root head : Root} {block : BeaconBlock preset fork} {voted : ForkChoiceNode}
+    {root head : Root} {block : ForkedBeaconBlock preset} {voted : ForkChoiceNode}
     {validator : ValidatorIndex} {attestation : Attestation preset fork}
     {targetState headState base : BeaconState preset fork} {start : Slot}
     (found : store.blocks[root]? = some block)
-    (headDescends : store.isAncestor ⟨head, .pending⟩ ⟨root, .pending⟩ = .ok true)
+    (headDescends : store.isAncestor fork ⟨head, .pending⟩ ⟨root, .pending⟩ = .ok true)
     (origin : store.VoteOrigin config validator attestation)
     (votedRoot : voted.root = attestation.data.beaconBlockRoot)
-    (voteDescends : store.isAncestor voted ⟨root, .pending⟩ = .ok true)
-    (targetFound : store.checkpointStates[attestation.data.target]? = some targetState)
-    (headFound : store.blockStates[head]? = some headState)
-    (baseFound : store.blockStates[attestation.data.target.root]? = some base)
+    (voteDescends : store.isAncestor fork voted ⟨root, .pending⟩ = .ok true)
+    (targetFound : store.checkpointStates[attestation.data.target]? = some ⟨fork, targetState⟩)
+    (headFound : store.blockStates[head]? = some ⟨fork, headState⟩)
+    (baseFound : store.blockStates[attestation.data.target.root]? = some ⟨fork, base⟩)
     (startOk : computeStartSlotAtEpoch preset attestation.data.target.epoch = .ok start) :
     (block.slot ≤ start ∧ ∃ common targetBlock,
-        store.blockStates[root]? = some common ∧
+        store.blockStates[root]? = some ⟨fork, common⟩ ∧
         store.blocks[attestation.data.target.root]? = some targetBlock ∧
         targetBlock.slot ≤ start ∧ RunKept common base ∧ RunKept common headState ∧
-        (targetBlock = anchorBlock → RunKept base headState)) ∨
+        (targetBlock = ⟨fork, anchorBlock⟩ → RunKept base headState)) ∨
       (start < block.slot ∧ RunKept targetState headState) := by
   have reachable := reached.reachable
   -- The target is the ancestor of the voted block at the start of the epoch of the vote.
@@ -94,6 +94,7 @@ private theorem Store.ForwardReachableWith.runs_of_voteOrigin {checks : Signatur
   · -- The block is the ancestor of the target block at its slot: both states run from its state.
     rw [Store.getAncestor_trans low walk] at voteWalk
     obtain ⟨targetBlock, targetBlockFound, targetBlockLe⟩ := Store.getAncestor_le walk
+    obtain ⟨block, rfl⟩ := reachable.block_of_fork found
     obtain ⟨common, commonFound, -, -⟩ := reachable.blockStatesFromParents found
     have commonAt := commonFound
     rw [← votedRooted, ← voteRooted] at commonFound
@@ -118,7 +119,7 @@ private theorem Store.ForwardReachableWith.runs_of_voteOrigin {checks : Signatur
     have sameNode : (⟨voteReach.root, headReach.payloadStatus⟩ : ForkChoiceNode) = headReach := by
       rw [voteRooted, votedRooted, ← headRooted]
     rw [sameNode] at reachWalk
-    have checkpoint : store.getCheckpointBlock head attestation.data.target.epoch =
+    have checkpoint : store.getCheckpointBlock fork head attestation.data.target.epoch =
         .ok attestation.data.target.root := by
       simp only [Store.getCheckpointBlock, bind_ok_iff, mapError_ok_iff, pure, Except.pure,
         Except.ok.injEq]
@@ -143,29 +144,30 @@ theorem Store.ForwardReachableWith.committeesKept_of_voteOrigin {checks : Signat
     (maxLookahead : 1 ≤ preset.MAX_SEED_LOOKAHEAD.toNat)
     -- The ring of mixes is longer than the minimum lookahead plus one epoch.
     (ring : preset.MIN_SEED_LOOKAHEAD.toNat + 1 < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
-    {root head : Root} {block : BeaconBlock preset fork} {voted : ForkChoiceNode}
+    {root head : Root} {block : ForkedBeaconBlock preset} {voted : ForkChoiceNode}
     {validator : ValidatorIndex} {attestation : Attestation preset fork}
     {targetState headState : BeaconState preset fork}
     -- The voted node and the head descend from a known block.
     (found : store.blocks[root]? = some block)
-    (headDescends : store.isAncestor ⟨head, .pending⟩ ⟨root, .pending⟩ = .ok true)
+    (headDescends : store.isAncestor fork ⟨head, .pending⟩ ⟨root, .pending⟩ = .ok true)
     -- The vote passed the committee check in the state of its target.
     (origin : store.VoteOrigin config validator attestation)
     (votedRoot : voted.root = attestation.data.beaconBlockRoot)
-    (voteDescends : store.isAncestor voted ⟨root, .pending⟩ = .ok true)
+    (voteDescends : store.isAncestor fork voted ⟨root, .pending⟩ = .ok true)
     -- The epoch of the vote is at most one after the epoch of that block.
     (near : (computeEpochAtSlot preset attestation.data.slot).toNat ≤
       (computeEpochAtSlot preset block.slot).toNat + 1)
-    (targetFound : store.checkpointStates[attestation.data.target]? = some targetState)
+    (targetFound : store.checkpointStates[attestation.data.target]? = some ⟨fork, targetState⟩)
     -- The fast confirmation rule reads the committees of the vote's slot in the head state.
-    (headFound : store.blockStates[head]? = some headState)
+    (headFound : store.blockStates[head]? = some ⟨fork, headState⟩)
     -- The head state must be before the mix that the seed of the epoch reads is written again.
     (headInRing : (getCurrentEpoch headState).toNat + preset.MIN_SEED_LOOKAHEAD.toNat + 1 <
       (computeEpochAtSlot preset attestation.data.slot).toNat +
         preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat) :
-    CommitteesKept (computeEpochAtSlot preset attestation.data.slot) targetState headState ∧
-      getCommitteeCountPerSlot headState (computeEpochAtSlot preset attestation.data.slot) =
-        getCommitteeCountPerSlot targetState (computeEpochAtSlot preset attestation.data.slot) := by
+    CommitteesKept config (computeEpochAtSlot preset attestation.data.slot) targetState headState ∧
+      getCommitteeCountPerSlot config headState (computeEpochAtSlot preset attestation.data.slot) =
+        getCommitteeCountPerSlot config targetState
+          (computeEpochAtSlot preset attestation.data.slot) := by
   have reachable := reached.reachable
   -- The target state is the state of the target block, perhaps processed to the start.
   obtain ⟨base, start, baseFound, startOk, fromBlock⟩ :=
@@ -188,13 +190,15 @@ theorem Store.ForwardReachableWith.committeesKept_of_voteOrigin {checks : Signat
     have fixed := le_activityFixedEpoch (state := common)
       (epoch := computeEpochAtSlot preset attestation.data.slot) maxLookahead (by omega)
     rcases fromBlock with ⟨baseLe, rfl⟩ | ⟨-, _, -, slotsOk⟩
-    · by_cases anchor : targetBlock = anchorBlock
+    · obtain ⟨targetBlock, rfl⟩ := reachable.block_of_fork targetBlockFound
+      by_cases anchor : targetBlock = anchorBlock
       · -- The target block is the anchor, and its state runs on to the head.
-        exact (anchorRun anchor).committees_count (by omega)
+        exact (anchorRun (anchor ▸ rfl)).committees_count (by omega)
           (le_activityFixedEpoch maxLookahead (by omega)) headInRing
       · -- Otherwise the target state is at the slot of the target block, the start.
         obtain ⟨kept, keptFound, -, notAnchor⟩ := reachable.blockStatesFromParents targetBlockFound
-        rw [baseFound, Option.some.injEq] at keptFound
+        simp only [baseFound, Option.some.injEq, ForkedBeaconState.mk.injEq, heq_eq_eq, true_and]
+            at keptFound
         subst keptFound
         obtain ⟨_, _, _, _, -, message, -, transition⟩ := notAnchor anchor
         have atStart : targetState.slot = start := UInt64.le_antisymm
@@ -215,13 +219,13 @@ theorem Store.ForwardReachableWith.active_or_newlyActive_of_voteOrigin {checks :
     -- The store must run every handler with one setting of the signature checks.
     (reached : Store.ForwardReachableWith config checks anchorState anchorBlock store)
     (maxLookahead : 1 ≤ preset.MAX_SEED_LOOKAHEAD.toNat)
-    {root head : Root} {block : BeaconBlock preset fork} {validator : ValidatorIndex}
+    {root head : Root} {block : ForkedBeaconBlock preset} {validator : ValidatorIndex}
     {attestation : Attestation preset fork} {targetState headState : BeaconState preset fork}
     {previous : Epoch}
     (found : store.blocks[root]? = some block)
-    (headDescends : store.isAncestor ⟨head, .pending⟩ ⟨root, .pending⟩ = .ok true)
+    (headDescends : store.isAncestor fork ⟨head, .pending⟩ ⟨root, .pending⟩ = .ok true)
     (origin : store.VoteOrigin config validator attestation)
-    (voteDescends : store.isAncestor ⟨attestation.data.beaconBlockRoot, .pending⟩
+    (voteDescends : store.isAncestor fork ⟨attestation.data.beaconBlockRoot, .pending⟩
       ⟨root, .pending⟩ = .ok true)
     -- The target is at most two epochs after that block.
     --
@@ -231,8 +235,8 @@ theorem Store.ForwardReachableWith.active_or_newlyActive_of_voteOrigin {checks :
     (horizon : attestation.data.target.epoch.toNat ≤
       (computeEpochAtSlot preset block.slot).toNat + 2)
     (before : previous.toNat + 1 = attestation.data.target.epoch.toNat)
-    (targetFound : store.checkpointStates[attestation.data.target]? = some targetState)
-    (headFound : store.blockStates[head]? = some headState) :
+    (targetFound : store.checkpointStates[attestation.data.target]? = some ⟨fork, targetState⟩)
+    (headFound : store.blockStates[head]? = some ⟨fork, headState⟩) :
     validator ∈ getActiveValidatorIndices headState previous ∨
       ∃ voter : Validator, targetState.validators.data[validator.toNat]? = some voter ∧
         voter.activationEpoch = attestation.data.target.epoch := by
@@ -269,7 +273,7 @@ theorem Store.ForwardReachableWith.active_or_newlyActive_of_voteOrigin {checks :
   -- The voter is in a committee of the target epoch, so active then in the target state.
   obtain ⟨stored, index, committee, storedFound, -, committeeOk, member⟩ :=
     origin.exists_mem_committee
-  rw [targetFound, Option.some.injEq] at storedFound
+  simp only [targetFound, Option.some.injEq] at storedFound
   subst storedFound
   have activeAtTarget := mem_getActiveValidatorIndices_of_getBeaconCommittee committeeOk member
   obtain ⟨_, _, shuffleOk⟩ := attesterShuffle_ok_of_getBeaconCommittee committeeOk

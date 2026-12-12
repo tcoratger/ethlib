@@ -29,7 +29,8 @@ namespace EthLib.Base.Fork
 /-- The consensus forks are those that are their own consensus fork. -/
 theorem consensus_eq_self_iff (f : Fork) :
     f.consensus = f ↔
-      f ∈ [phase0, altair, bellatrix, shapella, dencun, pectra, fusaka, glamsterdam, hegota] := by
+      f ∈ [phase0, altair, bellatrix, shapella, dencun, pectra, fusaka, glamsterdam, hegota,
+        pq] := by
   cases f <;> decide
 
 /-- The consensus fork in force at a fork is a consensus fork. -/
@@ -119,20 +120,12 @@ theorem latestStarted_perm {α : Type} {first : α → Epoch} {entries others : 
 
 namespace Config
 
-/-- The first epoch of each consensus fork in a configuration, and nothing for other forks. -/
-def activationEpoch (config : Config) : Fork → Option Epoch
-  | .phase0 => some 0
-  | .altair => some config.ALTAIR_FORK_EPOCH
-  | .bellatrix => some config.BELLATRIX_FORK_EPOCH
-  | .shapella => some config.CAPELLA_FORK_EPOCH
-  | .dencun => some config.DENEB_FORK_EPOCH
-  | .pectra => some config.ELECTRA_FORK_EPOCH
-  | .fusaka => some config.FULU_FORK_EPOCH
-  | .glamsterdam => some config.GLOAS_FORK_EPOCH
-  | .hegota => some config.HEZE_FORK_EPOCH
-  | _ => none
-
 variable {config : Config}
+
+/-- Every consensus fork has a first epoch in a configuration. -/
+theorem activationEpoch_consensus_isSome (fork : Fork) :
+    (config.activationEpoch fork.consensus).isSome := by
+  cases fork <;> rfl
 
 /-- The fork at an epoch is a consensus fork that has started by that epoch. -/
 theorem activationEpoch_consensusForkAtEpoch (epoch : Epoch) :
@@ -171,7 +164,8 @@ def ForkEpochsOrdered (config : Config) : Prop :=
     config.DENEB_FORK_EPOCH ≤ config.ELECTRA_FORK_EPOCH ∧
     config.ELECTRA_FORK_EPOCH ≤ config.FULU_FORK_EPOCH ∧
     config.FULU_FORK_EPOCH ≤ config.GLOAS_FORK_EPOCH ∧
-    config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH
+    config.GLOAS_FORK_EPOCH ≤ config.HEZE_FORK_EPOCH ∧
+    config.HEZE_FORK_EPOCH ≤ config.PQ_FORK_EPOCH
 
 instance (config : Config) : Decidable config.ForkEpochsOrdered := by
   unfold ForkEpochsOrdered
@@ -188,8 +182,8 @@ theorem activationEpoch_le_of_le (ordered : config.ForkEpochsOrdered) {earlier l
     {start finish : Epoch} (first : config.activationEpoch earlier = some start)
     (second : config.activationEpoch later = some finish) (le : earlier ≤ later) :
     start ≤ finish := by
-  obtain ⟨ab, bc, cd, de, ef, fg, gh⟩ := ordered
-  simp only [UInt64.le_iff_toNat_le] at ab bc cd de ef fg gh ⊢
+  obtain ⟨ab, bc, cd, de, ef, fg, gh, hi⟩ := ordered
+  simp only [UInt64.le_iff_toNat_le] at ab bc cd de ef fg gh hi ⊢
   cases earlier <;> simp only [activationEpoch, reduceCtorEq, Option.some.injEq] at first <;>
     subst first <;>
     cases later <;> simp only [activationEpoch, reduceCtorEq, Option.some.injEq] at second <;>
@@ -332,20 +326,53 @@ theorem getBlobParameters_sharedEpoch :
   rw [List.mergeSort_of_pairwise (by decide), List.mergeSort_of_pairwise (by decide)]
   simp
 
-/-- The fork at an epoch is Gloas exactly from the first epoch of Gloas. -/
+/-- The fork at an epoch is Gloas from the first epoch of Gloas, before those of Heze and PQ. -/
 theorem consensusForkAtEpoch_eq_glamsterdam_iff (epoch : Epoch) :
     config.consensusForkAtEpoch epoch = .glamsterdam ↔
-      config.GLOAS_FORK_EPOCH ≤ epoch ∧ epoch < config.HEZE_FORK_EPOCH := by
+      config.GLOAS_FORK_EPOCH ≤ epoch ∧ epoch < config.HEZE_FORK_EPOCH ∧
+        epoch < config.PQ_FORK_EPOCH := by
   unfold consensusForkAtEpoch
   repeat' split
   all_goals simp_all [UInt64.not_le]
 
-/-- The fork at an epoch is Heze exactly from the first epoch of Heze. -/
+/-- No epoch below another epoch is the largest epoch. -/
+private theorem not_farFuture_le_of_lt {epoch bound : Epoch} (before : epoch < bound) :
+    ¬FAR_FUTURE_EPOCH ≤ epoch := by
+  intro far
+  have := bound.toNat_lt
+  rw [UInt64.le_iff_toNat_le] at far
+  rw [UInt64.lt_iff_toNat_lt] at before
+  have : FAR_FUTURE_EPOCH.toNat = 2 ^ 64 - 1 := rfl
+  omega
+
+/-- The fork at an epoch is Heze from the first epoch of Heze up to, not including, that of PQ. -/
 theorem consensusForkAtEpoch_eq_hegota_iff (epoch : Epoch) :
-    config.consensusForkAtEpoch epoch = .hegota ↔ config.HEZE_FORK_EPOCH ≤ epoch := by
+    config.consensusForkAtEpoch epoch = .hegota ↔
+      config.HEZE_FORK_EPOCH ≤ epoch ∧ epoch < config.PQ_FORK_EPOCH := by
+  unfold consensusForkAtEpoch
+  repeat' split
+  all_goals simp_all [UInt64.not_le]
+
+/-- The fork at an epoch is PQ exactly from the first epoch of PQ. -/
+theorem consensusForkAtEpoch_eq_pq_iff (epoch : Epoch) :
+    config.consensusForkAtEpoch epoch = .pq ↔ config.PQ_FORK_EPOCH ≤ epoch := by
   unfold consensusForkAtEpoch
   repeat' split
   all_goals simp_all
+
+/-- The configuration with the upgrade to PQ at the far future epoch, and every other field kept. -/
+def withoutPq (config : Config) : Config :=
+  { config with PQ_FORK_EPOCH := FAR_FUTURE_EPOCH }
+
+/-- Before the first epoch of PQ, the fork is the one of a configuration where PQ never starts.
+
+So adding PQ changes no fork before it. -/
+theorem consensusForkAtEpoch_of_lt_pq {epoch : Epoch} (before : epoch < config.PQ_FORK_EPOCH) :
+    config.consensusForkAtEpoch epoch = config.withoutPq.consensusForkAtEpoch epoch := by
+  -- No epoch is below the first epoch of PQ and at the largest epoch.
+  have never := not_farFuture_le_of_lt before
+  unfold withoutPq
+  simp only [consensusForkAtEpoch, UInt64.not_le.mpr before, never, ite_false]
 
 /-- Before the first epoch of Heze, the fork is the one of a configuration where Heze never starts.
 
@@ -354,13 +381,7 @@ theorem consensusForkAtEpoch_of_lt_heze {epoch : Epoch} (before : epoch < config
     config.consensusForkAtEpoch epoch =
       { config with HEZE_FORK_EPOCH := FAR_FUTURE_EPOCH }.consensusForkAtEpoch epoch := by
   -- No epoch is below the first epoch of Heze and at the largest epoch.
-  have never : ¬FAR_FUTURE_EPOCH ≤ epoch := by
-    intro far
-    have := config.HEZE_FORK_EPOCH.toNat_lt
-    rw [UInt64.le_iff_toNat_le] at far
-    rw [UInt64.lt_iff_toNat_lt] at before
-    have : FAR_FUTURE_EPOCH.toNat = 2 ^ 64 - 1 := rfl
-    omega
+  have never := not_farFuture_le_of_lt before
   simp only [consensusForkAtEpoch, UInt64.not_le.mpr before, never, ite_false]
 
 /-- The version of Heze is the one the configuration names. -/
@@ -369,6 +390,14 @@ theorem forkVersion_hegota : config.forkVersion .hegota = config.HEZE_FORK_VERSI
 /-- A fork before Heze does not read the version of Heze. -/
 theorem forkVersion_of_lt_hegota {fork : Fork} (before : fork < .hegota) (version : Version) :
     config.forkVersion fork = { config with HEZE_FORK_VERSION := version }.forkVersion fork := by
+  cases fork <;> first | rfl | exact absurd before (by decide)
+
+/-- The version of PQ is the one the configuration names. -/
+theorem forkVersion_pq : config.forkVersion .pq = config.PQ_FORK_VERSION := rfl
+
+/-- A fork before PQ does not read the version of PQ. -/
+theorem forkVersion_of_lt_pq {fork : Fork} (before : fork < .pq) (version : Version) :
+    config.forkVersion fork = { config with PQ_FORK_VERSION := version }.forkVersion fork := by
   cases fork <;> first | rfl | exact absurd before (by decide)
 
 /-- The version of a fork is that of the consensus fork in force at it. -/

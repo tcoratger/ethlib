@@ -22,7 +22,8 @@ variable {preset : Preset} {fork : Base.Fork} {config : Config} {checks : Signat
 
 theorem writesRegistry_addValidatorToRegistry {pubkey : BLSPubkey} {credentials : Bytes32}
     {amount : Gwei}
-    (computed : addValidatorToRegistry state pubkey credentials amount = .ok after) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey credentials amount extras = .ok after) :
     WritesRegistry state after := by
   obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok computed
   exact .of_eq
@@ -82,6 +83,14 @@ theorem writesRegistry_processWithdrawalRequest {electra : .pectra ≤ fork}
   · exact .refl _
   · exact writesRegistry_initiateValidatorExit exited
   · exact writesRegistry_requestPartialWithdrawal withdrawn
+
+theorem writesRegistry_processVoluntaryExitRequest {pq : .pq ≤ fork}
+    {request : VoluntaryExitRequest}
+    (computed : processVoluntaryExitRequest config state pq request = .ok after) :
+    WritesRegistry state after := by
+  rcases voluntaryExitRequest_cases computed with rfl | ⟨_, _, _, exited⟩
+  · exact .refl _
+  · exact writesRegistry_initiateValidatorExit exited
 
 theorem writesRegistry_queueConsolidation {electra : .pectra ≤ fork}
     {sourceIndex targetIndex : ValidatorIndex} {source : Validator}

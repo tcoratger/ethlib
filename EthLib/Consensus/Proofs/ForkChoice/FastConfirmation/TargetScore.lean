@@ -2,6 +2,7 @@ module
 
 public import EthLib.Consensus.Proofs.ForkChoice.FastConfirmation.Basic
 public import EthLib.Consensus.Proofs.Transition.FfgStake
+import EthLib.Base.Proofs.Toolchain.ListControl
 
 /-!
 # Proofs: the votes for the current target
@@ -34,13 +35,46 @@ private theorem sumGwei_eq_ok_of_each {α : Type} {items : List α}
 
 namespace Store
 
-variable {config : Config} {store : Store preset fork}
+variable {config : Config} {store : Store preset}
+
+/-- Over indices of the registry, the slashing test of the rule keeps the unslashed validators. -/
+private theorem filterM_unslashed_eq {stateFork : Fork} {state : BeaconState preset stateFork}
+    {indices : List ValidatorIndex}
+    (inside : ∀ index ∈ indices, index.toNat < state.validators.data.size) :
+    indices.filterM (fun index => return !(← validatorAt state index).slashed) =
+      (Except.ok (indices.filter fun index =>
+        state.validators.data[index.toNat]?.any fun validator => !validator.slashed) :
+        Except ForkChoiceError (List ValidatorIndex)) := by
+  have aux : ∀ (rest kept : List ValidatorIndex),
+      (∀ index ∈ rest, index.toNat < state.validators.data.size) →
+      List.filterAuxM (fun index =>
+          (return !(← validatorAt state index).slashed : Except ForkChoiceError Bool)) rest kept =
+        .ok ((rest.filter fun index =>
+          state.validators.data[index.toNat]?.any fun validator => !validator.slashed).reverse ++
+            kept) := by
+    intro rest
+    induction rest with
+    | nil => intro kept _; simp [Toolchain.List.filterAuxM_nil, pure, Except.pure]
+    | cons first rest ih =>
+      intro kept inside
+      have bound := inside first List.mem_cons_self
+      have found : validatorAt state first = .ok state.validators.data[first.toNat] :=
+        validatorAt_ok_iff.mpr (Array.getElem?_eq_getElem bound)
+      have later := fun kept =>
+        ih kept fun index member => inside index (List.mem_cons_of_mem _ member)
+      rw [Toolchain.List.filterAuxM_cons]
+      simp only [later]
+      simp only [found, bind, Except.bind, pure, Except.pure]
+      cases slashed : state.validators.data[first.toNat].slashed <;>
+        simp [Array.getElem?_eq_getElem bound, slashed]
+  rw [Toolchain.List.filterM_eq, aux _ _ inside]
+  simp [bind, Except.bind, pure, Except.pure]
 
 /-- The estimate of the votes for the current target, in full.
 
 The target and the pulled-up state of the head must be computed.
 
-So must the active validators of that state that are not slashed.
+The counted validators are the active ones of that state that are not slashed.
 
 For each of them with a latest vote and not an equivocator, the checkpoint of its vote is computed.
 
@@ -48,46 +82,46 @@ The estimate is the sum of the balances of those whose checkpoint is the target.
 
 That sum must fit in 64 bits. -/
 theorem getCurrentTargetScore_eq_ok_iff {head : Root} {score : Gwei} :
-    store.getCurrentTargetScore config head = .ok score ↔
-      ∃ (target : Checkpoint) (state : BeaconState preset fork) (counted : List ValidatorIndex),
-        store.getCurrentTarget config head = .ok target ∧
-        store.getPulledUpHeadState config head = .ok state ∧
-        (getActiveValidatorIndices state (getCurrentEpoch state)).filterM
-          (fun index => return !(← validatorAt state index).slashed) =
-            (Except.ok counted : Except ForkChoiceError (List ValidatorIndex)) ∧
+    store.getCurrentTargetScore config fork head = .ok score ↔
+      ∃ (target : Checkpoint) (stateFork : Fork) (state : BeaconState preset stateFork)
+        (counted : List ValidatorIndex),
+        store.getCurrentTarget config fork head = .ok target ∧
+        store.getPulledUpHeadState config head = .ok ⟨stateFork, state⟩ ∧
+        counted = (getActiveValidatorIndices state (getCurrentEpoch state)).filter
+          (fun index => state.validators.data[index.toNat]?.any fun validator =>
+            !validator.slashed) ∧
         (∀ index ∈ counted, ∀ message, store.latestMessages[index]? = some message →
           index ∉ store.equivocatingIndices →
-            ∃ checkpoint,
-              store.getCheckpointForBlock message.root (getLatestMessageEpoch preset message) =
-                .ok checkpoint) ∧
+            ∃ checkpoint, store.getCheckpointForBlock fork message.root (message.epoch preset) =
+              .ok checkpoint) ∧
         score.toNat = (counted.map fun index =>
           match store.latestMessages[index]? with
           | none => 0
           | some message =>
             if index ∈ store.equivocatingIndices then 0
-            else if (store.getCheckpointForBlock message.root
-              (getLatestMessageEpoch preset message)).toOption = some target
+            else if (store.getCheckpointForBlock fork message.root
+              (message.epoch preset)).toOption = some target
             then balanceAt state index.toNat else 0).sum := by
   -- Each computed weight is the balance of a vote for the target, and zero otherwise.
-  have part : ∀ {target : Checkpoint} {state : BeaconState preset fork} (index : ValidatorIndex)
-      (computed : Gwei),
+  have part : ∀ {target : Checkpoint} {stateFork : Fork} {state : BeaconState preset stateFork}
+      (index : ValidatorIndex) (computed : Gwei),
       (do
         match store.latestMessages[index]? with
         | none => return 0
         | some message =>
           if index ∈ store.equivocatingIndices then return 0
-          let epoch := getLatestMessageEpoch preset message
-          if target = (← store.getCheckpointForBlock message.root epoch) then
+          have epoch := message.epoch preset
+          if target = (← store.getCheckpointForBlock fork message.root epoch) then
             return (← validatorAt state index).effectiveBalance
           else return 0 : Except ForkChoiceError Gwei) = .ok computed →
       computed.toNat = match store.latestMessages[index]? with
         | none => 0
         | some message =>
           if index ∈ store.equivocatingIndices then 0
-          else if (store.getCheckpointForBlock message.root
-            (getLatestMessageEpoch preset message)).toOption = some target
+          else if (store.getCheckpointForBlock fork message.root
+            (message.epoch preset)).toOption = some target
           then balanceAt state index.toNat else 0 := by
-    intro target state index computed computedOk
+    intro target stateFork state index computed computedOk
     cases latest : store.latestMessages[index]? with
     | none =>
       have zero : computed = 0 := by simpa [latest, pure, Except.pure] using computedOk.symm
@@ -110,8 +144,10 @@ theorem getCurrentTargetScore_eq_ok_iff {head : Root} {score : Gwei} :
   constructor
   · intro scoreOk
     simp only [getCurrentTargetScore, bind_ok_iff] at scoreOk
-    obtain ⟨target, targetOk, state, stateOk, counted, countedOk, summed⟩ := scoreOk
-    refine ⟨target, state, counted, targetOk, stateOk, countedOk, ?_,
+    obtain ⟨target, targetOk, ⟨stateFork, state⟩, stateOk, counted, countedOk, summed⟩ := scoreOk
+    rw [filterM_unslashed_eq fun _ member => lt_size_of_mem_getActiveValidatorIndices member,
+      Except.ok.injEq] at countedOk
+    refine ⟨target, stateFork, state, counted, targetOk, stateOk, countedOk.symm, ?_,
       toNat_eq_of_sumGwei summed fun index _ computed computedOk => part _ _ computedOk⟩
     intro index member message latest honest
     obtain ⟨weights, weightsOk, -⟩ := sumGwei_eq_ok_iff.mp summed
@@ -119,10 +155,12 @@ theorem getCurrentTargetScore_eq_ok_iff {head : Root} {score : Gwei} :
     simp only [latest, honest, ↓reduceIte, bind_ok_iff] at computedOk
     obtain ⟨checkpoint, checkpointOk, -⟩ := computedOk
     exact ⟨checkpoint, checkpointOk⟩
-  · rintro ⟨target, state, counted, targetOk, stateOk, countedOk, found, equality⟩
+  · rintro ⟨target, stateFork, state, counted, targetOk, stateOk, countedOk, found, equality⟩
     unfold getCurrentTargetScore
-    refine bind_ok_iff.mpr ⟨target, targetOk, bind_ok_iff.mpr ⟨state, stateOk,
-      bind_ok_iff.mpr ⟨counted, countedOk, sumGwei_eq_ok_of_each ?_ part equality⟩⟩⟩
+    refine bind_ok_iff.mpr ⟨target, targetOk, bind_ok_iff.mpr ⟨⟨stateFork, state⟩, stateOk,
+      bind_ok_iff.mpr ⟨counted, countedOk ▸ filterM_unslashed_eq fun _ member =>
+        lt_size_of_mem_getActiveValidatorIndices member,
+        sumGwei_eq_ok_of_each ?_ part equality⟩⟩⟩
     intro index member
     cases latest : store.latestMessages[index]? with
     | none => exact ⟨0, by simp [pure, Except.pure]⟩
@@ -132,9 +170,9 @@ theorem getCurrentTargetScore_eq_ok_iff {head : Root} {score : Gwei} :
       · obtain ⟨checkpoint, checkpointOk⟩ := found index member message latest equivocating
         by_cases same : target = checkpoint
         · subst checkpoint
-          have passes := passes_of_mem_filterM_ok countedOk member
-          simp only [bind_ok_iff] at passes
-          obtain ⟨validator, validatorOk, -⟩ := passes
+          rw [countedOk, List.mem_filter, Option.any_eq_true] at member
+          obtain ⟨-, validator, present, -⟩ := member
+          have validatorOk := validatorAt_ok_iff.mpr present
           exact ⟨validator.effectiveBalance, by
             simp [equivocating, checkpointOk, validatorOk, bind, Except.bind, pure,
               Except.pure]⟩

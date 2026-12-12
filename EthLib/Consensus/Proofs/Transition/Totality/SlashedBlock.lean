@@ -107,6 +107,14 @@ private theorem same_withdrawalRequest {s t : BeaconState preset fork}
   · exact slashings_initiateValidatorExit exited
   · exact same_partialWithdrawal withdrawn
 
+private theorem same_voluntaryExitRequest {s t : BeaconState preset fork}
+    {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (ok : processVoluntaryExitRequest config s pq request = .ok t) :
+    t.slashings = s.slashings := by
+  rcases voluntaryExitRequest_cases ok with rfl | ⟨_, _, _, exited⟩
+  · rfl
+  · exact slashings_initiateValidatorExit exited
+
 private theorem same_depositRequest {s t : BeaconState preset fork}
     {electra : .pectra ≤ fork} {request : DepositRequest}
     (ok : processDepositRequest s electra request = .ok t) : t.slashings = s.slashings := by
@@ -174,25 +182,30 @@ private theorem same_parentPayload {s t : BeaconState preset fork}
     (ok : processParentExecutionPayload config checks s gloas body = .ok t) :
     t.slashings = s.slashings := by
   rcases processParentExecutionPayload_ok ok with ⟨-, -, rfl⟩ |
-    ⟨-, settled, _, _, _, _, _, _, settledOk, depositsOk, withdrawalsOk, consolidationsOk,
-      buildersOk, exitsOk, -, rfl⟩
+    ⟨-, settled, _, _, _, _, _, _, _, _, _, _, _, settledOk, depositsOk, withdrawalsOk,
+      consolidationsOk, buildersOk, exitsOk, -, -, requestedOk, -, rfl⟩
   · rfl
   have settledSame : settled.slashings = s.slashings := by
     rw [settleParentPayment_eq settledOk]
   have builders := same_foldlM (fun _ _ _ ok => by
-    obtain ⟨_, rfl⟩ := processBuilderDepositRequest_eq ok
+    obtain ⟨_, _, rfl⟩ := processBuilderDepositRequest_eq ok
     rfl) buildersOk
   have exits := same_foldlM (fun _ _ _ ok => by
-    obtain ⟨_, rfl⟩ := processBuilderExitRequest_eq ok
+    obtain ⟨_, _, rfl⟩ := processBuilderExitRequest_builders ok
     rfl) exitsOk
-  exact exits.trans <| builders.trans <|
+  -- From PQ the voluntary exits of validators come last.
+  have voluntary := processParentVoluntaryExits_rel (fun a b : BeaconState preset fork =>
+      b.slashings = a.slashings) (fun _ => rfl) (fun one two => two.trans one)
+    (fun ok => same_voluntaryExitRequest ok) requestedOk
+  exact voluntary.trans <| exits.trans <| builders.trans <|
     (same_foldlM (fun _ _ _ => same_consolidationRequest) consolidationsOk).trans <|
     (same_foldlM (fun _ _ _ => same_withdrawalRequest) withdrawalsOk).trans <|
     (same_foldlM (fun _ _ _ => same_depositRequest) depositsOk).trans settledSame
 
 private theorem same_add {s t : BeaconState preset fork} {key : Cryptography.Bls.BLSPubkey}
     {credentials : Bytes32} {amount : Gwei}
-    (ok : addValidatorToRegistry s key credentials amount = .ok t) :
+    {extras : DepositExtras}
+    (ok : addValidatorToRegistry s key credentials amount extras = .ok t) :
     t.slashings = s.slashings := by
   obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok ok
   rfl
@@ -453,7 +466,7 @@ private theorem Lowers.slash {count : Nat} {a b : BeaconState preset fork} {i : 
   exact potential_slash found fresh ok
 
 private theorem Lowers.proposerSlashing {count : Nat} {a b : BeaconState preset fork}
-    {slashing : ProposerSlashing}
+    {slashing : ProposerSlashing _}
     (ok : processProposerSlashing config checks a slashing = .ok b) : Lowers count a b := by
   obtain ⟨run, -⟩ := processProposerSlashing_steps ok
   exact Lowers.slash run.proposerOk run.slashable (slashValidator_of_processProposerSlashing ok)
@@ -628,7 +641,7 @@ private theorem Bounded.slash {a b : BeaconState preset fork} {i : ValidatorInde
       (Nat.add_le_add_left ((bounded _).trans (Nat.le_of_eq (Nat.one_mul _).symm)) _)⟩
 
 private theorem Bounded.proposerSlashing {a b : BeaconState preset fork}
-    {slashing : ProposerSlashing}
+    {slashing : ProposerSlashing _}
     (ok : processProposerSlashing config checks a slashing = .ok b) (bounded : Bounded a) :
     Bounded b ∧ slashedBalanceSum b ≤ slashedBalanceSum a + 1 * preset.largestEffectiveBalance := by
   have slashed := slashValidator_of_processProposerSlashing ok

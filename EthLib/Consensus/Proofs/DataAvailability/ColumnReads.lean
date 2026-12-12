@@ -90,7 +90,7 @@ Entry `i` holds column `i`: cell and proof `i` of each row, in row order.
 
 Every entry carries the given header, commitments, branch, slot and root. -/
 theorem getDataColumnSidecars_eq_ok_iff {preset : Preset} {fork : Fork}
-    {header : Until .glamsterdam fork SignedBeaconBlockHeader}
+    {header : Until .glamsterdam fork (SignedBeaconBlockHeader fork)}
     {commitments : Until .glamsterdam fork (BlobKZGCommitments preset fork)}
     {branch : Until .glamsterdam fork
       (Vector Bytes32 preset.KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH.toNat)}

@@ -120,7 +120,7 @@ The sets of the model must match the state for the epoch of a new current justif
 The source of the link of each recent epoch must be in the chain of the block of that epoch. -/
 theorem processJustificationAndFinalization_slackJustifiedCheckpoints
     (flagsVoted : TargetFlagsVoted attested state)
-    (pendingVoted : PendingVoted attested state)
+    (pendingVoted : PendingVoted config attested state)
     (large : 3 * preset.EFFECTIVE_BALANCE_INCREMENT.toNat <
       2 * stake (fun index => balanceAt state index.toNat)
         (getActiveValidatorIndices state (getCurrentEpoch state)).toFinset)
@@ -154,7 +154,7 @@ theorem processJustificationAndFinalization_slackJustifiedCheckpoints
         block (if current then state.currentJustifiedCheckpoint
           else state.previousJustifiedCheckpoint).root ≤ block root)
     (holds : SlackJustifiedCheckpoints V U W genesis votes block state)
-    (computed : processJustificationAndFinalization state = .ok after) :
+    (computed : processJustificationAndFinalization config state = .ok after) :
     SlackJustifiedCheckpoints V U W genesis votes block after := by
   -- This is the step of an induction over the epochs of a chain, from the genesis checkpoint.
   by_cases early : getCurrentEpoch state ≤ GENESIS_EPOCH + 1
@@ -267,7 +267,7 @@ The buffer of roots must cover two epochs, as both presets do. -/
 theorem advanceSlot_slackJustifiedCheckpoints
     (window : 2 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat)
     (flagsVoted : TargetFlagsVoted attested state)
-    (pendingVoted : PendingVoted attested state)
+    (pendingVoted : PendingVoted config attested state)
     (large : (state.slot + 1) % preset.SLOTS_PER_EPOCH = 0 →
       3 * preset.EFFECTIVE_BALANCE_INCREMENT.toNat <
         2 * stake (fun index => balanceAt state index.toNat)
@@ -339,7 +339,7 @@ theorem advanceSlot_slackJustifiedCheckpoints
       rw [validators]
     have flagsCached : TargetFlagsVoted attested run.cached :=
       flagsVoted.of_processSlot positive window run.cachedOk
-    have pendingCached : PendingVoted attested run.cached :=
+    have pendingCached : PendingVoted config attested run.cached :=
       pendingVoted.of_processSlot run.cachedOk
     have largeCached : 3 * preset.EFFECTIVE_BALANCE_INCREMENT.toNat <
         2 * stake (fun index => balanceAt run.cached index.toNat)

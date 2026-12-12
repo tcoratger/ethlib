@@ -22,7 +22,7 @@ Slashings and upgrades use the slashed flags that their shared results state at 
 
 namespace EthLib.Consensus.DirectSafety
 
-open Base Cryptography.Bls
+open Base Cryptography.Bls Cryptography.Xmss
 
 variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 
@@ -45,25 +45,30 @@ def _root_.EthLib.Consensus.Run.SlashingEvidence {g a : ForkedBeaconState preset
 
 /-- Both header checks that a block of the run executed for one of its proposer slashings.
 
-Each check is for `key`, the key of the proposer at the state of the check, and accepted. -/
+Each check is for the proposer at the state of the check, and accepted.
+
+The proposer has the BLS key `key` and a leanXMSS key.
+
+The check reads the BLS key before PQ, and the leanXMSS key from PQ. -/
 structure HeaderCheck {g a : ForkedBeaconState preset} (run : Run config checks g a)
     (key : BLSPubkey) extends CheckSite run where
-  pre : List ProposerSlashing
-  post : List ProposerSlashing
-  slashing : ProposerSlashing
+  pre : List (ProposerSlashing fork)
+  post : List (ProposerSlashing fork)
+  slashing : ProposerSlashing fork
   checked : BeaconState preset fork
   next : BeaconState preset fork
   split : signed.message.body.proposerSlashings.data.toList = pre ++ slashing :: post
   earlier : pre.foldlM (processProposerSlashing config checks) input = .ok checked
   processed : processProposerSlashing config checks checked slashing = .ok next
+  xmssKey : XMSSPubkey
   proposer : ∃ v,
     checked.validators.data[slashing.signedHeader1.message.proposerIndex.toNat]? = some v ∧
-      v.pubkey = key
-  first : checkHeaderSignature config checks checked key slashing.signedHeader1 = .ok ()
-  second : checkHeaderSignature config checks checked key slashing.signedHeader2 = .ok ()
+      v.pubkey = key ∧ v.xmssPubkey = xmssKey
+  first : checkHeaderSignature config checks checked key xmssKey slashing.signedHeader1 = .ok ()
+  second : checkHeaderSignature config checks checked key xmssKey slashing.signedHeader2 = .ok ()
 
 /-- Two different headers of one proposer at one slot, as a proposer slashing requires. -/
-def ProposerConflict (slashing : ProposerSlashing) : Prop :=
+def ProposerConflict {fork : Fork} (slashing : ProposerSlashing fork) : Prop :=
   slashing.signedHeader1.message.slot = slashing.signedHeader2.message.slot ∧
     slashing.signedHeader1.message.proposerIndex =
       slashing.signedHeader2.message.proposerIndex ∧
@@ -156,13 +161,13 @@ variable {fork : Fork} {state after : BeaconState preset fork}
 private theorem setValidatorAt {position : Nat} {v old : Validator}
     (set : state.setValidatorAt position v = .ok after)
     (found : getValidatorAt state position = .ok old)
-    (key : v.pubkey = old.pubkey) (flag : v.slashed = old.slashed)
+    (keys : v.SameKeys fork old) (flag : v.slashed = old.slashed)
     (le : ExitsOrdered state → v.exitEpoch ≤ v.withdrawableEpoch)
     (whole : MaxEffectiveBalancesAligned preset → EffectiveBalancesAligned state →
       v.effectiveBalance % preset.EFFECTIVE_BALANCE_INCREMENT = 0) : SlashedKept state after :=
   SlashedKept.of_flags
-    (frame_setValidatorAt_of_whole set found key (fun marked => flag.trans marked) le
-      whole).pubkeysPrefix
+    (frame_setValidatorAt_of_whole set found keys.pubkey (fun marked => flag.trans marked) le
+      whole keys.keysAt).pubkeysPrefix
     (slashedFlagAt_setValidatorAt found set flag)
 
 private theorem increaseBalance {index : ValidatorIndex} {amount : Gwei}
@@ -216,6 +221,8 @@ private theorem slashedKeptLaws :
   syncCommittees _ _ _ := of_validators
   proposerLookahead _ _ := of_validators
   ptcWindow _ _ := of_validators
+  aggregationWindow _ _ := of_validators
+  preregistrations _ _ _ := of_validators
 
 -- A step of a block that keeps the registry keeps the slashed flags.
 private theorem keep {after : BeaconState preset fork} (_ : BlockFrame state after)
@@ -223,7 +230,7 @@ private theorem keep {after : BeaconState preset fork} (_ : BlockFrame state aft
   of_validators (congrArg (·.data) same)
 
 private theorem processJustificationAndFinalization
-    (ok : Consensus.processJustificationAndFinalization state = .ok after) :
+    (ok : Consensus.processJustificationAndFinalization config state = .ok after) :
     SlashedKept state after :=
   of_validators (by rw [(processJustificationAndFinalization_keeps ok).2.2.2.2.2.1])
 
@@ -255,18 +262,19 @@ private theorem advanceSlot (ok : Consensus.advanceSlot config checks state = .o
 
 private theorem upgradeNext {pre : ForkedBeaconState preset}
     {post : {post : ForkedBeaconState preset // pre.fork < post.fork}}
-    (ok : Consensus.upgradeNext config checks pre = .ok post) :
+    (ok : Consensus.upgradeNext config checks pre = .ok post) (early : post.val.fork < .pq) :
     SlashedKept pre.state post.val.state :=
   have frame := upgradeFrame_upgradeNext ok
-  SlashedKept.of_flags frame.pubkeysPrefix frame.slashed
+  SlashedKept.of_flags (frame.pubkeysPrefix early) frame.slashed
 
 private theorem advanceSlotAcross {pre post : ForkedBeaconState preset}
-    (ok : Consensus.advanceSlotAcross config checks pre = .ok post) :
+    (ok : Consensus.advanceSlotAcross config checks pre = .ok post)
+    (within : PqUncrossed pre.fork post.fork) :
     SlashedKept pre.state post.state := by
   obtain ⟨advanced, slotOk, upgrades⟩ := bind_ok_iff.mp ok
-  have rest := processUpgrades_induction
+  have rest := processUpgrades_induction_within (forked := ⟨pre.fork, advanced⟩)
     (property := fun post => SlashedKept advanced post.state)
-    (fun before ok => before.trans (upgradeNext ok)) (refl advanced) upgrades
+    (fun before ok early => before.trans (upgradeNext ok early)) (refl advanced) upgrades within
   exact (advanceSlot slotOk).trans rest
 
 end SlashedKept
@@ -283,7 +291,7 @@ private theorem slashedKept_operationsInput {fork : Fork}
   refine ⟨started.step_of SlashedKept .refl (·.trans ·)
     (fun _ ok => processParentExecutionPayload_step_of SlashedKept .refl (·.trans ·)
       SlashedKept.keep (laws.processWithdrawalRequest SlashedKept.keep)
-      (laws.processConsolidationRequest SlashedKept.keep) ok)
+      (laws.processConsolidationRequest SlashedKept.keep) laws.processVoluntaryExitRequest ok)
     (fun ok => ?_)
     (fun _ ok => processBlockExecution_step_of SlashedKept .refl (·.trans ·) SlashedKept.keep
       (laws.processWithdrawals SlashedKept.keep) ok)
@@ -354,7 +362,7 @@ private theorem block_backed {fork : Fork} {state after : BeaconState preset for
     (fun _ _ _ ok => SlashedKept.of_validators (by rw [(processAttestation_registry ok).1]))
     attestations
   have operatedBacked := (attestedKept.trans tail) evidence slashedBacked
-  -- From Altair the sync aggregate follows, and it keeps the slashed flags.
+  -- From Altair to Heze the sync aggregate follows, and it keeps the slashed flags.
   exact run.syncedStep_of SlashedKept SlashedKept.refl
     (fun _ synced => SlashedKept.slashedKeptLaws.processSyncAggregate synced) evidence
     operatedBacked
@@ -369,10 +377,11 @@ Otherwise a block of the run carries a slashing that names its key.
 
 The key is read in the registry before that block.
 
-The run can start at any state. -/
+The run can start at any state, but must not cross into PQ, whose upgrade rewrites every key. -/
 theorem _root_.EthLib.Consensus.Run.slashed_evidence {x a : ForkedBeaconState preset}
     (run : Run config checks x a)
-    (v : Validator) (member : v ∈ a.state.validators.data.toList) (slashed : v.slashed = true) :
+    (v : Validator) (member : v ∈ a.state.validators.data.toList) (slashed : v.slashed = true)
+    (within : PqUncrossed x.fork a.fork) :
     SlashedAt x.state v.pubkey ∨ run.SlashingEvidence v.pubkey := by
   have backed : SlashedBacked (fun k => SlashedAt x.state k ∨ run.SlashingEvidence k)
       a.state := by
@@ -381,14 +390,16 @@ theorem _root_.EthLib.Consensus.Run.slashed_evidence {x a : ForkedBeaconState pr
     | nil => exact fun current member flag => .inl ⟨current, member, rfl, flag⟩
     | snoc pre step ih =>
       rename_i middle last
+      obtain ⟨preWithin, stepWithin⟩ :=
+        within_pq_split (fork_le_of_chainSteps pre.chainSteps) step.chainStep.fork_le within
       have inherited : SlashedBacked
           (fun k => SlashedAt x.state k ∨ (pre.snoc step).SlashingEvidence k) middle.state := by
         intro current member flag
-        refine (ih current member flag).imp_right ?_
+        refine (ih preWithin current member flag).imp_right ?_
         rintro ⟨u, w, occurrence, contained, evidence⟩
         exact ⟨u, w, occurrence, .earlier contained step, evidence⟩
       cases step with
-      | slot ok => exact SlashedKept.advanceSlotAcross ok _ inherited
+      | slot ok => exact SlashedKept.advanceSlotAcross ok stepWithin _ inherited
       | block engine signed due ok =>
         obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps ok
         apply block_backed blockRun.processedOk _ inherited
@@ -465,11 +476,12 @@ theorem _root_.EthLib.Consensus.Run.headerCheck_of_proposerSlashing
     {due : upgradeDue config ⟨fork, before⟩ = false}
     {applied : applySignedBlock config checks engine before signed true = .ok after}
     (member : run.Contains (.block engine signed due applied))
-    {slashing : ProposerSlashing}
+    {slashing : ProposerSlashing fork}
     (included : slashing ∈ signed.message.body.proposerSlashings.data.toList) {v : Validator}
     (found : before.validators.data[slashing.signedHeader1.message.proposerIndex.toNat]? =
       some v) :
-    ∃ c : HeaderCheck run v.pubkey, c.slashing = slashing ∧ ProposerConflict slashing := by
+    ∃ c : HeaderCheck run v.pubkey, ∃ same : c.fork = fork,
+      same ▸ c.slashing = slashing ∧ ProposerConflict c.slashing := by
   obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps applied
   have processed := blockRun.processedOk
   obtain ⟨input, _, _, _, started, proposers, -⟩ := processBlock_folds processed
@@ -490,7 +502,8 @@ theorem _root_.EthLib.Consensus.Run.headerCheck_of_proposerSlashing
   have key : steps.proposer.pubkey = v.pubkey := same ▸ currentKey
   rw [key] at oneOk twoOk
   exact ⟨⟨⟨fork, before, _, engine, signed, due, applied, member, input, started⟩, pre, post,
-    slashing, checked, next, split, earlier, processedP, ⟨current, foundCurrent, currentKey⟩,
-    oneOk, twoOk⟩, rfl, steps.sameSlot, steps.sameProposer, steps.distinct⟩
+    slashing, checked, next, split, earlier, processedP, steps.proposer.xmssPubkey,
+    ⟨current, foundCurrent, currentKey, by rw [same]⟩, oneOk, twoOk⟩, rfl, rfl,
+    steps.sameSlot, steps.sameProposer, steps.distinct⟩
 
 end EthLib.Consensus.DirectSafety

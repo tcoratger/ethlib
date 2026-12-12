@@ -31,17 +31,19 @@ variable {preset : Preset} {fork : Fork}
 
 namespace Store
 
-variable {config : Config} {store : Store preset fork} {optimistic : OptimisticStore preset fork}
+variable {config : Config} {store : Store preset} {optimistic : OptimisticStore preset fork}
 
 /-- Each supporter of a known node votes by an attestation from the slot of that node or later.
 
 Each latest vote of the store must come from an attestation, with the facts behind it. -/
 theorem VotesHaveOrigins.exists_attestation_of_mem_supportersOf
-    (holds : store.VotesHaveOrigins config) {state : BeaconState preset fork}
-    {node : ForkChoiceNode} {block : BeaconBlock preset fork} {v : ValidatorIndex}
+    (holds : store.VotesHaveOrigins config fork)
+    {stateFork : Fork} {state : BeaconState preset stateFork}
+    {node : ForkChoiceNode} {block : ForkedBeaconBlock preset} {v : ValidatorIndex}
     (found : store.blocks[node.root]? = some block)
-    (supporter : v ∈ store.supportersOf state node) :
-    ∃ attestation, store.latestMessages[v]? = some (LatestMessage.ofAttestation attestation) ∧
+    (supporter : v ∈ store.supportersOf fork state node) :
+    ∃ attestation,
+      store.latestMessages[v]? = some ⟨fork, LatestMessage.ofAttestation attestation⟩ ∧
       store.VoteOrigin config v attestation ∧ block.slot ≤ attestation.data.slot :=
   -- A supporter of a block votes for a node that descends from it.
   --
@@ -54,16 +56,19 @@ theorem VotesHaveOrigins.exists_attestation_of_mem_supportersOf
 /-- The vote of each supporter of a known block is from a slot of a range of slots.
 
 Each latest vote of the store must come from an attestation, with the facts behind it. -/
-theorem VotesHaveOrigins.slot_mem_range_of_mem_supportersOf (holds : store.VotesHaveOrigins config)
-    {state : BeaconState preset fork} {root : Root} {block : BeaconBlock preset fork}
+theorem VotesHaveOrigins.slot_mem_range_of_mem_supportersOf
+    (holds : store.VotesHaveOrigins config fork)
+    {stateFork : Fork} {state : BeaconState preset stateFork} {root : Root}
+    {block : ForkedBeaconBlock preset}
     {currentSlot startSlot lastSlot : Slot} {v : ValidatorIndex}
     -- The range starts at or before the slot of the block.
     (blockOk : store.block root = .ok block) (startLe : startSlot ≤ block.slot)
     (slotOk : store.getCurrentSlot config = .ok currentSlot)
     -- It ends at the last slot before the current one.
     (lastOk : subChecked currentSlot 1 = .ok lastSlot)
-    (supporter : v ∈ store.supportersOf state ⟨root, .pending⟩) :
-    ∃ attestation, store.latestMessages[v]? = some (LatestMessage.ofAttestation attestation) ∧
+    (supporter : v ∈ store.supportersOf fork state ⟨root, .pending⟩) :
+    ∃ attestation,
+      store.latestMessages[v]? = some ⟨fork, LatestMessage.ofAttestation attestation⟩ ∧
       store.VoteOrigin config v attestation ∧
       startSlot ≤ attestation.data.slot ∧ attestation.data.slot ≤ lastSlot := by
   have found : store.blocks[root]? = some block := block_ok_iff.mp blockOk
@@ -83,7 +88,8 @@ theorem VotesHaveOrigins.slot_mem_range_of_mem_supportersOf (holds : store.Votes
   omega
 
 /-- The tally indices are the registry positions of the active, unslashed validators. -/
-private theorem tally_indices {state : BeaconState preset fork}
+private theorem tally_indices
+    {stateFork : Fork} {state : BeaconState preset stateFork}
     (indexable : state.RegistryIndexable) :
     ((unslashedActiveBalances state).map (·.1)).toFinset.image UInt64.toNat =
       voters state := by
@@ -110,7 +116,8 @@ private theorem tally_indices {state : BeaconState preset fork}
       · simpa [counts, found] using active
 
 /-- Reindexing the tally preserves the stake of every selected set of validators. -/
-private theorem tally_stake {state : BeaconState preset fork}
+private theorem tally_stake
+    {stateFork : Fork} {state : BeaconState preset stateFork}
     (indexable : state.RegistryIndexable) (P : ValidatorIndex → Prop) [DecidablePred P] :
     Models.stake (balanceAt state) {i ∈ voters state | P i.toUInt64} =
       Models.stake (fun v => balanceAt state v.toNat)
@@ -136,16 +143,16 @@ private theorem tally_stake {state : BeaconState preset fork}
 /-- A viable block not covered by justification has its parent at or above justification. -/
 private theorem justified_below_parent (lower : store.ParentsBelow)
     (before : fork < .glamsterdam)
-    {nodes : List ForkChoiceNode} {root : Root} {block parent : BeaconBlock preset fork}
+    {nodes : List ForkChoiceNode} {root : Root} {block parent : ForkedBeaconBlock preset}
     (known : store.blocks[root]? = some block)
     (parentKnown : store.blocks[block.parentRoot]? = some parent)
-    (tree : store.getFilteredNodeTree config = .ok nodes)
+    (tree : store.getFilteredNodeTree config fork = .ok nodes)
     (viable : (⟨root, .pending⟩ : ForkChoiceNode) ∈ nodes)
-    (uncovered : store.isAncestor ⟨store.justifiedCheckpoint.root, .pending⟩
+    (uncovered : store.isAncestor fork ⟨store.justifiedCheckpoint.root, .pending⟩
       ⟨root, .pending⟩ ≠ .ok true) :
     ∃ justified, store.blocks[store.justifiedCheckpoint.root]? = some justified ∧
       justified.slot ≤ parent.slot := by
-  have treeWalk : store.filterNodeTree config ⟨store.justifiedCheckpoint.root, .pending⟩ =
+  have treeWalk : store.filterNodeTree config fork ⟨store.justifiedCheckpoint.root, .pending⟩ =
       .ok nodes := tree
   obtain ⟨justified, justifiedKnown⟩ := (filterNodeTree_mem treeWalk _
     (filterNodeTree_self treeWalk (by intro empty; simp [empty] at viable))).2.1
@@ -167,15 +174,15 @@ open Models.ForkChoice in
 
 Each position of the state's registry must fit a 64-bit index. -/
 private theorem stake_le_weight_of_gloas (lower : store.ParentsBelow) (gloas : .glamsterdam ≤ fork)
-    {state : BeaconState preset fork} (indexable : state.RegistryIndexable)
-    {nodes : List ForkChoiceNode} {target : ForkChoiceNode} {block : BeaconBlock preset fork}
+    {stateFork : Fork} {state : BeaconState preset stateFork} (indexable : state.RegistryIndexable)
+    {nodes : List ForkChoiceNode} {target : ForkChoiceNode} {block : ForkedBeaconBlock preset}
     (found : store.blocks[target.root]? = some block)
     (P : ValidatorIndex → Prop) [DecidablePred P]
     (supported : ∀ v ∈ ((unslashedActiveBalances state).map (·.1)).toFinset, P v →
-      v ∈ store.supportersOf state target) :
+      v ∈ store.supportersOf fork state target) :
     Models.stake (fun v => balanceAt state v.toNat)
         {v ∈ ((unslashedActiveBalances state).map (·.1)).toFinset | P v} ≤
-      Models.ForkChoice.weight (voters state) (balanceAt state) (nodeView lower nodes)
+      Models.ForkChoice.weight (voters state) (balanceAt state) (nodeView lower fork nodes)
         target.toModel := by
   classical
   rw [← tally_stake indexable P]
@@ -194,7 +201,7 @@ private theorem stake_le_weight_of_gloas (lower : store.ParentsBelow) (gloas : .
     exact Finset.mem_image.mpr ⟨v, active, rfl⟩
   refine Finset.mem_filter.mpr ⟨voterIn, supportedNode.toModel, ?_,
     (isAncestor_iff_of_gloas (lower := lower) gloas found descends).mp rfl⟩
-  show store.latestNode v.toNat.toUInt64 = _
+  show store.latestNode fork v.toNat.toUInt64 = _
   rw [same]
   simpa [latestNode, latest, supportedOk, Except.toOption] using honest
 
@@ -204,36 +211,36 @@ Twice the honest duty stake exceeds the active, unslashed stake plus the boost.
 
 From Gloas, the store must return a current slot strictly after the block's slot. -/
 theorem isAncestor_getHead_of_duty_support
-    {state : BeaconState preset fork} {nodes : List ForkChoiceNode}
+    {stateFork : Fork} {state : BeaconState preset stateFork} {nodes : List ForkChoiceNode}
     {root : Root} {head : ForkChoiceNode} {J : Set ValidatorIndex}
     [DecidablePred (· ∈ J)] (duty : ValidatorIndex → Prop) [DecidablePred duty]
     (indexable : state.RegistryIndexable) (lower : store.ParentsBelow)
-    (stateOk : store.checkpointState store.justifiedCheckpoint = .ok state)
-    (tree : store.getFilteredNodeTree config = .ok nodes)
+    (stateOk : store.checkpointState store.justifiedCheckpoint = .ok ⟨stateFork, state⟩)
+    (tree : store.getFilteredNodeTree config fork = .ok nodes)
     (viable : (⟨root, .pending⟩ : ForkChoiceNode) ∈ nodes)
-    {block parent : BeaconBlock preset fork}
+    {block parent : ForkedBeaconBlock preset}
     (known : store.blocks[root]? = some block)
     (early : .glamsterdam ≤ fork →
       ∃ current, store.getCurrentSlot config = .ok current ∧ block.slot < current)
     (parentKnown : store.blocks[block.parentRoot]? = some parent)
-    (parentAbove : store.isAncestor head ⟨block.parentRoot, .pending⟩ = .ok true)
+    (parentAbove : store.isAncestor fork head ⟨block.parentRoot, .pending⟩ = .ok true)
     (supported : ∀ v ∈ ((unslashedActiveBalances state).map (·.1)).toFinset,
-      v ∈ J → duty v → v ∈ store.supportersOf state ⟨root, .pending⟩)
+      v ∈ J → duty v → v ∈ store.supportersOf fork state ⟨root, .pending⟩)
     (majority : Models.stake (fun v => balanceAt state v.toNat)
         ((unslashedActiveBalances state).map (·.1)).toFinset + store.boostScore config <
       2 * Models.stake (fun v => balanceAt state v.toNat)
         {v ∈ ((unslashedActiveBalances state).map (·.1)).toFinset | v ∈ J ∧ duty v})
-    (headOk : store.getHead config = .ok head) :
-    store.isAncestor head ⟨root, .pending⟩ = .ok true := by
+    (headOk : store.getHead config fork = .ok head) :
+    store.isAncestor fork head ⟨root, .pending⟩ = .ok true := by
   classical
   have total := tally_stake indexable (fun _ => True)
   simp only [Finset.filter_true] at total
   by_cases gloas : .glamsterdam ≤ fork
   · -- From Gloas the walk stays on the path to the block, which no payload decision crosses.
     obtain ⟨current, currentOk, early⟩ := early gloas
-    have closed := filterNodeTree_closed (T := nodeTree lower) (·.toModel) tree
+    have closed := filterNodeTree_closed (T := nodeTree lower fork) (·.toModel) tree
       fun _ _ _ ok _ mem => isChild_of_mem_getNodeChildren gloas ok mem
-    have noDecision : ∀ n ∈ nodes, (nodeTree lower).Ancestor n.toModel
+    have noDecision : ∀ n ∈ nodes, (nodeTree lower fork).Ancestor n.toModel
         (⟨root, .pending⟩ : ForkChoiceNode).toModel →
         store.isPreviousSlotPayloadDecision config n = .ok false := by
       intro n nIn above
@@ -261,14 +268,15 @@ theorem isAncestor_getHead_of_duty_support
           bind, Except.bind, pure, Except.pure, Except.mapError]
     have counted := stake_le_weight_of_gloas lower gloas indexable known (nodes := nodes)
       (fun v => v ∈ J ∧ duty v) fun v active ⟨honest, dutied⟩ => supported v active honest dutied
-    have boosts := boostScoreOfGloas_le_boostScore (store := store) (config := config) gloas
+    have boosts :=
+        boostScoreOfGloas_le_boostScore (fork := fork) (store := store) (config := config)
     have notEmpty : ¬ (.glamsterdam ≤ fork ∧ nodes.isEmpty = true) :=
       fun ⟨_, empty⟩ => List.ne_nil_of_mem viable (List.isEmpty_iff.mp empty)
     have headFrom := headOk
     simp only [getHead, tree, notEmpty, ↓reduceIte, bind, Except.bind] at headFrom
     have majority' : Models.stake (balanceAt state) (voters state) +
-        store.boostScoreOfGloas config gloas <
-      2 * Models.ForkChoice.weight (voters state) (balanceAt state) (nodeView lower nodes)
+        store.boostScoreOfGloas config fork <
+      2 * Models.ForkChoice.weight (voters state) (balanceAt state) (nodeView lower fork nodes)
         (⟨root, .pending⟩ : ForkChoiceNode).toModel := by
       rw [total]
       omega
@@ -276,11 +284,11 @@ theorem isAncestor_getHead_of_duty_support
       (start := ⟨store.justifiedCheckpoint.root, .pending⟩) lower gloas tree stateOk viable
       (.refl _) (closed _ viable).1 (fun n nIn _ above => noDecision n nIn above)
       (fun _ _ _ _ _ _ _ cChild dChild toward other =>
-        (siblingBound_of_majority lower gloas majority' cChild dChild toward other).imp_left
+        (siblingBound_of_majority lower majority' cChild dChild toward other).imp_left
           fun beats _ => beats)
       headFrom
   have before : fork < .glamsterdam := Nat.lt_of_not_le gloas
-  by_cases covered : store.isAncestor ⟨store.justifiedCheckpoint.root, .pending⟩
+  by_cases covered : store.isAncestor fork ⟨store.justifiedCheckpoint.root, .pending⟩
       ⟨root, .pending⟩ = .ok true
   · have notGloas : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
     have walk := headOk
@@ -310,11 +318,11 @@ This holds under the tally of any balance source. -/
 theorem not_isOneConfirmed_of_slot_eq_current
     {anchorState : BeaconState preset fork} {anchorBlock : BeaconBlock preset fork}
     (forward : Store.ForwardReachable config anchorState anchorBlock store)
-    {current : Slot} {root head : Root} {block : BeaconBlock preset fork}
-    {source : BeaconState preset fork}
+    {current : Slot} {root head : Root} {block : ForkedBeaconBlock preset}
+    {stateFork : Fork} {source : BeaconState preset stateFork}
     (slotOk : store.getCurrentSlot config = .ok current)
     (found : store.blocks[root]? = some block) (atCurrent : block.slot = current) :
-    store.isOneConfirmed config optimistic head source (store.tallyVotes source) root ≠
+    store.isOneConfirmed config optimistic head source (store.tallyVotes fork source) root ≠
       .ok true := by
   intro confirmed
   obtain ⟨support, threshold, supportOk, thresholdOk, -⟩ :=
@@ -325,7 +333,8 @@ theorem not_isOneConfirmed_of_slot_eq_current
   -- The support is the sum of the balances whose vote counts, and none counts.
   have zero : support.toNat = 0 := by
     rw [store.getAttestationScore_toNat_eq_sum supportOk]
-    have uncounted : ∀ index, store.voteCountsFor ⟨root, .pending⟩ index = false := fun index =>
+    have uncounted : ∀ index, store.voteCountsFor fork ⟨root, .pending⟩ index = false :=
+        fun index =>
       Bool.eq_false_iff.mpr fun counts => UInt64.lt_irrefl _
         (atCurrent ▸ forward.votesHaveOrigins.slot_lt_of_voteCountsFor slotOk found counts)
     simp [uncounted]

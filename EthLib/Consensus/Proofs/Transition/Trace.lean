@@ -147,6 +147,34 @@ theorem Run.chainSteps {x y : ForkedBeaconState preset} (run : Run config checks
   | nil => exact .refl
   | snoc _ step ih => exact ih.tail step.chainStep
 
+/-- After a run from the start, the rest of a span that does not cross into PQ does not either. -/
+theorem Run.pqUncrossed_suffix {x middle y : ForkedBeaconState preset}
+    (pre : Run config checks x middle) (within : PqUncrossed x.fork y.fork) :
+    PqUncrossed middle.fork y.fork :=
+  within.suffix (fork_le_of_chainSteps pre.chainSteps)
+
+/-- Before a run to the end, the start of a span that does not cross into PQ does not either. -/
+theorem Run.pqUncrossed_prefix {x middle y : ForkedBeaconState preset}
+    (tail : Run config checks middle y) (within : PqUncrossed x.fork y.fork) :
+    PqUncrossed x.fork middle.fork :=
+  within.prefix (fork_le_of_chainSteps tail.chainSteps)
+
+/-- A state of a run from genesis is before PQ when its epoch is before the PQ fork epoch. -/
+theorem Run.beforePq {g x : ForkedBeaconState preset} (run : Run config checks g x)
+    (genesis : Genesis config checks g)
+    (early : (getCurrentEpoch x.state).toNat < config.PQ_FORK_EPOCH.toNat) : x.fork < .pq :=
+  fork_lt_pq_of_epoch run.chainSteps (Nat.lt_trans genesis.before (by decide)) early
+
+/-- The first state of a run is before PQ when its last state is before Gloas. -/
+theorem Run.fork_lt_pq_of_lt_gloas {x y : ForkedBeaconState preset} (run : Run config checks x y)
+    (early : y.fork < .glamsterdam) : x.fork < .pq :=
+  Nat.lt_of_le_of_lt (fork_le_of_chainSteps run.chainSteps) (Nat.lt_trans early (by decide))
+
+/-- The first state of a run is before PQ when its last state is. -/
+theorem Run.fork_lt_pq_of_lt_pq {x y : ForkedBeaconState preset} (run : Run config checks x y)
+    (beforePq : y.fork < .pq) : x.fork < .pq :=
+  Nat.lt_of_le_of_lt (fork_le_of_chainSteps run.chainSteps) beforePq
+
 /-- Prepending the empty run leaves a run unchanged. -/
 theorem Run.nil_append {x y : ForkedBeaconState preset} (r : Run config checks x y) :
     Run.nil.append r = r := by
@@ -286,6 +314,13 @@ theorem Run.fork_le_of_contains {x y u w : ForkedBeaconState preset}
     x.fork ≤ u.fork :=
   let ⟨pre, _, _⟩ := run.contains_split step member
   fork_le_of_chainSteps pre.chainSteps
+
+/-- A step of a run starts at a fork no later than the fork of the last state of the run. -/
+theorem Run.fork_le_last_of_contains {g a x y : ForkedBeaconState preset}
+    (run : Run config checks g a) {step : Step config checks x y} (member : run.Contains step) :
+    x.fork ≤ a.fork := by
+  obtain ⟨-, post, -⟩ := run.contains_split step member
+  exact Nat.le_trans step.chainStep.fork_le (fork_le_of_chainSteps post.chainSteps)
 
 /-- Two steps of a run are one step, or one of them comes before the other.
 

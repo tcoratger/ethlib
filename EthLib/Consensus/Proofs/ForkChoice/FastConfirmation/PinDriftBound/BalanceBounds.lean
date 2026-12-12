@@ -502,9 +502,9 @@ The gain is read at the bound.
 
 Each position of the registry at the end fits a 64-bit index.
 
-The run starts at or after Electra, or it stays in one fork from Altair. -/
+The run starts at or after Electra, or it stays in one fork from Altair, and it ends before PQ. -/
 theorem c_ceiling_abstract {n y : ForkedBeaconState preset}
-    (post : Run config checks n y) (indexable : y.state.RegistryIndexable)
+    (post : Run config checks n y) (indexable : y.state.RegistryIndexable) (beforePq : y.fork < .pq)
     (fits : .pectra ≤ n.fork ∨ (.altair ≤ n.fork ∧ y.fork ≤ n.fork))
     (i : ℕ) (inside : i < n.state.validators.data.size) (high P capHigh : ℕ)
     (alignedCap : capHigh % preset.EFFECTIVE_BALANCE_INCREMENT.toNat = 0)
@@ -563,7 +563,7 @@ theorem c_ceiling_abstract {n y : ForkedBeaconState preset}
     max_le startEff (Nat.le_trans (Nat.min_le_right _ _)
       (floor_le_of_lt incPos alignedE (Nat.lt_of_le_of_lt bound closed)))
   obtain ⟨-, -, third, fourth⟩ := Internal.Run.effective_floor_pair post
-    indexable fits i inside 0 0
+    indexable beforePq fits i inside 0 0
     capHigh high (e0 + C) P
   have balances := fourth alignedCap startCap capCeil rate
     endEpoch fixpoint
@@ -575,13 +575,13 @@ theorem c_ceiling_abstract {n y : ForkedBeaconState preset}
 
 /-- A key's balance along a run that makes it compound has the ceiling of a run with one cap.
 
-The run starts at or after Electra.
+The run starts at or after Electra and ends before PQ.
 
 Each position of the registry at the end fits a 64-bit index. -/
 private theorem c_ceiling_abstract_flip {x m n y : ForkedBeaconState preset}
     -- The run splits at the step that makes the key compound.
     (pre : Run config checks x m) (step : Step config checks m n) (post : Run config checks n y)
-    (indexable : y.state.RegistryIndexable) (electra : .pectra ≤ x.fork)
+    (indexable : y.state.RegistryIndexable) (beforePq : y.fork < .pq) (electra : .pectra ≤ x.fork)
     (i : ℕ) (inside : i < x.state.validators.data.size) (high P lo hi : ℕ)
     (alignedLo : lo % preset.EFFECTIVE_BALANCE_INCREMENT.toNat = 0)
     (alignedHi : hi % preset.EFFECTIVE_BALANCE_INCREMENT.toNat = 0) (loLe : lo ≤ hi)
@@ -663,7 +663,9 @@ private theorem c_ceiling_abstract_flip {x m n y : ForkedBeaconState preset}
     max_le startEff (Nat.le_trans (Nat.min_le_right _ _)
       (floor_le_of_lt incPos alignedE (Nat.lt_of_le_of_lt boundPre closed)))
   obtain ⟨-, -, thirdPre, fourthPre⟩ := Internal.Run.effective_floor_pair pre
-    indexableM (.inl electra) i inside 0 0 lo high (e0 + C) P
+    indexableM (Nat.lt_of_le_of_lt (Nat.le_trans step.chainStep.fork_le
+      (fork_le_of_chainSteps post.chainSteps)) beforePq) (.inl electra) i inside 0 0 lo high
+    (e0 + C) P
   have balPre := fourthPre alignedLo startCap capsPre
     (fun z member => rate z (.inl member)) (by omega) fixPre
   obtain ⟨front, atLast⟩ := Run.balancePath_last pre
@@ -687,7 +689,7 @@ private theorem c_ceiling_abstract_flip {x m n y : ForkedBeaconState preset}
     max_le (keepEff ▸ effM) (Nat.le_trans (Nat.min_le_right _ _)
       (floor_le_of_lt incPos alignedE (Nat.lt_of_le_of_lt boundPost closed)))
   obtain ⟨-, -, -, fourthPost⟩ := Internal.Run.effective_floor_pair post
-    indexable (.inl electraN)
+    indexable beforePq (.inl electraN)
     i insideN 0 0 hi high (e0 + C) P
   have balPost := fourthPost alignedHi (by omega) capsPost
     (fun z member => rate z (.inr member)) endEpoch fixPost
@@ -1282,6 +1284,7 @@ theorem effective_ceiling_flip (h : Setting config checks g split fin pulled anc
         (getCurrentEpoch a).toNat ≤ (getCurrentEpoch b).toNat := by
     intro a b r indexable c0 aligned le insideA start cap bal
     obtain ⟨p1, p3⟩ := Internal.Run.effective_ceiling_of_balance_ceiling r indexable
+      (h.beforePq)
       (.inr ⟨h.altair, Nat.le_refl _⟩)
       i insideA ceil c0 aligned start
       (fun z member => by rw [← cap z member]; exact bal z member)
@@ -1363,7 +1366,7 @@ theorem effective_ceiling_flip (h : Setting config checks g split fin pulled anc
         (by have := capped _ headMem; omega) all balanceCeil
     · -- the cap is the activation balance until the step that makes the key compound
       obtain ⟨m, n, pre, step, post, cut, flatM, largeN, -, sameEpoch⟩ :=
-        Internal.Run.flip_split tail electra invariant i
+        Internal.Run.flip_split tail h.beforePq electra invariant i
           (by omega) compoundsEnd
       obtain ⟨mf, ms⟩ := m
       obtain ⟨nf, ns⟩ := n
@@ -1653,7 +1656,8 @@ theorem c_ceiling (h : Setting config checks g split fin pulled anc counted V)
     have electra := Internal.electra_of_cap_rise tailC i inside (by omega)
     have invariantS := Run.invariant h.genesis.invariant (shared.append fromFin)
     obtain ⟨m, n, pre, step, post, cut, flatM, largeN, junction, sameEpoch⟩ :=
-      Internal.Run.flip_split tailC electra invariantS i flipped.1 flipped.2
+      Internal.Run.flip_split tailC h.beforePq electra invariantS i
+        flipped.1 flipped.2
     obtain ⟨mf, ms⟩ := m
     have sameM : fork = mf :=
       (Internal.fork_eq_of_run pre ((Run.nil.snoc step).append post) (Nat.le_refl _)).symm
@@ -1662,7 +1666,8 @@ theorem c_ceiling (h : Setting config checks g split fin pulled anc counted V)
       Nat.lt_of_lt_of_le inside (registryGrows_of_chainSteps pre.chainSteps)
     obtain ⟨preMem, postMem⟩ := flip_path_mem pre step post cut
     have notSlot := Internal.step_flip_not_slot step
-      (Nat.le_trans electra (fork_le_of_chainSteps pre.chainSteps)) i insideM
+      (Nat.le_trans electra (fork_le_of_chainSteps pre.chainSteps))
+      (Nat.lt_of_le_of_lt (fork_le_of_chainSteps post.chainSteps) h.beforePq) i insideM
       (Nat.not_lt.mpr flatM) largeN
     obtain ⟨kindS, -, -⟩ := Internal.capAt_kind h electra i inside
     have capMin : PinTerms.capAt (⟨fork, split⟩ : ForkedBeaconState preset) i =
@@ -1678,13 +1683,14 @@ theorem c_ceiling (h : Setting config checks g split fin pulled anc counted V)
       simp only at this
       omega
     have fc := Internal.flip_credits_le_sources (shared.append fromFin) h.genesis pre step post
-      notSlot
+      (.of_lt_pq h.beforePq) notSlot
       electra i highC epochM (by rw [cut]; exact replayedC)
     rw [cut] at fc
     have minLe : preset.MIN_ACTIVATION_BALANCE.toNat ≤ capI := capMin ▸ capSP
     obtain ⟨gc, hform, hgc, bPre, bPost⟩ := c_ceiling_abstract_flip pre step post
       (run_justified_separated ((shared.append fromFin).append ((pre.snoc step).append post))
-        h.genesis).1.registryIndexable electra i inside highC P preset.MIN_ACTIVATION_BALANCE.toNat
+        h.genesis).1.registryIndexable (h.beforePq) electra i inside highC P
+      preset.MIN_ACTIVATION_BALANCE.toNat
       (PinTerms.capAt (⟨fork, e⟩ : ForkedBeaconState preset) i) aMin alignedC
       (by omega) (by omega) capsPre (fun z member => capCeil z (postMem z member))
       (fun {z _} _ member => .inr (rateAll z (member.elim
@@ -1719,7 +1725,7 @@ theorem c_ceiling (h : Setting config checks g split fin pulled anc counted V)
       rcases kindS with s1 | s1 <;> rcases kindC with f | f <;> omega
     obtain ⟨gc, hform, hgc, bound, -⟩ := Internal.c_ceiling_abstract tailC
       (run_justified_separated ((shared.append fromFin).append tailC) h.genesis).1.registryIndexable
-      (.inr ⟨h.altair, Nat.le_refl _⟩)
+      (h.beforePq) (.inr ⟨h.altair, Nat.le_refl _⟩)
       i inside highC P
       (PinTerms.capAt (⟨fork, e⟩ : ForkedBeaconState preset) i) alignedC
       (by omega) capCeil (fun {z _} _ src => .inr (rateAll z (Run.source_mem_balancePath src)))
@@ -1746,8 +1752,9 @@ theorem partials_zero_of_pre {x y : ForkedBeaconState preset}
     (v : ValidatorIndex) : (events.map (floorPartialDebit v)).sum = 0 := by
   refine List.sum_eq_zero fun n member => ?_
   obtain ⟨e, mem, rfl⟩ := List.mem_map.mp member
-  have order := DirectSafety.replay_event_fork_le_any_fork shared tail genesis high endEpoch
-    events replayed e mem
+  have order := DirectSafety.replay_event_fork_le_any_fork shared tail genesis
+    (.inl (Nat.lt_trans (Nat.lt_of_not_le before) (by decide))) high endEpoch events replayed e
+    mem
   have pre : ¬ .pectra ≤ e.before.fork := fun electra => before (Nat.le_trans electra order)
   simp [floorPartialDebit, pre]
 
@@ -1814,7 +1821,7 @@ theorem debits_le_top (h : Setting config checks g split fin pulled anc counted 
     obtain ⟨_, replayedF⟩ := fromFin.balanceEvents_ok_any_fork high
     have whole := Apriori.Internal.balanceEvents_append fromFin tail high replayedF replayed
     have net := Internal.Run.partialDebit_net (fromFin.append tail) electra
-      (h.indexable_of_fin (fromFin.append tail)) high
+      (h.indexable_of_fin (fromFin.append tail)) (.of_lt_pq (h.beforePq)) high
       ((getCurrentEpoch pulled).toNat + 1) (Nat.le_succ _) (Internal.window_short h) v whole
     simp only [List.map_append, List.sum_append] at net
     rw [dueAmount_eq pulled electra, dueAmount_eq fin electra]
@@ -2083,16 +2090,21 @@ theorem capAt_le_capMax {z : ForkedBeaconState preset} (caps : CapOrder preset) 
 
 /-- A key with an assigned exit epoch is inactive at every epoch from the exit on, along a run.
 
-The run keeps an assigned exit epoch. -/
+The run keeps an assigned exit epoch set, and never raises it. -/
 theorem inactive_from_exit {x y : ForkedBeaconState preset} (tail : Run config checks x y)
-    {i : ℕ} {v : Validator} (found : x.state.validators.data[i]? = some v)
+    (caps : CapOrder preset) {i : ℕ} {v : Validator}
+    (found : x.state.validators.data[i]? = some v)
     (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH) {e : Epoch} (reached : v.exitEpoch ≤ e) :
     isActiveAt y.state e i = false := by
-  obtain ⟨later, foundLater, kept⟩ := tail.registryLifecycle.validators i v found
-  have inactive : isActiveValidator later e = false := by
+  have exitStep := tail.exitStep caps
+  -- The validator keeps its position, and its exit epoch only falls.
+  have inside := Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp found).1 exitStep.size
+  have foundLater := Array.getElem?_eq_getElem inside
+  obtain ⟨-, lower, -⟩ := exitStep.exits i v _ found foundLater assigned
+  have inactive : isActiveValidator y.state.validators.data[i] e = false := by
     unfold isActiveValidator
     simp
-    exact fun _ => by rw [kept.exitEpoch assigned]; exact reached
+    exact fun _ => UInt64.le_trans lower reached
   simp [isActiveAt, foundLater, inactive]
 
 /-- A key that exited before the finalized epoch stays within its finalized balance and credits. -/
@@ -2139,11 +2151,11 @@ theorem exited_ceiling (h : Setting config checks g split fin pulled anc counted
     have within := ((shared.append r1).invariant h.genesis.invariant).registryIndexable
     obtain ⟨zf, zs⟩ := z
     have index : i.toUInt64.toNat = i := toNat_toUInt64_of_indexable within
-      (Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp found).1 r1.registryLifecycle.size_le)
+      (Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp found).1 r1.validators_size_le)
     have previous := getPreviousEpoch_toNat zs
     have epochs := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps r1.chainSteps)
     simp only at epochs
-    have inactive := Internal.inactive_from_exit r1 found notFar (e := getPreviousEpoch zs)
+    have inactive := Internal.inactive_from_exit r1 h.caps found notFar (e := getPreviousEpoch zs)
       (UInt64.le_iff_toNat_le.mpr (by omega))
     obtain ⟨v, foundV, isActive⟩ := (mem_getActiveValidatorIndices_of_indexable within).mp active
     rw [index] at foundV
@@ -2164,8 +2176,8 @@ theorem exited_ceiling (h : Setting config checks g split fin pulled anc counted
       (min preset.MAX_EFFECTIVE_BALANCE_ELECTRA.toNat
         (cb - cb % preset.EFFECTIVE_BALANCE_INCREMENT.toNat)) := ⟨_, rfl⟩
   have ceiling := Internal.key_credit_ceiling run
-    (run_justified_separated (shared.append run) h.genesis).1.registryIndexable electra i inside
-    high 0 E alignedMax
+    (run_justified_separated (shared.append run) h.genesis).1.registryIndexable
+    (h.beforePq) electra i inside high 0 E alignedMax
     startCap
     capCeil (fun {z _} _ member => .inl (idle z (Run.source_mem_balancePath member))) endEpoch
     (by rw [cbE]; exact le_of_eq hE.symm)
@@ -2229,7 +2241,8 @@ private theorem riseScan_snd_le (v high R : ℕ) {x : ForkedBeaconState preset}
   induction tail with
   | nil => simp [Internal.riseScan]
   | @snoc m n pre step ih =>
-    have prior := ih fun inner member inside => bound inner (.earlier member step) inside
+    have prior :=
+      ih fun inner member inside => bound inner (.earlier member step) inside
     have xm := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps pre.chainSteps)
     have mn := UInt64.le_iff_toNat_le.mp
       (currentEpoch_le_of_chainSteps (Run.nil.snoc step : Run config checks m n).chainSteps)
@@ -2239,7 +2252,7 @@ private theorem riseScan_snd_le (v high R : ℕ) {x : ForkedBeaconState preset}
       have inside : v < m.state.validators.data.size := by
         rcases cond.1 with seen | charged
         · obtain ⟨c, member, same⟩ := (Internal.riseScan_fst v high pre).mp seen
-          obtain ⟨w, found, -, -⟩ := pre.departure_charge_exit c member
+          obtain ⟨w, found, -⟩ := pre.departure_charge_assigned c member
           rw [same] at found
           exact (Array.getElem?_eq_some_iff.mp found).1
         · exact charge_inside step charged
@@ -2322,9 +2335,12 @@ theorem lowB_intro (config : Config)
 
 The hypothesis `site` is the split of the run at the step that assigns the charged exit.
 
-The transition can assign an exit only after activation has been assigned. -/
+The transition can assign an exit only after activation has been assigned.
+
+The run must not cross into PQ, whose upgrade assigns exits to keys that may lack an activation. -/
 theorem charge_activated {x y : ForkedBeaconState preset} (altair : .altair ≤ x.fork)
-    (tail : Run config checks x y) (charge : DepartureCharge)
+    (tail : Run config checks x y) (within : PqUncrossed x.fork y.fork)
+    (charge : DepartureCharge)
     (site : ∃ a b, ∃ pre : Run config checks x a, ∃ step : Step config checks a b,
       ∃ post : Run config checks b y, (pre.snoc step).append post = tail ∧
         ∃ v w, a.state.validators.data[charge.index]? = some v ∧
@@ -2338,9 +2354,13 @@ theorem charge_activated {x y : ForkedBeaconState preset} (altair : .altair ≤ 
           w.exitEpoch ≠ FAR_FUTURE_EPOCH ∧ v.activationEpoch ≤ getCurrentEpoch a.state ∧
           charge.amount = v.effectiveBalance.toNat ∧ charge.epoch = w.exitEpoch.toNat := by
   obtain ⟨a, b, pre, step, post, split, v, w, found, later, unset, set, amount, epoch⟩ := site
+  have restWithin := (within_pq_split (fork_le_of_chainSteps pre.chainSteps)
+    (fork_le_of_chainSteps ((Run.nil.snoc step).append post).chainSteps) within).2
   exact ⟨a, b, pre, step, post, split, v, w, found, later, unset, set,
     step.chainStep.exit_assigned_activated
       (Nat.le_trans altair (fork_le_of_chainSteps pre.chainSteps))
+      (within_pq_split step.chainStep.fork_le (fork_le_of_chainSteps post.chainSteps)
+        restWithin).1
       found later unset set, amount, epoch⟩
 
 /-- A charged key activated at the finalized state, and by R's epoch at C, is active at R.
@@ -2365,13 +2385,15 @@ theorem activated_key_at_pulled (h : Setting config checks g split fin pulled an
   obtain ⟨toPulled⟩ := h.toPulled
   have near := h.near
   -- the key at the split, at R and at C, with the activation of the finalized state
-  obtain ⟨x, foundSplit, lifeFin⟩ := fromFin.registryLifecycle.validators v.toNat w found
-  obtain ⟨u, foundPulled, lifeSplit⟩ := toPulled.registryLifecycle.validators v.toNat x foundSplit
+  obtain ⟨x, foundSplit, lifeFin⟩ :=
+    (fromFin.registryLifecycle (Nat.lt_or_ge _ _)).validators v.toNat w found
+  obtain ⟨u, foundPulled, lifeSplit⟩ :=
+    (toPulled.registryLifecycle (Nat.lt_or_ge _ _)).validators v.toNat x foundSplit
   have actSplit : x.activationEpoch = w.activationEpoch := lifeFin.activationEpoch activated
   have actPulled : u.activationEpoch = w.activationEpoch :=
     (lifeSplit.activationEpoch (actSplit ▸ activated)).trans actSplit
   obtain ⟨c, foundCounted, lifeAll⟩ :=
-    (fromFin.append tailC).registryLifecycle.validators v.toNat w found
+    ((fromFin.append tailC).registryLifecycle (Nat.lt_or_ge _ _)).validators v.toNat w found
   have actCounted : c.activationEpoch = w.activationEpoch := lifeAll.activationEpoch activated
   have atPulled : u.activationEpoch.toNat ≤ (getCurrentEpoch pulled).toNat := by
     rw [actPulled, ← actCounted]
@@ -2555,6 +2577,7 @@ private theorem run_partials_le_due (h : Setting config checks g split fin pulle
   -- Before Electra there is no queue, so nothing is paid.
   by_cases electra : .pectra ≤ fork
   · exact (Internal.Run.partialDebit_le whole electra (h.indexable_of_fin whole)
+      (.of_lt_pq (h.beforePq))
       (getCurrentEpoch pulled).toNat
       ((getCurrentEpoch pulled).toNat + 1) near (Internal.window_short h) v replayed).trans
       (partials_le_due electra v)
@@ -2648,8 +2671,7 @@ private theorem exitQ_potential (h : Setting config checks g split fin pulled an
     intro w found
     by_contra slashed
     exact run_slashed_exit_assigned (shared.append pre) h.genesis h.caps (Internal.Setting.delay h)
-        v.toNat w found (by simpa using slashed)
-        (far w found)
+        v.toNat w found (by simpa using slashed) (far w found)
   have retained : ∀ {m n : ForkedBeaconState preset} (b : Run config checks ⟨fork, fin⟩ m)
       (step : Step config checks m n) (a : Run config checks n ⟨fork, se⟩),
       (b.snoc step).append a = pre → ∀ w, n.state.validators.data[v.toNat]? = some w →
@@ -2657,7 +2679,8 @@ private theorem exitQ_potential (h : Setting config checks g split fin pulled an
         ∀ u, m.state.validators.data[v.toNat]? = some u →
           (getCurrentEpoch pulled).toNat + 1 < u.withdrawableEpoch.toNat := by
     intro m n b step a _ w found
-    obtain ⟨last, located, kept⟩ := a.registryLifecycle.validators v.toNat w found
+    obtain ⟨last, located, kept⟩ :=
+      (a.registryLifecycle (.inl (h.beforePq))).validators v.toNat w found
     by_cases e : w.exitEpoch = FAR_FUTURE_EPOCH
     · rw [e]
       exact .inl (getCurrentEpoch_succ_lt_farFuture h.twoSlots pulled)
@@ -3357,6 +3380,7 @@ private theorem floorC_stay (h : Setting config checks g split fin pulled anc co
   rw [hfin]
   refine (Internal.Run.effective_floor_pair rp
     ((registryGrows_of_chainSteps rest.chainSteps).trans h.countedIndexable)
+    (Nat.lt_of_le_of_lt (fork_le_of_chainSteps rest.chainSteps) (h.beforePq))
     (.inr ⟨h.altair, (fork_le_of_chainSteps rest.chainSteps : z.fork ≤ fork)⟩) i.toNat
     inside 0 0 0 0 0
     0).2.1 alignedFin ?_ ?_
@@ -3384,7 +3408,8 @@ private theorem floorC_stay (h : Setting config checks g split fin pulled anc co
     have wSame := Internal.fork_eq_of_run pre post (Nat.le_refl _)
     obtain ⟨wF, wS⟩ := w
     obtain rfl : fork = wF := wSame.symm
-    obtain ⟨valW, initialW, -⟩ := pre.registryLifecycle.validators i.toNat val initial
+    obtain ⟨valW, initialW, -⟩ :=
+      (pre.registryLifecycle (Nat.lt_or_ge _ _)).validators i.toNat val initial
     have hwhole : (pre.append (post.snoc step)).append (after.append rest) =
         fromFin.append tailC := by
       show ((pre.append post).snoc step).append (after.append rest) = _
@@ -3488,8 +3513,8 @@ theorem retained_of_exit (h : Setting config checks g split fin pulled anc count
   intro m n before step after _ w _
   refine .inr fun u foundU => ?_
   have holds := Run.invariant (Genesis.invariant h.genesis) (toFin.append before)
-  obtain ⟨last, located, kept⟩ := ((Run.nil.snoc step).append after).registryLifecycle.validators
-    i.toNat u foundU
+  obtain ⟨last, located, kept⟩ := (((Run.nil.snoc step).append after).registryLifecycle
+    (.inl (h.beforePq))).validators i.toNat u foundU
   by_cases unset : u.exitEpoch = FAR_FUTURE_EPOCH
   · have ordered := holds.exitsOrdered u (Array.mem_of_getElem? foundU)
     rw [unset] at ordered
@@ -3498,7 +3523,12 @@ theorem retained_of_exit (h : Setting config checks g split fin pulled anc count
     omega
   · have same := congrArg UInt64.toNat (kept.exitEpoch unset)
     have lastEq : last = wE := Option.some.inj (located.symm.trans foundE)
-    have delayed := (toFin.append before).exit_withdrawable_delay h.genesis i.toNat u foundU unset
+    -- The step from `m` reaches the fork of the setting, which is before PQ.
+    have mEarly : m.fork < .pq := Nat.lt_of_le_of_lt
+      (fork_le_of_chainSteps (after.chainSteps.head step.chainStep)) (h.beforePq)
+    have delayed := (toFin.append before).exit_withdrawable_delay h.genesis
+      (absurd · (Nat.not_le_of_lt mEarly)) i.toNat u
+      foundU unset
     subst lastEq
     omega
 
@@ -3522,11 +3552,12 @@ theorem exit_kept_of_le_fin (h : Setting config checks g split fin pulled anc co
   have late : ∀ c ∈ (fromFin.append toPulled).departureCharges,
       (getCurrentEpoch fin).toNat + 1 + preset.MAX_SEED_LOOKAHEAD.toNat ≤ c.epoch :=
     DirectSafety.Run.departureCharges_epoch_ge_start_of_indexable (fromFin.append toPulled)
+      (.inl (h.beforePq))
       (Run.steps_indexable _ h.pulledIndexable)
   cases foundFin : fin.validators.data[i]? with
   | none =>
     obtain ⟨charge, member, -, epoch⟩ := Internal.Run.charge_of_exit (fromFin.append toPulled)
-      i (fun v hv => nomatch hv.symm.trans foundFin) w
+      h.beforePq i (fun v hv => nomatch hv.symm.trans foundFin) w
       foundPulled assigned
     have := late charge member
     omega
@@ -3534,11 +3565,11 @@ theorem exit_kept_of_le_fin (h : Setting config checks g split fin pulled anc co
     refine ⟨u, rfl, ?_⟩
     by_cases unset : u.exitEpoch = FAR_FUTURE_EPOCH
     · obtain ⟨charge, member, -, epoch⟩ := (fromFin.append toPulled).departure_charge_of_assigned
-        i u w foundFin foundPulled unset assigned
+        i u w foundFin foundPulled unset assigned (Nat.lt_or_ge _ _)
       have := late charge member
       omega
     · obtain ⟨last, located, kept⟩ :=
-        (fromFin.append toPulled).registryLifecycle.validators i u foundFin
+        ((fromFin.append toPulled).registryLifecycle (Nat.lt_or_ge _ _)).validators i u foundFin
       have lastEq : last = w := Option.some.inj (located.symm.trans foundPulled)
       rw [← lastEq]
       exact (kept.exitEpoch unset).symm
@@ -3801,11 +3832,12 @@ private theorem V_left (h : Setting config checks g split fin pulled anc counted
       have exitOf : ∀ c ∈ tailC.departureCharges, c.index = v.toNat →
           u.exitEpoch.toNat = c.epoch := by
         intro c' mem' idx'
-        obtain ⟨x, found, -, epoch⟩ := Run.departure_charge_exit tailC c' mem'
+        obtain ⟨x, found, -, epoch⟩ := Run.departure_charge_exit tailC c' mem' (Nat.lt_or_ge _ _)
         rw [idx'] at found
         obtain rfl : x = u := Option.some.inj (found.symm.trans foundU)
         exact epoch
       have startC := DirectSafety.Run.departureCharges_epoch_ge_start_of_indexable tailC
+        (.inl (h.beforePq))
         (Run.steps_indexable tailC h.countedIndexable) c mem
       simp only at startC
       have exitC := exitOf c mem idx

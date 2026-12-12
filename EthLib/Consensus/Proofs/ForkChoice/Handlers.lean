@@ -4,13 +4,15 @@ public import EthLib.Base.Except
 public import EthLib.Consensus.ForkChoice.Handlers
 public import EthLib.Consensus.Proofs.DataAvailability.Sampling
 public import EthLib.Consensus.Proofs.ForkChoice.Head
+public import EthLib.Consensus.Proofs.Transition.ForkBoundary
 public import EthLib.Consensus.Proofs.Time
+import EthLib.Base.Proofs.ErrorsMeet
 import EthLib.Consensus.Proofs.Transition.StateTransition
 
 /-!
 # Proofs: the handlers of the fork choice
 
-What each handler of the store keeps, changes and checks, from a tick to an inclusion list.
+What each handler of the store keeps, changes and checks, from a tick to a payload envelope.
 
 No handler lowers the epoch of the justified or of the finalized checkpoint.
 
@@ -49,37 +51,133 @@ theorem lookaheadState_slot {config : Config} {checks : SignatureChecks}
   · exact (processSlots_slot computed).2
   · exact UInt64.le_antisymm early late
 
-/-- Setting the votes at some positions leaves every other position as it was. -/
-theorem setPtcVotes_get_of_not_mem {n : Nat} {votes : Vector (Option Bool) n}
-    {positions : List (Fin n)} {value : Bool} {position : Fin n} (notMem : position ∉ positions) :
-    (setPtcVotes votes positions value)[position] = votes[position] := by
-  unfold setPtcVotes
-  induction positions generalizing votes with
-  | nil => rfl
-  | cons p rest ih =>
-    rw [List.foldl_cons, ih (fun h => notMem (List.mem_cons_of_mem _ h))]
-    have other : p.val ≠ position.val := fun same => notMem (by simp [Fin.ext same])
-    simp [Fin.getElem_fin, other]
+/-- A state of the fork of the rule is read as it is, with no slot to cross. -/
+theorem forkedStateAt_self {config : Config} {checks : SignatureChecks} {root : Root}
+    {state : BeaconState preset fork} {slot : Slot} :
+    forkedStateAt config fork checks root ⟨fork, state⟩ slot = .ok state := by
+  simp [forkedStateAt, pure, Except.pure]
 
-/-- Setting the votes at some positions puts the value at each of them. -/
-theorem setPtcVotes_get_of_mem {n : Nat} {votes : Vector (Option Bool) n}
-    {positions : List (Fin n)} {value : Bool} {position : Fin n} (mem : position ∈ positions) :
-    (setPtcVotes votes positions value)[position] = some value := by
+/-- A state read at the fork of a rule comes from a state of that fork or of an earlier one. -/
+theorem forkedStateAt_fork_le {config : Config} {checks : SignatureChecks} {root : Root}
+    {forked : ForkedBeaconState preset} {slot : Slot} {state : BeaconState preset fork}
+    (computed : forkedStateAt config fork checks root forked slot = .ok state) :
+    forked.fork ≤ fork := by
+  unfold forkedStateAt at computed
+  split at computed
+  · rename_i same
+    rw [ForkedBeaconState.get?_eq_some_iff.mp same]
+    exact Nat.le_refl _
+  · split at computed
+    · rename_i earlier
+      exact Nat.le_of_lt earlier
+    · cases computed
+
+/-- A state of an earlier fork read at the fork of a rule is at the slot that it was read for. -/
+theorem forkedStateAt_slot {config : Config} {checks : SignatureChecks} {root : Root}
+    {forked : ForkedBeaconState preset} {slot : Slot} {state : BeaconState preset fork}
+    (other : forked.get? fork = none)
+    (computed : forkedStateAt config fork checks root forked slot = .ok state) :
+    state.slot = slot := by
+  unfold forkedStateAt at computed
+  simp only [other] at computed
+  split at computed
+  case isFalse => cases computed
+  simp only [bind_ok_iff] at computed
+  obtain ⟨advanced, advancedOk, computed⟩ := computed
+  split at computed
+  · rename_i reached
+    cases computed
+    rw [ForkedBeaconState.get?_eq_some_iff.mp reached] at advancedOk
+    exact (processSlotsAcross_slot (mapError_ok_iff.mp advancedOk)).2
+  · cases computed
+
+/-- A state of an earlier fork that the slots carry to the fork of the rule is read as that state.
+-/
+theorem forkedStateAt_of_processSlotsAcross {config : Config} {checks : SignatureChecks}
+    {root : Root} {forked : ForkedBeaconState preset} {slot : Slot}
+    {advanced : BeaconState preset fork} (other : forked.get? fork = none)
+    (slots : processSlotsAcross config checks forked slot = .ok ⟨fork, advanced⟩) :
+    forkedStateAt config fork checks root forked slot = .ok advanced := by
+  -- The slots never lower the fork, and the state is not of the fork of the rule.
+  have earlier : forked.fork < fork := by
+    refine Std.lt_of_le_of_ne (processSlotsAcross_fork_le slots) fun same => ?_
+    obtain ⟨heldFork, state⟩ := forked
+    dsimp only at same
+    subst same
+    simp at other
+  simp [forkedStateAt, other, earlier, slots, Except.mapError, bind, Except.bind, pure,
+    Except.pure]
+
+/-- Setting the votes at some positions keeps their number, and needs each position within them.
+
+Each of those positions then holds the value, and every other position stays as it was. -/
+theorem setPtcVotes_ok {root : Root} {votes out : Array (Option Bool)} {value : Bool}
+    {positions : List Nat} (set : setPtcVotes root votes value positions = .ok out) :
+    out.size = votes.size ∧ (∀ position ∈ positions, position < votes.size) ∧
+      ∀ position, out[position]? =
+        if position ∈ positions then some (some value) else votes[position]? := by
   induction positions generalizing votes with
-  | nil => cases mem
+  | nil =>
+    simp only [setPtcVotes, pure, Except.pure, Except.ok.injEq] at set
+    subst set
+    simp
   | cons first rest ih =>
-    by_cases later : position ∈ rest
-    · exact ih later
-    · obtain rfl : position = first := by simpa [later] using mem
-      -- No later position writes this one again.
-      have step : setPtcVotes votes (position :: rest) value =
-          setPtcVotes (votes.set position.val (some value) position.isLt) rest value := rfl
-      rw [step, setPtcVotes_get_of_not_mem later]
-      simp [Fin.getElem_fin]
+    unfold setPtcVotes at set
+    split at set
+    · rename_i within
+      obtain ⟨size, inside, values⟩ := ih set
+      simp only [Array.size_set] at size inside
+      refine ⟨size, ?_, fun position => ?_⟩
+      · intro position mem
+        rcases List.mem_cons.mp mem with rfl | later
+        · exact within
+        · exact inside position later
+      · rw [values position]
+        by_cases later : position ∈ rest
+        · simp [later]
+        · by_cases same : position = first
+          · subst same
+            simp [later, within]
+          · simp [later, same, Ne.symm same]
+    · cases set
+
+/-- Setting the votes at some positions succeeds exactly when each position is within them. -/
+theorem setPtcVotes_exists_ok_iff {root : Root} {votes : Array (Option Bool)} {value : Bool}
+    {positions : List Nat} :
+    (∃ out, setPtcVotes root votes value positions = .ok out) ↔
+      ∀ position ∈ positions, position < votes.size := by
+  constructor
+  · rintro ⟨_, set⟩
+    exact (setPtcVotes_ok set).2.1
+  · intro inside
+    induction positions generalizing votes with
+    | nil => exact ⟨votes, rfl⟩
+    | cons first rest ih =>
+      have within : first < votes.size := inside first List.mem_cons_self
+      unfold setPtcVotes
+      simp only [within, ↓reduceDIte]
+      exact ih fun position mem => by
+        simpa using inside position (List.mem_cons_of_mem _ mem)
+
+/-- Setting the votes fails exactly at the first position past them, with that position. -/
+theorem setPtcVotes_eq_error_iff {root : Root} {votes : Array (Option Bool)} {value : Bool}
+    {positions : List Nat} {error : ForkChoiceError} :
+    setPtcVotes root votes value positions = .error error ↔
+      ∃ position, positions.find? (votes.size ≤ ·) = some position ∧
+        error = .ptcPositionOutOfRange root position := by
+  induction positions generalizing votes with
+  | nil => simp [setPtcVotes, pure, Except.pure]
+  | cons first rest ih =>
+    unfold setPtcVotes
+    by_cases within : first < votes.size
+    · simp only [within, ↓reduceDIte, ih]
+      simp [Nat.not_le.mpr within]
+    · simp only [within, ↓reduceDIte]
+      simp [Nat.not_lt.mp within, throw, throwThe, MonadExceptOf.throw, eq_comm]
 
 /-- The positions of a validator in a committee are the positions that hold it. -/
-theorem mem_ptcPositions {committee : PayloadTimelinessCommittee preset}
-    {validator : ValidatorIndex} {position : Fin preset.PTC_SIZE.toNat} :
+theorem mem_ptcPositions {committee : PayloadTimelinessCommittee preset fork}
+    {validator : ValidatorIndex} {position : Fin (ptcSize preset fork).toNat} :
     position ∈ ptcPositions committee validator ↔ committee[position] = validator := by
   simp [ptcPositions]
 
@@ -146,30 +244,23 @@ theorem Checkpoint.toNat_epoch_ite (old new : Checkpoint) :
 namespace Store
 
 /-- The justified and finalized checkpoints of one store each advance to those of another. -/
-def CheckpointsAdvance (before after : Store preset fork) : Prop :=
+def CheckpointsAdvance (before after : Store preset) : Prop :=
   CheckpointAdvances before.justifiedCheckpoint after.justifiedCheckpoint ∧
     CheckpointAdvances before.finalizedCheckpoint after.finalizedCheckpoint
 
-theorem CheckpointsAdvance.refl (store : Store preset fork) : store.CheckpointsAdvance store :=
+theorem CheckpointsAdvance.refl (store : Store preset) : store.CheckpointsAdvance store :=
   ⟨.refl _, .refl _⟩
 
-theorem CheckpointsAdvance.trans {a b c : Store preset fork} (ab : a.CheckpointsAdvance b)
+theorem CheckpointsAdvance.trans {a b c : Store preset} (ab : a.CheckpointsAdvance b)
     (bc : b.CheckpointsAdvance c) : a.CheckpointsAdvance c :=
   ⟨ab.1.trans bc.1, ab.2.trans bc.2⟩
 
-variable {config : Config} {store : Store preset fork}
-
-/-- The lookup of the state of a block succeeds exactly when the store holds it. -/
-theorem blockState_ok_iff {root : Root} {state : BeaconState preset fork} :
-    store.blockState root = .ok state ↔ store.blockStates[root]? = some state := by
-  unfold blockState
-  cases store.blockStates[root]? <;>
-    simp [throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
+variable {config : Config} {store : Store preset}
 
 /-- Replacing the checkpoints is the store with each one taken when its epoch is greater.
 
 Every other field of the store stays. -/
-theorem updateCheckpoints_eq (s : Store preset fork) (j f : Checkpoint) :
+theorem updateCheckpoints_eq (s : Store preset) (j f : Checkpoint) :
     s.updateCheckpoints j f = { s with
       justifiedCheckpoint :=
         if s.justifiedCheckpoint.epoch < j.epoch then j else s.justifiedCheckpoint
@@ -181,7 +272,7 @@ theorem updateCheckpoints_eq (s : Store preset fork) (j f : Checkpoint) :
 /-- Replacing the unrealized checkpoints is the store with each one taken when its epoch is greater.
 
 Every other field of the store stays. -/
-theorem updateUnrealizedCheckpoints_eq (s : Store preset fork) (j f : Checkpoint) :
+theorem updateUnrealizedCheckpoints_eq (s : Store preset) (j f : Checkpoint) :
     s.updateUnrealizedCheckpoints j f = { s with
       unrealizedJustifiedCheckpoint :=
         if s.unrealizedJustifiedCheckpoint.epoch < j.epoch then j
@@ -200,7 +291,7 @@ theorem updateCheckpoints_checkpointsAdvance (justified finalized : Checkpoint) 
   refine ⟨?_, ?_⟩ <;> dsimp only [CheckpointAdvances] <;> split <;> simp_all
 
 /-- Two stores with the same checkpoints advance from one to the other. -/
-theorem CheckpointsAdvance.of_eq {a b : Store preset fork}
+theorem CheckpointsAdvance.of_eq {a b : Store preset}
     (justified : b.justifiedCheckpoint = a.justifiedCheckpoint)
     (finalized : b.finalizedCheckpoint = a.finalizedCheckpoint) : a.CheckpointsAdvance b :=
   ⟨.inl justified, .inl finalized⟩
@@ -264,63 +355,64 @@ theorem CheckpointsAdvance.of_eq {a b : Store preset fork}
   rw [updateCheckpoints_eq]
 
 /-- Two stores with one clock: the same time and the same time of genesis. -/
-def SameClock (store after : Store preset fork) : Prop :=
+def SameClock (store after : Store preset) : Prop :=
   after.timeMs = store.timeMs ∧ after.genesisTimeMs = store.genesisTimeMs
 
 /-- A store has the clock of itself. -/
-theorem SameClock.refl (store : Store preset fork) : SameClock store store := ⟨rfl, rfl⟩
+theorem SameClock.refl (store : Store preset) : SameClock store store := ⟨rfl, rfl⟩
 
 /-- One clock passes from store to store. -/
-theorem SameClock.trans {a b c : Store preset fork} (ab : SameClock a b)
+theorem SameClock.trans {a b c : Store preset} (ab : SameClock a b)
     (bc : SameClock b c) : SameClock a c := ⟨bc.1.trans ab.1, bc.2.trans ab.2⟩
 
 /-- Two stores with one clock are at the same slot. -/
-theorem SameClock.getCurrentSlot {after : Store preset fork} (same : SameClock store after) :
+theorem SameClock.getCurrentSlot {after : Store preset} (same : SameClock store after) :
     after.getCurrentSlot config = store.getCurrentSlot config := by
   unfold Store.getCurrentSlot
   rw [same.1, same.2]
 
 /-- Two stores with the same four checkpoints: justified, finalized and their unrealized ones. -/
-def SameCheckpoints (store after : Store preset fork) : Prop :=
+def SameCheckpoints (store after : Store preset) : Prop :=
   after.justifiedCheckpoint = store.justifiedCheckpoint ∧
     after.finalizedCheckpoint = store.finalizedCheckpoint ∧
     after.unrealizedJustifiedCheckpoint = store.unrealizedJustifiedCheckpoint ∧
     after.unrealizedFinalizedCheckpoint = store.unrealizedFinalizedCheckpoint
 
 /-- A store has the checkpoints of itself. -/
-theorem SameCheckpoints.refl (store : Store preset fork) : SameCheckpoints store store :=
+theorem SameCheckpoints.refl (store : Store preset) : SameCheckpoints store store :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Two stores with the same checkpoints have the same justified checkpoint. -/
-theorem SameCheckpoints.justified {after : Store preset fork}
+theorem SameCheckpoints.justified {after : Store preset}
     (same : SameCheckpoints store after) :
     after.justifiedCheckpoint = store.justifiedCheckpoint := same.1
 
 /-- Two stores with the same checkpoints have the same finalized checkpoint. -/
-theorem SameCheckpoints.finalized {after : Store preset fork}
+theorem SameCheckpoints.finalized {after : Store preset}
     (same : SameCheckpoints store after) :
     after.finalizedCheckpoint = store.finalizedCheckpoint := same.2.1
 
 /-- Two stores with the same checkpoints have the same unrealized justified checkpoint. -/
-theorem SameCheckpoints.unrealizedJustified {after : Store preset fork}
+theorem SameCheckpoints.unrealizedJustified {after : Store preset}
     (same : SameCheckpoints store after) :
     after.unrealizedJustifiedCheckpoint = store.unrealizedJustifiedCheckpoint := same.2.2.1
 
 /-- Two stores with the same checkpoints have the same unrealized finalized checkpoint. -/
-theorem SameCheckpoints.unrealizedFinalized {after : Store preset fork}
+theorem SameCheckpoints.unrealizedFinalized {after : Store preset}
     (same : SameCheckpoints store after) :
     after.unrealizedFinalizedCheckpoint = store.unrealizedFinalizedCheckpoint := same.2.2.2
 
 /-- The tip pulled up to the end of its epoch lowers neither epoch, and keeps the blocks.
 
 It also keeps the clock. -/
-theorem computePulledUpTip_frame {root : Root} {after : Store preset fork}
-    (pulled : store.computePulledUpTip config root = .ok after) :
+theorem computePulledUpTip_frame {root : Root} {after : Store preset}
+    (pulled : store.computePulledUpTip config fork root = .ok after) :
     store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
       after.blockStates = store.blockStates ∧
-      SameClock store after ∧ ∃ state counted, store.blockStates[root]? = some state ∧
+      SameClock store after ∧ ∃ state counted, store.blockStates[root]? = some ⟨fork, state⟩ ∧
         -- It runs justification and finalization on the held state of the tip.
-        processJustificationAndFinalization state = .ok counted ∧ ∃ moved : Store preset fork,
+        processJustificationAndFinalization config state = .ok counted ∧
+          ∃ moved : Store preset,
           -- The result updates the unrealized checkpoints of the store.
           (moved = store.updateUnrealizedCheckpoints counted.currentJustifiedCheckpoint
               counted.finalizedCheckpoint ∨
@@ -334,8 +426,8 @@ theorem computePulledUpTip_frame {root : Root} {after : Store preset fork}
   unfold computePulledUpTip at pulled
   simp only [bind_ok_iff] at pulled
   obtain ⟨state, found, counted, countedOk, block, -, epoch, -, pulled⟩ := pulled
-  have origin : store.blockStates[root]? = some state ∧
-      processJustificationAndFinalization state = .ok counted :=
+  have origin : store.blockStates[root]? = some ⟨fork, state⟩ ∧
+      processJustificationAndFinalization config state = .ok counted :=
     ⟨blockState_ok_iff.mp found, mapError_ok_iff.mp countedOk⟩
   split at pulled <;> simp only [pure, Except.pure, Except.ok.injEq] at pulled <;> subst pulled
   · refine ⟨(CheckpointsAdvance.of_eq (by simp) (by simp)).trans
@@ -351,12 +443,12 @@ theorem computePulledUpTip_frame {root : Root} {after : Store preset fork}
 Its four checkpoints are those of the store, or those with the unrealized checkpoints realized.
 
 It keeps the unrealized justifications. -/
-theorem onTickPerSlot_frame {timeMs : UInt64} {after : Store preset fork}
+theorem onTickPerSlot_frame {timeMs : UInt64} {after : Store preset}
     (ticked : store.onTickPerSlot config timeMs = .ok after) :
     after.timeMs = timeMs ∧ after.genesisTimeMs = store.genesisTimeMs ∧
       store.CheckpointsAdvance after ∧
       after.blocks = store.blocks ∧ after.blockStates = store.blockStates ∧
-      ∃ moved : Store preset fork, (moved = store ∨ moved = store.updateCheckpoints
+      ∃ moved : Store preset, (moved = store ∨ moved = store.updateCheckpoints
           store.unrealizedJustifiedCheckpoint store.unrealizedFinalizedCheckpoint) ∧
         SameCheckpoints moved after ∧
         after.unrealizedJustifications = store.unrealizedJustifications := by
@@ -378,9 +470,9 @@ theorem onTickPerSlot_frame {timeMs : UInt64} {after : Store preset fork}
           .refl _, rfl⟩
 
 /-- The catch-up loop keeps every property of a store that each tick within a slot keeps. -/
-theorem tickToSlot_preserves {P : Store preset fork → Prop} {tickSlot : Slot}
-    {start after : Store preset fork}
-    (tick : ∀ {s s' : Store preset fork} {timeMs : UInt64}, P s →
+theorem tickToSlot_preserves {P : Store preset → Prop} {tickSlot : Slot}
+    {start after : Store preset}
+    (tick : ∀ {s s' : Store preset} {timeMs : UInt64}, P s →
       s.onTickPerSlot config timeMs = .ok s' → P s')
     (holds : P start) (caught : tickToSlot config start tickSlot = .ok after) : P after := by
   induction start using tickToSlot.induct config tickSlot with
@@ -399,7 +491,7 @@ theorem tickToSlot_preserves {P : Store preset fork → Prop} {tickSlot : Slot}
       exact holds
 
 /-- The catch-up loop keeps the time of genesis and the blocks, and lowers no epoch. -/
-theorem tickToSlot_frame {tickSlot : Slot} {start after : Store preset fork}
+theorem tickToSlot_frame {tickSlot : Slot} {start after : Store preset}
     (caught : tickToSlot config start tickSlot = .ok after) :
     after.genesisTimeMs = start.genesisTimeMs ∧ start.CheckpointsAdvance after ∧
       after.blocks = start.blocks ∧ after.blockStates = start.blockStates :=
@@ -411,7 +503,7 @@ theorem tickToSlot_frame {tickSlot : Slot} {start after : Store preset fork}
     ⟨rfl, CheckpointsAdvance.refl _, rfl, rfl⟩ caught
 
 /-- A tick catches up to the slot of its time, then ticks once within that slot. -/
-theorem onTick_ok {timeMs : UInt64} {after : Store preset fork}
+theorem onTick_ok {timeMs : UInt64} {after : Store preset}
     (ticked : store.onTick config timeMs = .ok after) :
     ∃ tickSlot caught,
       (computeSlotAtTimeMs config store.genesisTimeMs timeMs).mapError ForkChoiceError.arith =
@@ -424,7 +516,7 @@ theorem onTick_ok {timeMs : UInt64} {after : Store preset fork}
   exact ⟨tickSlot, caught, tickOk, caughtUp, ticked⟩
 
 /-- A tick sets the clock to its time, keeps the blocks and lowers no epoch. -/
-theorem onTick_frame {timeMs : UInt64} {after : Store preset fork}
+theorem onTick_frame {timeMs : UInt64} {after : Store preset}
     (ticked : store.onTick config timeMs = .ok after) :
     after.timeMs = timeMs ∧ store.CheckpointsAdvance after ∧
       after.blocks = store.blocks ∧ after.blockStates = store.blockStates := by
@@ -434,7 +526,7 @@ theorem onTick_frame {timeMs : UInt64} {after : Store preset fork}
   exact ⟨time, le.trans le', b'.trans b, bs'.trans bs⟩
 
 /-- After a tick, the current slot is the slot of the time of the tick. -/
-theorem getCurrentSlot_onTick {timeMs : UInt64} {after : Store preset fork}
+theorem getCurrentSlot_onTick {timeMs : UInt64} {after : Store preset}
     (ticked : store.onTick config timeMs = .ok after) :
     after.getCurrentSlot config =
       (computeSlotAtTimeMs config store.genesisTimeMs timeMs).mapError .arith := by
@@ -475,7 +567,7 @@ theorem slotDuration_pos {slot : Slot} (current : store.getCurrentSlot config = 
       exact UInt64.pos_iff_ne_zero.mpr this
 
 /-- The catch-up loop never stalls: each tick moves the clock to the next slot. -/
-theorem tickToSlot_ne_tickNotAdvancing {tickSlot slot : Slot} (start : Store preset fork) :
+theorem tickToSlot_ne_tickNotAdvancing {tickSlot slot : Slot} (start : Store preset) :
     tickToSlot config start tickSlot ≠ .error (.tickNotAdvancing slot) := by
   induction start using tickToSlot.induct config tickSlot with
   | _ start ih =>
@@ -521,11 +613,61 @@ theorem tickToSlot_ne_tickNotAdvancing {tickSlot slot : Slot} (start : Store pre
                 omega
       · simp [pure, Except.pure] at stalled
 
+/-- The state of a block at an epoch is the state after that block, with its fork.
+
+It is that state when it is at the start of the epoch or later.
+
+Otherwise it is that state advanced to the start of the epoch, across the upgrades on the way. -/
+theorem forkedBlockStateAtEpoch_ok_iff {checks : SignatureChecks} {root : Root} {epoch : Epoch}
+    {state : ForkedBeaconState preset} :
+    store.forkedBlockStateAtEpoch config checks root epoch = .ok state ↔
+      ∃ base start, store.blockStates[root]? = some base ∧
+        computeStartSlotAtEpoch preset epoch = .ok start ∧
+        ((start ≤ base.state.slot ∧ state = base) ∨
+          (base.state.slot < start ∧ processSlotsAcross config checks base start = .ok state)) := by
+  unfold forkedBlockStateAtEpoch
+  constructor
+  · intro computed
+    simp only [bind_ok_iff] at computed
+    obtain ⟨base, found, start, startOk, computed⟩ := computed
+    refine ⟨base, start, forkedBlockState_ok_iff.mp found, mapError_ok_iff.mp startOk, ?_⟩
+    split at computed
+    · exact .inr ⟨‹_›, mapError_ok_iff.mp computed⟩
+    · simp only [pure, Except.pure, Except.ok.injEq] at computed
+      exact .inl ⟨UInt64.not_lt.mp ‹_›, computed.symm⟩
+  · rintro ⟨base, start, found, startOk, (⟨le, rfl⟩ | ⟨lt, slots⟩)⟩
+    · simp [forkedBlockState_ok_iff.mpr found, startOk, Except.mapError, UInt64.not_lt.mpr le,
+        bind, Except.bind, pure, Except.pure]
+    · simp [forkedBlockState_ok_iff.mpr found, startOk, Except.mapError, lt, slots,
+        bind, Except.bind]
+
+/-- Before the next fork, the state of a block at an epoch is its lookahead state at its fork.
+
+The start of the epoch comes before the first slot of the next fork, so the slots cross no upgrade.
+-/
+theorem forkedBlockStateAtEpoch_of_lookaheadState {checks : SignatureChecks} {root : Root}
+    {epoch : Epoch} {start : Slot} {base boundary : BeaconState preset fork}
+    (found : store.blockStates[root]? = some ⟨fork, base⟩)
+    (startOk : computeStartSlotAtEpoch preset epoch = .ok start)
+    -- The start of the epoch is before the first slot of the next fork, if any.
+    (before : ∀ next ∈ config.nextConsensusFork fork,
+      start.toNat < next.2.toNat * preset.SLOTS_PER_EPOCH.toNat)
+    (ran : lookaheadState config checks base start = .ok boundary) :
+    store.forkedBlockStateAtEpoch config checks root epoch = .ok ⟨fork, boundary⟩ := by
+  refine forkedBlockStateAtEpoch_ok_iff.mpr ⟨_, start, found, startOk, ?_⟩
+  unfold lookaheadState at ran
+  split at ran
+  · rw [processSlotsAcross_of_before before, mapError_ok_iff.mp ran]
+    exact .inr ⟨‹_›, rfl⟩
+  · simp only [pure, Except.pure, Except.ok.injEq] at ran
+    subst ran
+    exact .inl ⟨UInt64.not_lt.mp ‹_›, rfl⟩
+
 /-- Storing the state of a target keeps the checkpoints, the blocks, their states and the clock.
 
 It keeps the unrealized justifications too. -/
 theorem storeTargetCheckpointState_frame {checks : SignatureChecks} {target : Checkpoint}
-    {after : Store preset fork}
+    {after : Store preset}
     (stored : store.storeTargetCheckpointState config checks target = .ok after) :
     store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
       after.blockStates = store.blockStates ∧
@@ -542,31 +684,133 @@ theorem storeTargetCheckpointState_frame {checks : SignatureChecks} {target : Ch
     subst stored
     exact ⟨CheckpointsAdvance.of_eq (by rfl) (by rfl), rfl, rfl, ⟨rfl, rfl⟩, .refl _, rfl⟩
 
+/-- Storing the state of a target keeps the latest votes. -/
+theorem storeTargetCheckpointState_latestMessages {checks : SignatureChecks} {target : Checkpoint}
+    {after : Store preset}
+    (stored : store.storeTargetCheckpointState config checks target = .ok after) :
+    after.latestMessages = store.latestMessages := by
+  unfold storeTargetCheckpointState at stored
+  split at stored
+  · simp only [pure, Except.pure, Except.ok.injEq] at stored
+    subst stored
+    rfl
+  · simp only [bind_ok_iff] at stored
+    obtain ⟨_, _, stored⟩ := stored
+    simp only [pure, Except.pure, Except.ok.injEq] at stored
+    subst stored
+    rfl
+
+/-- An attestation that the store takes records the vote of its attesters.
+
+From PQ an attestation from a block passes the check that the block shares its shuffling.
+
+The store first keeps the state of its target, and reads its committees and attesters there.
+
+It has one attester at least.
+
+Before PQ its indexed form, which lists the attesters, passes the signature check. -/
+theorem onAttestation_steps {checks : SignatureChecks} {attestation : Attestation preset fork}
+    {source : AttestationSource fork} {after : Store preset}
+    (attested : store.onAttestation config checks attestation source = .ok after) :
+    ∃ stored target attesters,
+      store.validateOnAttestation config attestation source.isFromBlock = .ok () ∧
+      store.validateBlockShuffling attestation source = .ok () ∧
+      store.storeTargetCheckpointState config checks attestation.data.target = .ok stored ∧
+      stored.checkpointState attestation.data.target = .ok target ∧
+      checkAttestationCommittees config target.state attestation = .ok () ∧
+      getAttestingIndices config target.state attestation = .ok attesters ∧
+      attesters ≠ [] ∧
+      (∀ before : fork < .pq, ∃ indexed,
+        getIndexedAttestation config target.state attestation (.absent before) = .ok indexed ∧
+        isValidIndexedAttestation config checks target.state indexed = .ok true ∧
+        indexed.attestingIndices.data.toList = attesters) ∧
+      after = stored.updateLatestMessages attesters attestation := by
+  unfold onAttestation at attested
+  simp only [bind_ok_iff] at attested
+  obtain ⟨passed, validated, shuffled, shuffledOk, stored, storing, ⟨targetFork, targetState⟩,
+    found, attested⟩ := attested
+  simp only at attested
+  obtain ⟨_, mapped, attested⟩ := attested
+  cases passed
+  cases shuffled
+  have committees : checkAttestationCommittees config targetState attestation = .ok () := by
+    cases g : checkAttestationCommittees config targetState attestation with
+    | error e => simp [g, Except.mapError] at mapped
+    | ok u => rfl
+  by_cases before : fork < .pq
+  · -- Before PQ the attesters are those of the indexed form, whose signature passes.
+    simp only [before, ↓reduceDIte, bind_ok_iff] at attested
+    obtain ⟨indexed, indexedOk, valid, validOk, attested⟩ := attested
+    split at attested
+    · rename_i validTrue
+      simp only [pure, Except.pure, Except.ok.injEq] at attested
+      obtain ⟨attesters, attestersOk, listed⟩ :=
+        getAttestingIndices_of_getIndexedAttestation (mapError_ok_iff.mp indexedOk)
+      have signed : isValidIndexedAttestation config checks targetState indexed = .ok true := by
+        simpa [validTrue] using mapError_ok_iff.mp validOk
+      -- A valid indexed attestation has one attester at least.
+      have nonempty := (isValidIndexedAttestation_indices signed).1
+      rw [listed, List.toList_toArray] at nonempty
+      refine ⟨stored, ⟨targetFork, targetState⟩, attesters, validated, shuffledOk, storing,
+          found, committees,
+        attestersOk, nonempty, fun _ => ⟨indexed, mapError_ok_iff.mp indexedOk, signed,
+          by rw [listed, List.toList_toArray]⟩, ?_⟩
+      rw [← attested, listed, List.toList_toArray]
+    · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at attested
+  · -- From PQ the attesters are read directly, and there is one at least.
+    simp only [before, ↓reduceDIte, bind_ok_iff] at attested
+    obtain ⟨attesters, attestersOk, attested⟩ := attested
+    split at attested
+    · simp [throw, throwThe, MonadExceptOf.throw, Functor.map, Except.map] at attested
+    · rename_i nonempty
+      simp only [pure, Except.pure, Except.ok.injEq] at attested
+      exact ⟨stored, ⟨targetFork, targetState⟩, attesters, validated, shuffledOk, storing,
+          found, committees,
+        mapError_ok_iff.mp attestersOk, nonempty, fun pq => absurd pq before, attested.symm⟩
+
+/-- From PQ an attestation from a block that the store takes has the shuffling of its target.
+
+The block and the target have one dependent root for the shuffling of the target epoch. -/
+theorem onAttestation_blockShuffling {checks : SignatureChecks}
+    {attestation : Attestation preset fork} {root : Since .pq fork Root}
+    {after : Store preset} (pq : .pq ≤ fork)
+    (attested : store.onAttestation config checks attestation (.block root) = .ok after) :
+    ∃ dependentRoot,
+      store.getShufflingDependentRoot fork (root pq) attestation.data.target.epoch =
+          .ok dependentRoot ∧
+        store.getShufflingDependentRoot fork attestation.data.target.root
+            attestation.data.target.epoch =
+          .ok dependentRoot := by
+  unfold onAttestation at attested
+  simp only [bind_ok_iff] at attested
+  obtain ⟨-, -, passed, shuffled, -⟩ := attested
+  cases passed
+  simp only [validateBlockShuffling, pq, ↓reduceDIte, bind_ok_iff] at shuffled
+  obtain ⟨blockDependent, blockOk, targetDependent, targetOk, same⟩ := shuffled
+  split at same
+  · simp [throw, throwThe, MonadExceptOf.throw] at same
+  · rename_i equal
+    exact ⟨blockDependent, blockOk, by rw [targetOk, Decidable.of_not_not equal]⟩
+
 /-- An attestation keeps the checkpoints, the blocks and their states.
 
 It keeps the unrealized justifications too. -/
 theorem onAttestation_frame {checks : SignatureChecks} {attestation : Attestation preset fork}
-    {isFromBlock : Bool} {after : Store preset fork}
-    (attested : store.onAttestation config checks attestation isFromBlock = .ok after) :
+    {source : AttestationSource fork} {after : Store preset}
+    (attested : store.onAttestation config checks attestation source = .ok after) :
     store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
       after.blockStates = store.blockStates ∧
       SameCheckpoints store after ∧
       after.unrealizedJustifications = store.unrealizedJustifications := by
-  unfold onAttestation at attested
-  simp only [bind_ok_iff] at attested
-  obtain ⟨_, _, stored, storing, _, _, _, _, _, _, valid, _, attested⟩ := attested
+  obtain ⟨stored, -, -, -, -, storing, -, -, -, -, -, rfl⟩ := onAttestation_steps attested
   obtain ⟨le, b, bs, -, checkpoints⟩ := storeTargetCheckpointState_frame storing
-  split at attested
-  · simp only [pure, Except.pure, Except.ok.injEq] at attested
-    subst attested
-    exact ⟨le, b, bs, checkpoints⟩
-  · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at attested
+  exact ⟨le, b, bs, checkpoints⟩
 
 /-- An attester slashing keeps the checkpoints, the blocks and their states.
 
 It keeps the unrealized justifications too. -/
 theorem onAttesterSlashing_frame {checks : SignatureChecks}
-    {slashing : AttesterSlashing preset fork} {after : Store preset fork}
+    {slashing : AttesterSlashing preset fork} {after : Store preset}
     (slashed : store.onAttesterSlashing config checks slashing = .ok after) :
     store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
       after.blockStates = store.blockStates ∧
@@ -580,22 +824,15 @@ theorem onAttesterSlashing_frame {checks : SignatureChecks}
 
 /-- An attestation keeps the clock. -/
 theorem onAttestation_sameClock {checks : SignatureChecks} {attestation : Attestation preset fork}
-    {isFromBlock : Bool} {after : Store preset fork}
-    (attested : store.onAttestation config checks attestation isFromBlock = .ok after) :
+    {source : AttestationSource fork} {after : Store preset}
+    (attested : store.onAttestation config checks attestation source = .ok after) :
     SameClock store after := by
-  unfold onAttestation at attested
-  simp only [bind_ok_iff] at attested
-  obtain ⟨_, _, stored, storing, _, _, _, _, _, _, valid, _, attested⟩ := attested
-  have first := (storeTargetCheckpointState_frame storing).2.2.2.1
-  split at attested
-  · simp only [pure, Except.pure, Except.ok.injEq] at attested
-    subst attested
-    exact first
-  · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at attested
+  obtain ⟨stored, -, -, -, -, storing, -, -, -, -, -, rfl⟩ := onAttestation_steps attested
+  exact (storeTargetCheckpointState_frame storing).2.2.2.1
 
 /-- An attester slashing keeps the clock. -/
 theorem onAttesterSlashing_sameClock {checks : SignatureChecks}
-    {slashing : AttesterSlashing preset fork} {after : Store preset fork}
+    {slashing : AttesterSlashing preset fork} {after : Store preset}
     (slashed : store.onAttesterSlashing config checks slashing = .ok after) :
     SameClock store after := by
   unfold onAttesterSlashing at slashed
@@ -641,20 +878,21 @@ Each attestation is checked in the state of the justified block.
 
 The store then adds the validators in both attestations to the equivocators. -/
 theorem onAttesterSlashing_eq_ok_iff {checks : SignatureChecks}
-    {slashing : AttesterSlashing preset fork} {after : Store preset fork} :
+    {slashing : AttesterSlashing preset fork} {after : Store preset} :
     store.onAttesterSlashing config checks slashing = .ok after ↔
       isSlashableAttestationData slashing.attestation1.data slashing.attestation2.data = true ∧
-      (∃ state, store.blockState store.justifiedCheckpoint.root = .ok state ∧
-        isValidIndexedAttestation config checks state slashing.attestation1 = .ok true ∧
-        isValidIndexedAttestation config checks state slashing.attestation2 = .ok true) ∧
+      (∃ forked, store.forkedBlockState store.justifiedCheckpoint.root = .ok forked ∧
+        isValidIndexedAttestation config checks forked.state slashing.attestation1 = .ok true ∧
+        isValidIndexedAttestation config checks forked.state slashing.attestation2 = .ok true) ∧
       after = store.addEquivocators slashing := by
   unfold onAttesterSlashing validateOnAttesterSlashing
   cases slashable : isSlashableAttestationData slashing.attestation1.data
     slashing.attestation2.data <;>
     simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind, pure, Except.pure]
-  cases found : store.blockState store.justifiedCheckpoint.root with
+  cases found : store.forkedBlockState store.justifiedCheckpoint.root with
   | error _ => simp
-  | ok state =>
+  | ok forked =>
+    rcases forked with ⟨stateFork, state⟩
     simp only [Except.ok.injEq, exists_eq_left']
     cases first : isValidIndexedAttestation config checks state slashing.attestation1 with
     | error _ => simp [Except.mapError]
@@ -666,7 +904,7 @@ theorem onAttesterSlashing_eq_ok_iff {checks : SignatureChecks}
 
 /-- After an attester slashing a validator equivocates exactly when it did, or is in both votes. -/
 theorem mem_equivocatingIndices_of_onAttesterSlashing {checks : SignatureChecks}
-    {slashing : AttesterSlashing preset fork} {after : Store preset fork} {i : ValidatorIndex}
+    {slashing : AttesterSlashing preset fork} {after : Store preset} {i : ValidatorIndex}
     (slashed : store.onAttesterSlashing config checks slashing = .ok after) :
     i ∈ after.equivocatingIndices ↔
       i ∈ store.equivocatingIndices ∨ (i ∈ slashing.attestation1.attestingIndices.data ∧
@@ -677,8 +915,8 @@ theorem mem_equivocatingIndices_of_onAttesterSlashing {checks : SignatureChecks}
 /-- Recording the timeliness of a block changes only the timeliness, and keeps the clock.
 
 It keeps the checkpoints and the unrealized justifications too. -/
-theorem recordBlockTimeliness_frame {root : Root} {after : Store preset fork}
-    (recorded : store.recordBlockTimeliness config root = .ok after) :
+theorem recordBlockTimeliness_frame {root : Root} {after : Store preset}
+    (recorded : store.recordBlockTimeliness config fork root = .ok after) :
     store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
       after.blockStates = store.blockStates ∧
       SameClock store after ∧ SameCheckpoints store after ∧
@@ -696,18 +934,18 @@ theorem recordBlockTimeliness_frame {root : Root} {after : Store preset fork}
 /-- From Gloas a recorded block also gets whether it came before the payload committee's deadline.
 
 That holds when the clock is in the block's slot, before the deadline of those votes. -/
-theorem recordBlockTimeliness_ptc {root : Root} {after : Store preset fork}
+theorem recordBlockTimeliness_ptc {root : Root} {after : Store preset}
     (gloas : .glamsterdam ≤ fork)
-    (recorded : store.recordBlockTimeliness config root = .ok after) :
+    (recorded : store.recordBlockTimeliness config fork root = .ok after) :
     ∃ block current time deadline, store.blocks[root]? = some block ∧
       store.getCurrentSlot config = .ok current ∧ store.getTimeIntoSlotMs config = .ok time ∧
       getPayloadAttestationDueMs config = .ok deadline ∧
-      (after.ptcTimeliness gloas)[root]? =
+      after.ptcTimeliness[root]? =
         some (decide (current = block.slot ∧ time < deadline)) := by
   unfold recordBlockTimeliness at recorded
   simp only [bind_ok_iff, pure, Except.pure] at recorded
   obtain ⟨block, found, time, timeOk, _, _, current, currentOk, recorded⟩ := recorded
-  simp only [gloas, ↓reduceDIte, bind_ok_iff, Except.ok.injEq, mapError_ok_iff] at recorded
+  simp only [gloas, ↓reduceIte, bind_ok_iff, Except.ok.injEq, mapError_ok_iff] at recorded
   obtain ⟨deadline, deadlineOk, rfl⟩ := recorded
   exact ⟨block, current, time, deadline, block_ok_iff.mp found, currentOk, timeOk, deadlineOk,
     by simp⟩
@@ -715,8 +953,8 @@ theorem recordBlockTimeliness_ptc {root : Root} {after : Store preset fork}
 /-- Updating the boost changes only the boosted root, and keeps the clock.
 
 It keeps the checkpoints and the unrealized justifications too. -/
-theorem updateProposerBoostRoot_frame {head root : Root} {after : Store preset fork}
-    (updated : store.updateProposerBoostRoot config head root = .ok after) :
+theorem updateProposerBoostRoot_frame {head root : Root} {after : Store preset}
+    (updated : store.updateProposerBoostRoot config fork head root = .ok after) :
     store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
       after.blockStates = store.blockStates ∧
       SameClock store after ∧ SameCheckpoints store after ∧
@@ -732,63 +970,118 @@ theorem updateProposerBoostRoot_frame {head root : Root} {after : Store preset f
     exact ⟨CheckpointsAdvance.of_eq (by rfl) (by rfl), rfl, rfl, ⟨rfl, rfl⟩, .refl _, rfl⟩
 
 /-- The store changes at most in its two vote maps of the payload committee. -/
-def OnlyPtcVotes (before after : Store preset fork) : Prop :=
+def OnlyPtcVotes (before after : Store preset) : Prop :=
   ∃ timeliness availability, after = { before with
     payloadTimelinessVote := timeliness, payloadDataAvailabilityVote := availability }
 
-theorem OnlyPtcVotes.refl (store : Store preset fork) : OnlyPtcVotes store store :=
+theorem OnlyPtcVotes.refl (store : Store preset) : OnlyPtcVotes store store :=
   ⟨store.payloadTimelinessVote, store.payloadDataAvailabilityVote, rfl⟩
 
-theorem OnlyPtcVotes.trans {a b c : Store preset fork} (ab : OnlyPtcVotes a b)
+theorem OnlyPtcVotes.trans {a b c : Store preset} (ab : OnlyPtcVotes a b)
     (bc : OnlyPtcVotes b c) : OnlyPtcVotes a c := by
   obtain ⟨_, _, rfl⟩ := ab
   obtain ⟨t, v, rfl⟩ := bc
   exact ⟨t, v, rfl⟩
 
 /-- A store that changes only in its votes keeps its checkpoints, blocks and states. -/
-theorem OnlyPtcVotes.frame {a b : Store preset fork} (only : OnlyPtcVotes a b) :
+theorem OnlyPtcVotes.frame {a b : Store preset} (only : OnlyPtcVotes a b) :
     a.CheckpointsAdvance b ∧ b.blocks = a.blocks ∧ b.blockStates = a.blockStates := by
   obtain ⟨_, _, rfl⟩ := only
   exact ⟨CheckpointsAdvance.refl _, rfl, rfl⟩
 
-/-- Recording the votes of a payload vote changes only the vote maps. -/
-theorem recordPtcVotes_onlyPtcVotes {gloas : .glamsterdam ≤ fork}
-    {data : PayloadAttestationData} {positions : List (Fin preset.PTC_SIZE.toNat)}
-    {after : Store preset fork}
-    (recorded : store.recordPtcVotes gloas data positions = .ok after) :
-    OnlyPtcVotes store after := by
+/-- Recording a payload vote finds both votes of its block, and sets the vote at its positions.
+
+The store after holds both votes of the block so set. -/
+theorem recordPtcVotes_ok
+    {data : PayloadAttestationData} {positions : List (Fin (ptcSize preset fork).toNat)}
+    {after : Store preset}
+    (recorded : store.recordPtcVotes data positions = .ok after) :
+    ∃ timeliness availability timelinessSet availabilitySet,
+      store.payloadTimelinessVote[data.beaconBlockRoot]? = some timeliness ∧
+      store.payloadDataAvailabilityVote[data.beaconBlockRoot]? = some availability ∧
+      setPtcVotes data.beaconBlockRoot timeliness data.payloadPresent (positions.map (·.val)) =
+        .ok timelinessSet ∧
+      setPtcVotes data.beaconBlockRoot availability data.blobDataAvailable
+        (positions.map (·.val)) = .ok availabilitySet ∧
+      after = { store with
+        payloadTimelinessVote :=
+          store.payloadTimelinessVote.insert data.beaconBlockRoot timelinessSet
+        payloadDataAvailabilityVote := store.payloadDataAvailabilityVote.insert data.beaconBlockRoot
+            availabilitySet } := by
   unfold recordPtcVotes at recorded
   simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq] at recorded
-  obtain ⟨_, _, _, _, rfl⟩ := recorded
+  obtain ⟨timeliness, timelyOk, availability, availableOk, timelinessSet, timelySet,
+    availabilitySet, availableSet, rfl⟩ := recorded
+  have timelyFound : store.payloadTimelinessVote[data.beaconBlockRoot]? =
+      some timeliness := by
+    unfold ptcVotes at timelyOk
+    split at timelyOk <;> simp_all [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+  have availableFound : store.payloadDataAvailabilityVote[data.beaconBlockRoot]? =
+      some availability := by
+    unfold ptcVotes at availableOk
+    split at availableOk <;> simp_all [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
+  exact ⟨timeliness, availability, timelinessSet, availabilitySet, timelyFound, availableFound,
+    timelySet, availableSet, rfl⟩
+
+/-- Recording the votes of a payload vote changes only the vote maps. -/
+theorem recordPtcVotes_onlyPtcVotes
+    {data : PayloadAttestationData} {positions : List (Fin (ptcSize preset fork).toNat)}
+    {after : Store preset}
+    (recorded : store.recordPtcVotes data positions = .ok after) :
+    OnlyPtcVotes store after := by
+  obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := recordPtcVotes_ok recorded
   exact ⟨_, _, rfl⟩
+
+/-- The check of a payload committee vote from the wire never fails on a position past the votes. -/
+theorem validatePtcMessage_ne_ptcPositionOutOfRange {checks : SignatureChecks} {stateFork : Fork}
+    {state : BeaconState preset stateFork} {message : PayloadAttestationMessage fork}
+    {bound : 0 < (ptcSize preset stateFork).toNat} (root : Root) (position : Nat) :
+    store.validatePtcMessage config checks state message bound ≠
+      .error (.ptcPositionOutOfRange root position) := by
+  intro failed
+  have meets : ErrorsMeet (fun e => ∀ r p, e ≠ .ptcPositionOutOfRange r p)
+      (store.validatePtcMessage config checks state message bound) := by
+    unfold validatePtcMessage getCurrentSlot
+    dsimp only
+    -- Each step fails with an error of another kind, or not at all.
+    repeat' first
+      | exact .pure _
+      | exact .throw (by simp)
+      | exact .mapError fun _ _ _ _ => by simp
+      | refine .bind ?_ fun _ _ => ?_
+      | split
+  exact meets _ failed root position rfl
 
 /-- A vote of the payload committee changes only the vote maps. -/
 theorem onPayloadAttestationMessage_onlyPtcVotes {checks : SignatureChecks}
-    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage} {isFromBlock : Bool}
-    {after : Store preset fork}
+    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage fork} {isFromBlock : Bool}
+    {after : Store preset}
     (accepted : store.onPayloadAttestationMessage config checks gloas message isFromBlock =
       .ok after) :
     OnlyPtcVotes store after := by
   unfold onPayloadAttestationMessage at accepted
   simp only [bind_ok_iff] at accepted
-  obtain ⟨_, _, accepted⟩ := accepted
+  obtain ⟨⟨_, _⟩, _, accepted⟩ := accepted
+  dsimp only at accepted
   split at accepted
   · simp only [pure, Except.pure, Except.ok.injEq] at accepted
     subst accepted
     exact .refl _
-  · simp only [bind_ok_iff] at accepted
-    obtain ⟨_, _, _, _, accepted⟩ := accepted
-    -- Both kinds of vote end with the same record of the votes.
-    cases isFromBlock
-    · simp only [Bool.false_eq_true, ↓reduceIte, bind_ok_iff] at accepted
-      obtain ⟨_, -, accepted⟩ := accepted
-      exact recordPtcVotes_onlyPtcVotes accepted
-    · exact recordPtcVotes_onlyPtcVotes (by simpa using accepted)
+  · split at accepted
+    · simp only [bind_ok_iff] at accepted
+      obtain ⟨_, _, _, _, accepted⟩ := accepted
+      -- Both kinds of vote end with the same record of the votes.
+      split at accepted
+      · exact recordPtcVotes_onlyPtcVotes (by simpa using accepted)
+      · simp only [bind_ok_iff] at accepted
+        obtain ⟨_, -, accepted⟩ := accepted
+        exact recordPtcVotes_onlyPtcVotes accepted
+    · simp [throw, throwThe, MonadExceptOf.throw] at accepted
 
 /-- From Gloas, a vote of the payload committee keeps the clock. -/
 theorem onPayloadAttestationMessage_sameClock {checks : SignatureChecks}
-    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage} {isFromBlock : Bool}
-    {after : Store preset fork}
+    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage fork} {isFromBlock : Bool}
+    {after : Store preset}
     (accepted : store.onPayloadAttestationMessage config checks gloas message isFromBlock =
       .ok after) :
     SameClock store after := by
@@ -798,7 +1091,7 @@ theorem onPayloadAttestationMessage_sameClock {checks : SignatureChecks}
 /-- The votes of the payload committee that a block carries change only the vote maps. -/
 theorem notifyPtcMessages_onlyPtcVotes {checks : SignatureChecks}
     {gloas : .glamsterdam ≤ fork} {state : BeaconState preset fork}
-    {attestations : List (PayloadAttestation preset)} {after : Store preset fork}
+    {attestations : List (PayloadAttestation preset)} {after : Store preset}
     (notified : store.notifyPtcMessages config checks gloas state attestations = .ok after) :
     OnlyPtcVotes store after := by
   unfold notifyPtcMessages at notified
@@ -816,7 +1109,7 @@ theorem notifyPtcMessages_onlyPtcVotes {checks : SignatureChecks}
 /-- The votes of the payload committee on a new block change only the vote maps. -/
 theorem recordBlockPtcVotes_onlyPtcVotes {checks : SignatureChecks}
     {signed : SignedBeaconBlock preset fork} {blockRoot : Root}
-    {state : BeaconState preset fork} {after : Store preset fork}
+    {state : BeaconState preset fork} {after : Store preset}
     (recorded : store.recordBlockPtcVotes config checks signed blockRoot state = .ok after) :
     OnlyPtcVotes store after := by
   unfold recordBlockPtcVotes at recorded
@@ -840,23 +1133,23 @@ theorem validateParentPayload_ok_iff {block : BeaconBlock preset fork}
     (gloas : .glamsterdam ≤ fork) :
     store.validateParentPayload block = .ok () ↔
       ∃ parent, store.blocks[block.parentRoot]? = some parent ∧
-        (parentPayloadStatus block parent = .full →
-          store.isPayloadVerified gloas block.parentRoot = true) := by
+        (parentPayloadStatus fork ⟨fork, block⟩ parent = .full →
+          store.isPayloadVerified block.parentRoot = true) := by
   unfold validateParentPayload isParentNodeFull getParentPayloadStatus
   cases found : store.blocks[block.parentRoot]? with
   | none =>
     simp [gloas, Store.block, found, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
   | some parent =>
-    cases verified : store.isPayloadVerified gloas block.parentRoot <;>
-      by_cases full : parentPayloadStatus block parent = .full <;>
-      simp [gloas, Store.block, found, verified, full, bind, Except.bind, pure, Except.pure,
+    cases verified : store.isPayloadVerified block.parentRoot <;>
+      by_cases full : parentPayloadStatus fork ⟨fork, block⟩ parent = .full <;>
+      simp [gloas, Store.block, found, full, bind, Except.bind, pure, Except.pure,
         throw, throwThe, MonadExceptOf.throw]
 
 /-- A new block that passes the checks has a known parent, and its data is available.
 
 From Gloas the payload of its parent passed its check.
 
-Its state is the one that the state transition computes from the parent's. -/
+Its state is the one that the transition computes from the parent's, across the upgrades. -/
 theorem validateOnBlock_ok {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
     {blockRoot : Root} {state : BeaconState preset fork}
@@ -864,20 +1157,14 @@ theorem validateOnBlock_ok {checks : SignatureChecks} {sources : BlockSources pr
     ∃ pre, store.blockStates[signed.message.parentRoot]? = some pre ∧
       store.validateParentPayload signed.message = .ok () ∧
       validateDataAvailability config sources signed.message blockRoot = .ok () ∧
-      stateTransition config checks sources.engine pre signed true = .ok state := by
+      stateTransitionAcross config checks sources.engine pre signed true = .ok state := by
   unfold validateOnBlock at valid
   dsimp only at valid
-  cases found : store.blockStates[signed.message.parentRoot]? with
-  | none =>
-    simp [blockState, found, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at valid
-  | some pre =>
-    simp only [blockState, found, bind_ok_iff] at valid
-    obtain ⟨a, ha, checked, parent, _, _, valid⟩ := valid
-    cases checked
-    refine ⟨pre, rfl, parent, ?_⟩
-    simp only [pure, Except.pure, Except.ok.injEq] at ha
-    subst ha
-    split at valid
+  simp only [bind_ok_iff] at valid
+  obtain ⟨pre, found, checked, parent, _, _, valid⟩ := valid
+  cases checked
+  refine ⟨pre, forkedBlockState_ok_iff.mp found, parent, ?_⟩
+  · split at valid
     · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at valid
     simp only [bind_ok_iff] at valid
     obtain ⟨_, _, valid⟩ := valid
@@ -892,11 +1179,13 @@ theorem validateOnBlock_ok {checks : SignatureChecks} {sources : BlockSources pr
     -- The merge check returns the state of the transition, or fails.
     have same : after = state := by
       split at valid
-      · split at valid
-        · simp only [bind_ok_iff] at valid
-          obtain ⟨_, _, valid⟩ := valid
-          simpa [pure, Except.pure] using valid
-        · simpa [pure, Except.pure] using valid
+      · -- The merge test reads the parent's state at the fork of the block, if it has it.
+        split at valid <;> split at valid
+        all_goals first
+          | simpa [pure, Except.pure] using valid
+          | simp only [bind_ok_iff] at valid
+            obtain ⟨_, _, valid⟩ := valid
+            simpa [pure, Except.pure] using valid
       · simpa [pure, Except.pure] using valid
     subst same
     exact ⟨available, mapError_ok_iff.mp transition⟩
@@ -912,7 +1201,7 @@ theorem validateOnBlock_checks {checks : SignatureChecks} {sources : BlockSource
       (∃ finalizedSlot,
         computeStartSlotAtEpoch preset store.finalizedCheckpoint.epoch = .ok finalizedSlot ∧
           finalizedSlot < signed.message.slot) ∧
-      store.getCheckpointBlock signed.message.parentRoot store.finalizedCheckpoint.epoch =
+      store.getCheckpointBlock fork signed.message.parentRoot store.finalizedCheckpoint.epoch =
         .ok store.finalizedCheckpoint.root := by
   unfold validateOnBlock at valid
   dsimp only at valid
@@ -1340,16 +1629,15 @@ theorem validateOnBlock_merge {checks : SignatureChecks} {sources : BlockSources
     {signed : SignedBeaconBlock preset fork} {blockRoot : Root}
     {state pre : BeaconState preset fork} (bellatrix : fork = .bellatrix)
     (range : .bellatrix ≤ fork ∧ fork < .glamsterdam)
-    (found : store.blockStates[signed.message.parentRoot]? = some pre)
+    (found : store.blockStates[signed.message.parentRoot]? = some ⟨fork, pre⟩)
     (merge : isMergeTransitionBlock pre signed.message.body range = true)
     (valid : store.validateOnBlock config checks sources signed blockRoot = .ok state) :
     validateMergeBlock config sources.powBlock signed.message range = .ok () := by
   unfold validateOnBlock at valid
   dsimp only at valid
-  simp only [blockState, found, bind_ok_iff] at valid
+  simp only [bind_ok_iff] at valid
   obtain ⟨a, ha, _, _, _, _, valid⟩ := valid
-  simp only [pure, Except.pure, Except.ok.injEq] at ha
-  subst ha
+  obtain rfl : a = ⟨fork, pre⟩ := by simpa using (forkedBlockState_ok_iff.mp ha).symm.trans found
   split at valid
   · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at valid
   simp only [bind_ok_iff] at valid
@@ -1362,39 +1650,42 @@ theorem validateOnBlock_merge {checks : SignatureChecks} {sources : BlockSources
   · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at valid
   simp only [bind_ok_iff] at valid
   -- The merge test holds, so the step after the transition is the merge check.
-  obtain ⟨_, _, _, _, _, checked, _⟩ := valid
+  obtain ⟨_, _, _, _, valid⟩ := valid
+  simp only [ForkedBeaconState.get?_self, merge, ↓reduceIte, bind_ok_iff] at valid
+  obtain ⟨_, checked, _⟩ := valid
   exact checked
 
 /-- Block validation transfers to the same parent state when the receiver passes local checks.
 
 Data availability, the transition and the merge check use the shared sources. -/
 theorem validateOnBlock_of_parent_state {checks : SignatureChecks}
-    {sources : BlockSources preset fork} {receiver : Store preset fork}
+    {sources : BlockSources preset fork} {receiver : Store preset}
     {signed : SignedBeaconBlock preset fork} {root : Root}
     {state pre : BeaconState preset fork}
     (valid : store.validateOnBlock config checks sources signed root = .ok state)
-    (parent : store.blockStates[signed.message.parentRoot]? = some pre)
-    (otherParent : receiver.blockStates[signed.message.parentRoot]? = some pre)
+    (parent : store.blockStates[signed.message.parentRoot]? = some ⟨fork, pre⟩)
+    (otherParent : receiver.blockStates[signed.message.parentRoot]? = some ⟨fork, pre⟩)
     (payload : receiver.validateParentPayload signed.message = .ok ())
     {current finalizedSlot : Slot}
     (clock : receiver.getCurrentSlot config = .ok current)
     (notFuture : signed.message.slot ≤ current)
     (start : computeStartSlotAtEpoch preset receiver.finalizedCheckpoint.epoch = .ok finalizedSlot)
     (above : finalizedSlot < signed.message.slot)
-    (ancestor : receiver.getCheckpointBlock signed.message.parentRoot
+    (ancestor : receiver.getCheckpointBlock fork signed.message.parentRoot
       receiver.finalizedCheckpoint.epoch = .ok receiver.finalizedCheckpoint.root) :
     receiver.validateOnBlock config checks sources signed root = .ok state := by
   obtain ⟨p, pFound, _, available, transition⟩ := validateOnBlock_ok valid
-  have same : p = pre := Option.some.inj (pFound.symm.trans parent)
+  have same : p = ⟨fork, pre⟩ := by simpa using pFound.symm.trans parent
   subst p
   have merge := fun (bellatrix : fork = .bellatrix)
       (range : .bellatrix ≤ fork ∧ fork < .glamsterdam)
       (h : isMergeTransitionBlock pre signed.message.body range = true) =>
     validateOnBlock_merge bellatrix range parent h valid
   unfold validateOnBlock
-  simp only [blockState, otherParent, pure, Except.pure, bind, Except.bind, payload, clock,
-    UInt64.not_lt.mpr notFuture, ↓reduceIte, start, Except.mapError,
-    UInt64.not_le.mpr above, ancestor, ne_eq, not_true_eq_false, available, transition]
+  simp only [forkedBlockState_ok_iff.mpr otherParent, pure, Except.pure, bind, Except.bind,
+    payload, clock, UInt64.not_lt.mpr notFuture, ↓reduceIte, start, Except.mapError,
+    UInt64.not_le.mpr above, ancestor, ne_eq, not_true_eq_false, available, transition,
+    ForkedBeaconState.get?_self]
   split
   · rename_i bellatrix
     split
@@ -1405,18 +1696,19 @@ theorem validateOnBlock_of_parent_state {checks : SignatureChecks}
 
 /-- A new block enters the store with the state after it, and no epoch falls.
 
-That state is the one the state transition computes from the state after the parent. -/
+That state is the one the transition computes from the parent's, across the upgrades. -/
 theorem addBlock_ok {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
-    {blockRoot : Root} {after : Store preset fork}
+    {blockRoot : Root} {after : Store preset}
     (added : store.addBlock config checks sources signed blockRoot = .ok after) :
-    store.CheckpointsAdvance after ∧ after.blocks[blockRoot]? = some signed.message ∧
+    store.CheckpointsAdvance after ∧ after.blocks[blockRoot]? = some ⟨fork, signed.message⟩ ∧
       ∃ pre state, store.blockStates[signed.message.parentRoot]? = some pre ∧
-        stateTransition config checks sources.engine pre signed true = .ok state ∧
-        after.blockStates[blockRoot]? = some state := by
+        stateTransitionAcross config checks sources.engine pre signed true = .ok state ∧
+        after.blockStates[blockRoot]? = some ⟨fork, state⟩ := by
   unfold addBlock at added
   simp only [bind_ok_iff] at added
-  obtain ⟨state, valid, head, -, voted, vote, recorded, record, boosted, boost, added⟩ := added
+  obtain ⟨state, valid, -, -, head, -, voted, vote, recorded, record, boosted,
+      boost, added⟩ := added
   obtain ⟨le0, b0, bs0⟩ := (recordBlockPtcVotes_onlyPtcVotes vote).frame
   obtain ⟨le1, b1, bs1, -⟩ := recordBlockTimeliness_frame record
   obtain ⟨le2, b2, bs2, -⟩ := updateProposerBoostRoot_frame boost
@@ -1430,6 +1722,107 @@ theorem addBlock_ok {checks : SignatureChecks} {sources : BlockSources preset fo
     rw [bs3, updateCheckpoints_blockStates, bs2, bs1, bs0]
     simp
 
+/-- From Gloas, two stores have the same votes of the payload committee, in both vote maps. -/
+def SameVotes (fork : Fork) (before after : Store preset) : Prop :=
+  .glamsterdam ≤ fork →
+    after.payloadTimelinessVote = before.payloadTimelinessVote ∧
+      after.payloadDataAvailabilityVote = before.payloadDataAvailabilityVote
+
+/-- Recording the timeliness of a block keeps the votes. -/
+theorem recordBlockTimeliness_sameVotes {root : Root} {after : Store preset}
+    (recorded : store.recordBlockTimeliness config fork root = .ok after) :
+    SameVotes fork store after := by
+  unfold recordBlockTimeliness at recorded
+  simp only [bind_ok_iff, pure, Except.pure] at recorded
+  obtain ⟨_, _, _, _, _, _, _, _, recorded⟩ := recorded
+  split at recorded
+  · simp only [bind_ok_iff, Except.ok.injEq] at recorded
+    obtain ⟨_, _, rfl⟩ := recorded
+    exact fun _ => ⟨rfl, rfl⟩
+  · cases recorded
+    exact fun _ => ⟨rfl, rfl⟩
+
+/-- Updating the boost keeps the votes. -/
+theorem updateProposerBoostRoot_sameVotes {head root : Root} {after : Store preset}
+    (updated : store.updateProposerBoostRoot config fork head root = .ok after) :
+    SameVotes fork store after := by
+  unfold updateProposerBoostRoot at updated
+  split at updated
+  rotate_left
+  · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at updated
+  simp only [bind_ok_iff, pure_bind] at updated
+  obtain ⟨_, _, _, _, _, _, updated⟩ := updated
+  split at updated <;> simp only [pure, Except.pure, Except.ok.injEq] at updated <;>
+    subst updated <;> exact fun _ => ⟨rfl, rfl⟩
+
+/-- Updating the checkpoints keeps the votes. -/
+theorem updateCheckpoints_sameVotes (justified finalized : Checkpoint) :
+    SameVotes fork store (store.updateCheckpoints justified finalized) := by
+  rw [updateCheckpoints_eq]
+  exact fun _ => ⟨rfl, rfl⟩
+
+/-- Updating the unrealized checkpoints keeps the votes. -/
+theorem updateUnrealizedCheckpoints_sameVotes (justified finalized : Checkpoint) :
+    SameVotes fork store (store.updateUnrealizedCheckpoints justified finalized) := by
+  rw [updateUnrealizedCheckpoints_eq]
+  exact fun _ => ⟨rfl, rfl⟩
+
+/-- Pulling up the checkpoints of a tip keeps the votes. -/
+theorem computePulledUpTip_sameVotes {root : Root} {after : Store preset}
+    (pulled : store.computePulledUpTip config fork root = .ok after) :
+    SameVotes fork store after := by
+  unfold computePulledUpTip at pulled
+  simp only [bind_ok_iff] at pulled
+  obtain ⟨_, _, _, _, _, _, _, _, pulled⟩ := pulled
+  split at pulled <;> simp only [pure, Except.pure, Except.ok.injEq] at pulled <;> subst pulled
+  · simp only [SameVotes, updateCheckpoints_eq, updateUnrealizedCheckpoints_eq, and_self,
+      implies_true]
+  · simp only [SameVotes, updateUnrealizedCheckpoints_eq, and_self, implies_true]
+
+/-- From PQ a block carries no vote of the payload committee.
+
+So its votes enter the store empty, and the votes of every other block stay as they were. -/
+theorem recordBlockPtcVotes_of_pq {checks : SignatureChecks}
+    {signed : SignedBeaconBlock preset fork} {blockRoot : Root}
+    {state : BeaconState preset fork} {after : Store preset} (pq : .pq ≤ fork)
+    (recorded : store.recordBlockPtcVotes config checks signed blockRoot state = .ok after)
+    (gloas : .glamsterdam ≤ fork) :
+    after.payloadTimelinessVote = store.payloadTimelinessVote.insert blockRoot
+        (Array.replicate (ptcSize preset fork).toNat none) ∧
+      after.payloadDataAvailabilityVote = store.payloadDataAvailabilityVote.insert
+        blockRoot (Array.replicate (ptcSize preset fork).toNat none) := by
+  have none : signed.message.body.payloadVotes = #[] := by
+    have notDuring : ¬ (.glamsterdam ≤ fork ∧ fork < .pq) := fun ⟨_, lt⟩ =>
+      absurd pq (Nat.not_le_of_lt lt)
+    simp [BeaconBlockBody.payloadVotes, notDuring]
+  unfold recordBlockPtcVotes at recorded
+  simp only [gloas, ↓reduceDIte, none, Array.toList_empty] at recorded
+  unfold notifyPtcMessages at recorded
+  split at recorded <;>
+    simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at recorded <;>
+    subst recorded <;> exact ⟨rfl, rfl⟩
+
+/-- From PQ a new block enters the store with empty votes, one per position of its committee.
+
+The votes of every other block stay as they were. -/
+theorem addBlock_votes_of_pq {checks : SignatureChecks} {sources : BlockSources preset fork}
+    {signed : SignedBeaconBlock preset fork} {blockRoot : Root} {after : Store preset}
+    (pq : .pq ≤ fork) (added : store.addBlock config checks sources signed blockRoot = .ok after)
+    (gloas : .glamsterdam ≤ fork) :
+    after.payloadTimelinessVote = store.payloadTimelinessVote.insert blockRoot
+        (Array.replicate (ptcSize preset fork).toNat none) ∧
+      after.payloadDataAvailabilityVote = store.payloadDataAvailabilityVote.insert
+        blockRoot (Array.replicate (ptcSize preset fork).toNat none) := by
+  unfold addBlock at added
+  simp only [bind_ok_iff] at added
+  obtain ⟨_, -, -, -, _, -, _, vote, _, record, _, boost, added⟩ := added
+  obtain ⟨t0, a0⟩ := recordBlockPtcVotes_of_pq pq vote gloas
+  obtain ⟨t1, a1⟩ := recordBlockTimeliness_sameVotes record gloas
+  obtain ⟨t2, a2⟩ := updateProposerBoostRoot_sameVotes boost gloas
+  obtain ⟨t3, a3⟩ := updateCheckpoints_sameVotes (store := ‹Store preset›) _ _ gloas
+  obtain ⟨t4, a4⟩ := computePulledUpTip_sameVotes added gloas
+  exact ⟨by rw [t4, t3, t2, t1, t0], by rw [a4, a3, a2, a1, a0]⟩
+
 /-- A block that the store holds already leaves the store as it was. -/
 theorem onBlock_known {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
@@ -1440,39 +1833,61 @@ theorem onBlock_known {checks : SignatureChecks} {sources : BlockSources preset 
 
 /-- A new block enters the store with the state after it, and no epoch falls.
 
-That state is the one the state transition computes from the state after the parent. -/
+That state is the one the transition computes from the parent's, across the upgrades. -/
 theorem onBlock_new {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
-    {blockRoot : Root} {after : Store preset fork}
+    {blockRoot : Root} {after : Store preset}
     (root : SszType.hashTreeRoot signed.message = .ok blockRoot)
     (new : ¬ store.blocks.contains blockRoot)
     (added : store.onBlock config checks sources signed = .ok after) :
-    store.CheckpointsAdvance after ∧ after.blocks[blockRoot]? = some signed.message ∧
+    store.CheckpointsAdvance after ∧ after.blocks[blockRoot]? = some ⟨fork, signed.message⟩ ∧
       ∃ pre state, store.blockStates[signed.message.parentRoot]? = some pre ∧
-        stateTransition config checks sources.engine pre signed true = .ok state ∧
-        after.blockStates[blockRoot]? = some state := by
+        stateTransitionAcross config checks sources.engine pre signed true = .ok state ∧
+        after.blockStates[blockRoot]? = some ⟨fork, state⟩ := by
   simp only [onBlock, root, new, bind, Except.bind, Except.mapError, ↓reduceIte,
     Bool.false_eq_true] at added
   exact addBlock_ok added
+
+/-- From PQ a block leaves the votes of each block that the store holds as they were. -/
+theorem onBlock_votes_of_pq {checks : SignatureChecks} {sources : BlockSources preset fork}
+    {signed : SignedBeaconBlock preset fork} {after : Store preset} {root : Root}
+    (pq : .pq ≤ fork) (accepted : store.onBlock config checks sources signed = .ok after)
+    (known : store.blocks.contains root) (gloas : .glamsterdam ≤ fork) :
+    after.payloadTimelinessVote[root]? = store.payloadTimelinessVote[root]? ∧
+      after.payloadDataAvailabilityVote[root]? =
+        store.payloadDataAvailabilityVote[root]? := by
+  unfold onBlock at accepted
+  simp only [bind_ok_iff, mapError_ok_iff] at accepted
+  obtain ⟨blockRoot, -, accepted⟩ := accepted
+  split at accepted
+  · cases accepted
+    exact ⟨rfl, rfl⟩
+  · rename_i new
+    -- The new block is not one that the store holds, so its root is another root.
+    have other : blockRoot ≠ root := fun same => new (same ▸ known)
+    obtain ⟨timeliness, availability⟩ := addBlock_votes_of_pq pq accepted gloas
+    rw [timeliness, availability, Std.TreeMap.getElem?_insert, Std.TreeMap.getElem?_insert]
+    simp [Std.LawfulEqCmp.compare_eq_iff_eq, other]
 
 /-- A new block enters the store at its root, with the state that the transition computes for it.
 
 No other block and no other state changes. -/
 theorem onBlock_insert {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
-    {blockRoot : Root} {after : Store preset fork}
+    {blockRoot : Root} {after : Store preset}
     (root : SszType.hashTreeRoot signed.message = .ok blockRoot)
     (new : ¬ store.blocks.contains blockRoot)
     (added : store.onBlock config checks sources signed = .ok after) :
-    after.blocks = store.blocks.insert blockRoot signed.message ∧
+    after.blocks = store.blocks.insert blockRoot ⟨fork, signed.message⟩ ∧
       ∃ pre state, store.blockStates[signed.message.parentRoot]? = some pre ∧
-        stateTransition config checks sources.engine pre signed true = .ok state ∧
-        after.blockStates = store.blockStates.insert blockRoot state := by
+        stateTransitionAcross config checks sources.engine pre signed true = .ok state ∧
+        after.blockStates = store.blockStates.insert blockRoot ⟨fork, state⟩ := by
   simp only [onBlock, root, new, bind, Except.bind, Except.mapError, ↓reduceIte,
     Bool.false_eq_true] at added
   unfold addBlock at added
   simp only [bind_ok_iff] at added
-  obtain ⟨state, valid, head, -, voted, vote, recorded, record, boosted, boost, added⟩ := added
+  obtain ⟨state, valid, -, -, head, -, voted, vote, recorded, record, boosted,
+      boost, added⟩ := added
   obtain ⟨-, b0, bs0⟩ := (recordBlockPtcVotes_onlyPtcVotes vote).frame
   obtain ⟨-, b1, bs1, -⟩ := recordBlockTimeliness_frame record
   obtain ⟨-, b2, bs2, -⟩ := updateProposerBoostRoot_frame boost
@@ -1486,7 +1901,7 @@ theorem onBlock_insert {checks : SignatureChecks} {sources : BlockSources preset
 From Gloas, a block that builds on a full parent finds that payload verified. -/
 theorem onBlock_validateParentPayload {checks : SignatureChecks}
     {sources : BlockSources preset fork} {signed : SignedBeaconBlock preset fork}
-    {blockRoot : Root} {after : Store preset fork}
+    {blockRoot : Root} {after : Store preset}
     (root : SszType.hashTreeRoot signed.message = .ok blockRoot)
     (new : ¬ store.blocks.contains blockRoot)
     (added : store.onBlock config checks sources signed = .ok after) :
@@ -1503,7 +1918,7 @@ theorem onBlock_validateParentPayload {checks : SignatureChecks}
 The checkpoint block of its parent at the finalized epoch is the finalized block. -/
 theorem onBlock_checks {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
-    {blockRoot : Root} {after : Store preset fork}
+    {blockRoot : Root} {after : Store preset}
     (root : SszType.hashTreeRoot signed.message = .ok blockRoot)
     (new : ¬ store.blocks.contains blockRoot)
     (added : store.onBlock config checks sources signed = .ok after) :
@@ -1511,7 +1926,7 @@ theorem onBlock_checks {checks : SignatureChecks} {sources : BlockSources preset
       (∃ finalizedSlot,
         computeStartSlotAtEpoch preset store.finalizedCheckpoint.epoch = .ok finalizedSlot ∧
           finalizedSlot < signed.message.slot) ∧
-      store.getCheckpointBlock signed.message.parentRoot store.finalizedCheckpoint.epoch =
+      store.getCheckpointBlock fork signed.message.parentRoot store.finalizedCheckpoint.epoch =
         .ok store.finalizedCheckpoint.root := by
   simp only [onBlock, root, new, bind, Except.bind, Except.mapError, ↓reduceIte,
     Bool.false_eq_true] at added
@@ -1527,7 +1942,7 @@ Each sampled column is among the columns that the source returns for the block.
 Each of those columns belongs to the block, has a valid shape, and its proofs match. -/
 theorem onBlock_sampled {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
-    {blockRoot : Root} {after : Store preset fork}
+    {blockRoot : Root} {after : Store preset}
     (fulu : .fusaka ≤ fork) (before : fork < .glamsterdam)
     (root : SszType.hashTreeRoot signed.message = .ok blockRoot)
     (new : ¬ store.blocks.contains blockRoot)
@@ -1567,7 +1982,7 @@ theorem onBlock_of_missing {checks : SignatureChecks} {sources : BlockSources pr
       ⟨Nat.le_trans (by decide) fulu, before⟩).data.size ≠ 0)
     (found : sources.columns blockRoot = some sidecars)
     (sampledColumn : column ∈ sources.sampled blockRoot)
-    (missing : ∀ sidecar ∈ sidecars, sidecar.index ≠ column) (after : Store preset fork) :
+    (missing : ∀ sidecar ∈ sidecars, sidecar.index ≠ column) (after : Store preset) :
     store.onBlock config checks sources signed ≠ .ok after := by
   intro added
   obtain ⟨returned, returnedFound, all⟩ := onBlock_sampled fulu before root new blobs added
@@ -1581,7 +1996,7 @@ theorem onBlock_of_missing {checks : SignatureChecks} {sources : BlockSources pr
 This holds for a new block with blobs that the handler accepts, and each of those columns is valid.
 -/
 theorem onBlock_custody {checks : SignatureChecks} {sources : BlockSources preset fork}
-    {signed : SignedBeaconBlock preset fork} {blockRoot : Root} {after : Store preset fork}
+    {signed : SignedBeaconBlock preset fork} {blockRoot : Root} {after : Store preset}
     {nodeId : DataAvailability.NodeID} {custodyGroupCount : UInt64} {fuel fuel' : Nat}
     {custody sampling : List DataAvailability.ColumnIndex}
     (fulu : .fusaka ≤ fork) (before : fork < .glamsterdam)
@@ -1611,7 +2026,7 @@ theorem onBlock_custody {checks : SignatureChecks} {sources : BlockSources prese
 /-- A block keeps each of its two checkpoints, or moves it to one at a greater epoch. -/
 theorem onBlock_checkpointsAdvance {checks : SignatureChecks} {sources : BlockSources preset fork}
     {signed : SignedBeaconBlock preset fork}
-    {after : Store preset fork} (added : store.onBlock config checks sources signed = .ok after) :
+    {after : Store preset} (added : store.onBlock config checks sources signed = .ok after) :
     store.CheckpointsAdvance after := by
   cases root : SszType.hashTreeRoot signed.message with
   | error e => simp [onBlock, root, bind, Except.bind, Except.mapError] at added
@@ -1624,7 +2039,7 @@ theorem onBlock_checkpointsAdvance {checks : SignatureChecks} {sources : BlockSo
 
 /-- A block keeps the clock. -/
 theorem onBlock_sameClock {checks : SignatureChecks} {sources : BlockSources preset fork}
-    {signed : SignedBeaconBlock preset fork} {after : Store preset fork}
+    {signed : SignedBeaconBlock preset fork} {after : Store preset}
     (added : store.onBlock config checks sources signed = .ok after) : SameClock store after := by
   cases root : SszType.hashTreeRoot signed.message with
   | error e =>
@@ -1638,7 +2053,8 @@ theorem onBlock_sameClock {checks : SignatureChecks} {sources : BlockSources pre
       Bool.false_eq_true] at added
     unfold addBlock at added
     simp only [bind_ok_iff] at added
-    obtain ⟨state, valid, head, -, voted, vote, recorded, record, boosted, boost, added⟩ := added
+    obtain ⟨state, valid, -, -, head, -, voted, vote, recorded, record, boosted,
+        boost, added⟩ := added
     obtain ⟨_, _, rfl⟩ := recordBlockPtcVotes_onlyPtcVotes vote
     have first := (recordBlockTimeliness_frame record).2.2.2.1
     have second := (updateProposerBoostRoot_frame boost).2.2.2.1
@@ -1647,11 +2063,15 @@ theorem onBlock_sameClock {checks : SignatureChecks} {sources : BlockSources pre
     · rw [third.1, updateCheckpoints_timeMs, second.1, first.1]
     · rw [third.2, updateCheckpoints_genesisTimeMs, second.2, first.2]
 
-/-- One more vote keeps each latest vote, or replaces it with a vote of a later rank. -/
+/-- One more vote keeps each latest vote, or replaces it with a vote of a later rank.
+
+The votes are of one fork. -/
 theorem recordVote_rank {equivocating : List ValidatorIndex} {message : LatestMessage fork}
-    {messages : Std.TreeMap ValidatorIndex (LatestMessage fork)} {i j : ValidatorIndex}
-    {old : LatestMessage fork} (found : messages[j]? = some old) :
-    ∃ m, (recordVote equivocating message messages i)[j]? = some m ∧ old.rank ≤ m.rank := by
+    {messages : Std.TreeMap ValidatorIndex ForkedLatestMessage} {i j : ValidatorIndex}
+    {old : LatestMessage fork} (found : messages[j]? = some ⟨fork, old⟩) :
+    ∃ m : LatestMessage fork,
+      (recordVote preset equivocating ⟨fork, message⟩ messages i)[j]? = some ⟨fork, m⟩ ∧
+        old.rank ≤ m.rank := by
   unfold recordVote
   split
   · exact ⟨old, found, UInt64.le_refl _⟩
@@ -1663,6 +2083,7 @@ theorem recordVote_rank {equivocating : List ValidatorIndex} {message : LatestMe
         · subst same
           rw [found] at held
           cases held
+          simp only [ForkedLatestMessage.replaces_mk, decide_eq_true_eq] at later
           exact ⟨message, by simp, UInt64.le_of_lt later⟩
         · exact ⟨old, by simpa [Std.TreeMap.getElem?_insert, same] using found,
             UInt64.le_refl _⟩
@@ -1676,67 +2097,111 @@ theorem recordVote_rank {equivocating : List ValidatorIndex} {message : LatestMe
       exact ⟨old, by simpa [Std.TreeMap.getElem?_insert, other] using found,
         UInt64.le_refl _⟩
 
-/-- A vote keeps every other vote at or after its rank at or after it. -/
+/-- A vote keeps every other vote at or after its rank at or after it.
+
+The votes are of one fork. -/
 theorem recordVote_keeps {equivocating : List ValidatorIndex} {message : LatestMessage fork}
-    {messages : Std.TreeMap ValidatorIndex (LatestMessage fork)} {i j : ValidatorIndex}
+    {messages : Std.TreeMap ValidatorIndex ForkedLatestMessage} {i j : ValidatorIndex}
     {old : LatestMessage fork}
-    (found : messages[j]? = some old) (late : message.rank ≤ old.rank) :
-    ∃ m, (recordVote equivocating message messages i)[j]? = some m ∧ message.rank ≤ m.rank := by
-  obtain ⟨m, held, later⟩ := recordVote_rank (i := i) (message := message)
+    (found : messages[j]? = some ⟨fork, old⟩) (late : message.rank ≤ old.rank) :
+    ∃ m : LatestMessage fork,
+      (recordVote preset equivocating ⟨fork, message⟩ messages i)[j]? = some ⟨fork, m⟩ ∧
+        message.rank ≤ m.rank := by
+  obtain ⟨m, held, later⟩ := recordVote_rank (preset := preset) (i := i) (message := message)
     (equivocating := equivocating) found
   exact ⟨m, held, UInt64.le_trans late later⟩
 
-/-- A run of votes keeps each latest vote, or replaces it with a vote of a later rank. -/
+/-- A run of votes keeps each latest vote, or replaces it with a vote of a later rank.
+
+The votes are of one fork. -/
 theorem foldl_recordVote_rank {equivocating : List ValidatorIndex} {message : LatestMessage fork}
-    (indices : List ValidatorIndex) {messages : Std.TreeMap ValidatorIndex (LatestMessage fork)}
-    {j : ValidatorIndex} {old : LatestMessage fork} (found : messages[j]? = some old) :
-    ∃ m, (indices.foldl (recordVote equivocating message) messages)[j]? = some m ∧
-      old.rank ≤ m.rank := by
+    (indices : List ValidatorIndex) {messages : Std.TreeMap ValidatorIndex ForkedLatestMessage}
+    {j : ValidatorIndex} {old : LatestMessage fork} (found : messages[j]? = some ⟨fork, old⟩) :
+    ∃ m : LatestMessage fork,
+      (indices.foldl (recordVote preset equivocating ⟨fork, message⟩) messages)[j]? =
+        some ⟨fork, m⟩ ∧ old.rank ≤ m.rank := by
   induction indices generalizing messages old with
   | nil => exact ⟨old, found, UInt64.le_refl _⟩
   | cons i rest ih =>
-    obtain ⟨m, held, later⟩ := recordVote_rank (i := i) (message := message)
+    obtain ⟨m, held, later⟩ := recordVote_rank (preset := preset) (i := i) (message := message)
       (equivocating := equivocating) found
     obtain ⟨latest, held', later'⟩ := ih held
     exact ⟨latest, held', UInt64.le_trans later later'⟩
 
-/-- After the vote of a validator that does not equivocate, its vote is at or after the rank. -/
+/-- After the vote of a validator that does not equivocate, its vote is at or after the rank.
+
+The votes are of one fork. -/
 theorem recordVote_self {equivocating : List ValidatorIndex} {message : LatestMessage fork}
-    {messages : Std.TreeMap ValidatorIndex (LatestMessage fork)} {i : ValidatorIndex}
+    {messages : Std.TreeMap ValidatorIndex ForkedLatestMessage} {i : ValidatorIndex}
+    (sameFork : ∀ old, messages[i]? = some old → old.fork = fork)
     (honest : i ∉ equivocating) :
-    ∃ m, (recordVote equivocating message messages i)[i]? = some m ∧ message.rank ≤ m.rank := by
+    ∃ m : LatestMessage fork,
+      (recordVote preset equivocating ⟨fork, message⟩ messages i)[i]? = some ⟨fork, m⟩ ∧
+        message.rank ≤ m.rank := by
   unfold recordVote
   have : equivocating.contains i = false := by simpa using honest
   simp only [this, Bool.false_eq_true, ↓reduceIte]
   split
   · rename_i old found
+    obtain ⟨f, old⟩ := old
+    obtain rfl : f = fork := sameFork _ found
     split
     · exact ⟨message, by simp, UInt64.le_refl _⟩
     · rename_i notLater
+      simp only [ForkedLatestMessage.replaces_mk, decide_eq_true_eq] at notLater
       exact ⟨old, found, UInt64.not_lt.mp notLater⟩
   · exact ⟨message, by simp, UInt64.le_refl _⟩
 
-/-- After a run of votes, each voter that does not equivocate has a vote at or after the rank. -/
+/-- One vote keeps every vote at a given fork at that fork. -/
+private theorem recordVote_fork {equivocating : List ValidatorIndex} {message : LatestMessage fork}
+    {messages : Std.TreeMap ValidatorIndex ForkedLatestMessage} {i j : ValidatorIndex}
+    (sameFork : ∀ old, messages[j]? = some old → old.fork = fork) :
+    ∀ old, (recordVote preset equivocating ⟨fork, message⟩ messages i)[j]? = some old →
+      old.fork = fork := by
+  intro old found
+  unfold recordVote at found
+  have inserted : (messages.insert i ⟨fork, message⟩)[j]? = some old → old.fork = fork := by
+    intro found
+    rw [Std.TreeMap.getElem?_insert] at found
+    simp only [Std.LawfulEqCmp.compare_eq_iff_eq] at found
+    split at found
+    · cases found
+      rfl
+    · exact sameFork _ found
+  split at found
+  · exact sameFork _ found
+  · split at found
+    · split at found
+      · exact inserted found
+      · exact sameFork _ found
+    · exact inserted found
+
+/-- After a run of votes, each voter that does not equivocate has a vote at or after the rank.
+
+The votes are of one fork. -/
 theorem foldl_recordVote {equivocating : List ValidatorIndex} {message : LatestMessage fork}
-    (indices : List ValidatorIndex) (messages : Std.TreeMap ValidatorIndex (LatestMessage fork))
-    {i : ValidatorIndex} (voted : i ∈ indices) (honest : i ∉ equivocating) :
-    ∃ m, (indices.foldl (recordVote equivocating message) messages)[i]? = some m ∧
-      message.rank ≤ m.rank := by
+    (indices : List ValidatorIndex) (messages : Std.TreeMap ValidatorIndex ForkedLatestMessage)
+    {i : ValidatorIndex} (sameFork : ∀ old, messages[i]? = some old → old.fork = fork)
+    (voted : i ∈ indices) (honest : i ∉ equivocating) :
+    ∃ m : LatestMessage fork,
+      (indices.foldl (recordVote preset equivocating ⟨fork, message⟩) messages)[i]? =
+        some ⟨fork, m⟩ ∧ message.rank ≤ m.rank := by
   induction indices generalizing messages with
   | nil => cases voted
   | cons j rest ih =>
     rw [List.foldl_cons]
     rcases List.mem_cons.mp voted with rfl | voted
-    · obtain ⟨m, found, late⟩ := recordVote_self (message := message) (messages := messages) honest
-      obtain ⟨latest, held, later⟩ := foldl_recordVote_rank rest found
+    · obtain ⟨m, found, late⟩ := recordVote_self (preset := preset) (message := message)
+        (messages := messages) sameFork honest
+      obtain ⟨latest, held, later⟩ := foldl_recordVote_rank (preset := preset) rest found
       exact ⟨latest, held, UInt64.le_trans late later⟩
-    · exact ih _ voted
+    · exact ih _ (recordVote_fork sameFork) voted
 
 /-- One vote leaves a vote as it was, or sets it to the new vote for the voter. -/
 private theorem recordVote_cases {equivocating : List ValidatorIndex}
-    {message : LatestMessage fork} {messages : Std.TreeMap ValidatorIndex (LatestMessage fork)}
-    {index validator : ValidatorIndex} {latest : LatestMessage fork}
-    (found : (recordVote equivocating message messages index)[validator]? = some latest) :
+    {message : ForkedLatestMessage} {messages : Std.TreeMap ValidatorIndex ForkedLatestMessage}
+    {index validator : ValidatorIndex} {latest : ForkedLatestMessage}
+    (found : (recordVote preset equivocating message messages index)[validator]? = some latest) :
     messages[validator]? = some latest ∨ (validator = index ∧ latest = message) := by
   have inserted : (messages.insert index message)[validator]? = some latest →
       messages[validator]? = some latest ∨ (validator = index ∧ latest = message) := by
@@ -1758,10 +2223,11 @@ private theorem recordVote_cases {equivocating : List ValidatorIndex}
     · exact inserted found
 
 /-- A run of votes leaves a vote as it was, or sets it to the new vote for one of the voters. -/
-theorem foldl_recordVote_cases {equivocating : List ValidatorIndex} {message : LatestMessage fork}
-    (indices : List ValidatorIndex) (messages : Std.TreeMap ValidatorIndex (LatestMessage fork))
-    {validator : ValidatorIndex} {latest : LatestMessage fork}
-    (found : (indices.foldl (recordVote equivocating message) messages)[validator]? =
+theorem foldl_recordVote_cases {equivocating : List ValidatorIndex}
+    {message : ForkedLatestMessage}
+    (indices : List ValidatorIndex) (messages : Std.TreeMap ValidatorIndex ForkedLatestMessage)
+    {validator : ValidatorIndex} {latest : ForkedLatestMessage}
+    (found : (indices.foldl (recordVote preset equivocating message) messages)[validator]? =
       some latest) :
     messages[validator]? = some latest ∨ (validator ∈ indices ∧ latest = message) := by
   induction indices generalizing messages with
@@ -1787,11 +2253,11 @@ private theorem ite_throw_ok {ε : Type} {c : Prop} [Decidable c] {e : ε} :
 
 /-- The checks that an attestation passes give the facts on its vote, target and slot. -/
 private theorem validateOnAttestation_facts {attestation : Attestation preset fork}
-    {voted : BeaconBlock preset fork} {checkpoint : Root} {due current : Slot}
+    {voted : ForkedBeaconBlock preset} {checkpoint : Root} {due current : Slot}
     (epoch : ¬ attestation.data.target.epoch ≠ computeEpochAtSlot preset attestation.data.slot)
     (votedOk : store.block attestation.data.beaconBlockRoot = .ok voted)
     (notFuture : ¬ attestation.data.slot < voted.slot)
-    (checkpointOk : store.getCheckpointBlock attestation.data.beaconBlockRoot
+    (checkpointOk : store.getCheckpointBlock fork attestation.data.beaconBlockRoot
       attestation.data.target.epoch = .ok checkpoint)
     (same : ¬ attestation.data.target.root ≠ checkpoint)
     (dueOk : (addChecked attestation.data.slot 1).mapError ForkChoiceError.arith = .ok due)
@@ -1799,7 +2265,7 @@ private theorem validateOnAttestation_facts {attestation : Attestation preset fo
     (∃ block, store.blocks[attestation.data.beaconBlockRoot]? = some block ∧
       block.slot ≤ attestation.data.slot) ∧
     attestation.data.target.epoch = computeEpochAtSlot preset attestation.data.slot ∧
-    store.getCheckpointBlock attestation.data.beaconBlockRoot attestation.data.target.epoch =
+    store.getCheckpointBlock fork attestation.data.beaconBlockRoot attestation.data.target.epoch =
       .ok attestation.data.target.root ∧
     ∃ current, store.getCurrentSlot config = .ok current ∧ attestation.data.slot < current := by
   refine ⟨⟨voted, block_ok_iff.mp votedOk, UInt64.not_lt.mp notFuture⟩, Classical.not_not.mp epoch,
@@ -1822,12 +2288,12 @@ theorem validateOnAttestation_ok {attestation : Attestation preset fork} {isFrom
     (∃ block, store.blocks[attestation.data.beaconBlockRoot]? = some block ∧
       block.slot ≤ attestation.data.slot) ∧
     attestation.data.target.epoch = computeEpochAtSlot preset attestation.data.slot ∧
-    store.getCheckpointBlock attestation.data.beaconBlockRoot attestation.data.target.epoch =
+    store.getCheckpointBlock fork attestation.data.beaconBlockRoot attestation.data.target.epoch =
       .ok attestation.data.target.root ∧
     ∃ current, store.getCurrentSlot config = .ok current ∧ attestation.data.slot < current := by
   unfold validateOnAttestation at valid
   cases isFromBlock <;> by_cases gloas : Fork.glamsterdam ≤ fork <;>
-    simp only [gloas, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte, bind_ok_iff,
+    simp only [gloas, Bool.false_eq_true, ↓reduceIte, bind_ok_iff,
       ite_throw_bind_ok, ite_throw_ok] at valid
   · obtain ⟨-, -, epoch, -, -, voted, votedOk, notFuture, -, -, checkpoint, checkpointOk, same,
       due, dueOk, current, currentOk, notLate⟩ := valid
@@ -1896,59 +2362,57 @@ theorem validateOnAttestation_targetEpoch {attestation : Attestation preset fork
 
 They are read in the state of its target, which the store then keeps. -/
 theorem onAttestation_committees {checks : SignatureChecks}
-    {attestation : Attestation preset fork} {isFromBlock : Bool} {after : Store preset fork}
-    (attested : store.onAttestation config checks attestation isFromBlock = .ok after) :
-    ∃ targetState, after.checkpointStates[attestation.data.target]? = some targetState ∧
-      checkAttestationCommittees targetState attestation = .ok () := by
-  unfold onAttestation at attested
-  simp only [bind_ok_iff] at attested
-  obtain ⟨_, _, stored, _, targetState, found, _, mapped, indexed, _, valid, _, attested⟩ :=
-    attested
-  split at attested
-  · simp only [pure, Except.pure, Except.ok.injEq] at attested
-    subst attested
-    refine ⟨targetState, ?_, ?_⟩
-    · simpa [updateLatestMessages] using checkpointState_ok_iff.mp found
-    · cases g : checkAttestationCommittees targetState attestation <;>
-        simp_all [Except.mapError]
-  · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at attested
+    {attestation : Attestation preset fork} {source : AttestationSource fork}
+    {after : Store preset}
+    (attested : store.onAttestation config checks attestation source = .ok after) :
+    ∃ target, after.checkpointStates[attestation.data.target]? = some target ∧
+      checkAttestationCommittees config target.state attestation = .ok () := by
+  obtain ⟨stored, targetState, -, -, -, -, found, committees, -, -, -, rfl⟩ :=
+    onAttestation_steps attested
+  exact ⟨targetState, by simpa [updateLatestMessages] using checkpointState_ok_iff.mp found,
+    committees⟩
 
 /-- After an attestation, each of its voters that does not equivocate has a recent vote.
 
 That vote is at the rank of the attestation's vote or later.
 
-Its rank is the target epoch before Gloas, and the slot of the attestation from Gloas. -/
-theorem onAttestation_voted {checks : SignatureChecks} {attestation : Attestation preset fork}
-    {isFromBlock : Bool} {after : Store preset fork}
-    (attested : store.onAttestation config checks attestation isFromBlock = .ok after) :
-    ∃ targetState indexed, after.checkpointStates[attestation.data.target]? = some targetState ∧
-      getIndexedAttestation targetState attestation = .ok indexed ∧
-      ∀ i ∈ indexed.attestingIndices.data.toList, i ∉ after.equivocatingIndices →
-        ∃ m, after.latestMessages[i]? = some m ∧
-          (LatestMessage.ofAttestation attestation).rank ≤ m.rank := by
-  unfold onAttestation at attested
-  simp only [bind_ok_iff] at attested
-  obtain ⟨_, _, stored, _, targetState, found, _, _, indexed, mapped, valid, _, attested⟩ :=
-    attested
-  split at attested
-  · simp only [pure, Except.pure, Except.ok.injEq] at attested
-    subst attested
-    refine ⟨targetState, indexed, ?_, ?_, fun i voted honest => ?_⟩
-    · simpa [updateLatestMessages] using checkpointState_ok_iff.mp found
-    · cases g : getIndexedAttestation targetState attestation <;> simp_all [Except.mapError]
-    · exact foldl_recordVote _ _ voted honest
-  · simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at attested
+Its rank is the target epoch before Gloas, and the slot of the attestation from Gloas.
 
-/-- From Gloas the vote of an attestation on the payload passes exactly in three cases.
+The voters are those of its indexed form with any proof.
+
+The latest votes of the store before it are of the fork of the rule. -/
+theorem onAttestation_voted {checks : SignatureChecks} {attestation : Attestation preset fork}
+    {source : AttestationSource fork} {after : Store preset}
+    (proof : Since .pq fork (AttestationProof preset))
+    (sameFork : ∀ (i : ValidatorIndex) (m : ForkedLatestMessage),
+      store.latestMessages[i]? = some m → m.fork = fork)
+    (attested : store.onAttestation config checks attestation source = .ok after) :
+    ∃ target indexed,
+      after.checkpointStates[attestation.data.target]? = some target ∧
+      getIndexedAttestation config target.state attestation proof = .ok indexed ∧
+      ∀ i ∈ indexed.attestingIndices.data.toList, i ∉ after.equivocatingIndices →
+        ∃ m : LatestMessage fork, after.latestMessages[i]? = some ⟨fork, m⟩ ∧
+          (LatestMessage.ofAttestation attestation).rank ≤ m.rank := by
+  obtain ⟨stored, targetState, attesters, -, -, storing, found, -, attestersOk, -, -, rfl⟩ :=
+    onAttestation_steps attested
+  have kept := storeTargetCheckpointState_latestMessages storing
+  obtain ⟨indexed, indexedOk, listed, -⟩ :=
+    getIndexedAttestation_of_getAttestingIndices proof attestersOk
+  refine ⟨targetState, indexed, ?_, indexedOk, fun i voted honest => ?_⟩
+  · simpa [updateLatestMessages] using checkpointState_ok_iff.mp found
+  · rw [listed, List.toList_toArray] at voted
+    exact foldl_recordVote _ _ (fun m held => sameFork i m (kept ▸ held)) voted honest
+
+/-- The vote of an attestation on the payload passes exactly in three cases.
 
 Its index is 0 or 1, it is 0 in the slot of the block, and 1 only with a verified payload. -/
-theorem validatePayloadVote_ok_iff {gloas : .glamsterdam ≤ fork}
-    {attestation : Attestation preset fork} {voted : BeaconBlock preset fork} :
-    store.validatePayloadVote gloas attestation voted = .ok () ↔
+theorem validatePayloadVote_ok_iff
+    {attestation : Attestation preset fork} {voted : ForkedBeaconBlock preset} :
+    store.validatePayloadVote attestation voted = .ok () ↔
       (attestation.data.index = 0 ∨ attestation.data.index = 1) ∧
       (voted.slot = attestation.data.slot → attestation.data.index = 0) ∧
       (attestation.data.index = 1 →
-        store.isPayloadVerified gloas attestation.data.beaconBlockRoot = true) := by
+        store.isPayloadVerified attestation.data.beaconBlockRoot = true) := by
   unfold validatePayloadVote
   dsimp only
   have failed : ∀ {e : ForkChoiceError}, (throw e : Except ForkChoiceError Unit) ≠ .ok () :=
@@ -1974,26 +2438,33 @@ theorem validatePayloadVote_ok_iff {gloas : .glamsterdam ≤ fork}
   · exact Classical.byContradiction fun range =>
       bad ⟨fun h => range (.inl h), fun h => range (.inr h)⟩
   · exact Classical.byContradiction fun ne => same ⟨slot, ne⟩
-  · cases verified : store.isPayloadVerified gloas attestation.data.beaconBlockRoot
+  · cases verified : store.isPayloadVerified attestation.data.beaconBlockRoot
     · exact absurd ⟨one, by simp [verified]⟩ unverified
     · rfl
 
 /-- A vote of the payload committee for another slot than its block's changes nothing. -/
 theorem onPayloadAttestationMessage_of_other_slot {checks : SignatureChecks}
-    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage} {isFromBlock : Bool}
+    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage fork} {isFromBlock : Bool}
     {state : BeaconState preset fork}
-    (found : store.blockStates[message.data.beaconBlockRoot]? = some state)
+    (found : store.blockStates[message.data.beaconBlockRoot]? = some ⟨fork, state⟩)
     (other : message.data.slot ≠ state.slot) :
     store.onPayloadAttestationMessage config checks gloas message isFromBlock = .ok store := by
-  simp [onPayloadAttestationMessage, blockState, found, other, bind, Except.bind, pure,
+  simp [onPayloadAttestationMessage, forkedBlockState, found, other, bind, Except.bind, pure,
     Except.pure]
 
-/-- A vote of the payload committee from a block does not read the signature checks. -/
+/-- Before PQ, a vote of the payload committee from a block does not read the signature checks. -/
 theorem onPayloadAttestationMessage_from_block {checks checks' : SignatureChecks}
-    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage} :
+    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage fork} (before : fork < .pq) :
     store.onPayloadAttestationMessage config checks gloas message true =
       store.onPayloadAttestationMessage config checks' gloas message true := by
-  simp [onPayloadAttestationMessage]
+  simp [onPayloadAttestationMessage, before]
+
+/-- From PQ, a vote of the payload committee from a block is checked as one from the wire. -/
+theorem onPayloadAttestationMessage_of_pq {checks : SignatureChecks}
+    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage fork} (pq : .pq ≤ fork) :
+    store.onPayloadAttestationMessage config checks gloas message true =
+      store.onPayloadAttestationMessage config checks gloas message false := by
+  simp [onPayloadAttestationMessage, show ¬ fork < .pq from Nat.not_lt_of_le pq]
 
 /-- An accepted vote of the payload committee for the slot of its block sets its votes.
 
@@ -2001,47 +2472,46 @@ The validator holds at least one position in the committee of that slot.
 
 At each of its positions, the store then holds both values of the vote for that block. -/
 theorem onPayloadAttestationMessage_votes {checks : SignatureChecks}
-    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage} {isFromBlock : Bool}
-    {state : BeaconState preset fork} {after : Store preset fork}
-    (found : store.blockStates[message.data.beaconBlockRoot]? = some state)
+    {gloas : .glamsterdam ≤ fork} {message : PayloadAttestationMessage fork} {isFromBlock : Bool}
+    {state : BeaconState preset fork} {after : Store preset}
+    (found : store.blockStates[message.data.beaconBlockRoot]? = some ⟨fork, state⟩)
     (same : message.data.slot = state.slot)
     (accepted : store.onPayloadAttestationMessage config checks gloas message isFromBlock =
       .ok after) :
     ∃ ptc timeliness availability, getPtc config state gloas message.data.slot = .ok ptc ∧
       ptcPositions ptc message.validatorIndex ≠ [] ∧
-      (after.payloadTimelinessVote gloas)[message.data.beaconBlockRoot]? = some timeliness ∧
-      (after.payloadDataAvailabilityVote gloas)[message.data.beaconBlockRoot]? =
+      after.payloadTimelinessVote[message.data.beaconBlockRoot]? = some timeliness ∧
+      after.payloadDataAvailabilityVote[message.data.beaconBlockRoot]? =
         some availability ∧
       ∀ position ∈ ptcPositions ptc message.validatorIndex,
-        timeliness[position] = some message.data.payloadPresent ∧
-        availability[position] = some message.data.blobDataAvailable := by
+        timeliness[position.val]? = some (some message.data.payloadPresent) ∧
+        availability[position.val]? = some (some message.data.blobDataAvailable) := by
   unfold onPayloadAttestationMessage at accepted
   rw [bind_ok_iff] at accepted
-  obtain ⟨_, stateOk, accepted⟩ := accepted
-  rw [blockState_ok_iff, found, Option.some.injEq] at stateOk
-  subst stateOk
-  simp only [same, ne_eq, not_true_eq_false, ↓reduceIte, bind_ok_iff, mapError_ok_iff] at accepted
+  obtain ⟨⟨_, _⟩, stateOk, accepted⟩ := accepted
+  cases (forkedBlockState_ok_iff.mp stateOk).symm.trans found
+  simp only [same, ne_eq, not_true_eq_false, ↓reduceIte, gloas, ↓reduceDIte, bind_ok_iff,
+    mapError_ok_iff] at accepted
   obtain ⟨ptc, ptcOk, first, firstOk, accepted⟩ := accepted
   have nonempty : ptcPositions ptc message.validatorIndex ≠ [] := by
     intro empty
     simp [empty, throw, throwThe, MonadExceptOf.throw] at firstOk
   -- Both kinds of vote end with the same record of the votes.
   replace accepted :
-      store.recordPtcVotes gloas message.data (ptcPositions ptc message.validatorIndex) =
+      store.recordPtcVotes message.data (ptcPositions ptc message.validatorIndex) =
         .ok after := by
-    cases isFromBlock
-    · simp only [Bool.false_eq_true, ↓reduceIte, bind_ok_iff] at accepted
+    split at accepted
+    · simpa using accepted
+    · simp only [bind_ok_iff] at accepted
       obtain ⟨_, -, accepted⟩ := accepted
       exact accepted
-    · simpa using accepted
-  unfold recordPtcVotes at accepted
-  simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq] at accepted
-  obtain ⟨timeliness, -, availability, -, rfl⟩ := accepted
-  refine ⟨ptc, setPtcVotes timeliness (ptcPositions ptc message.validatorIndex)
-    message.data.payloadPresent, setPtcVotes availability
-    (ptcPositions ptc message.validatorIndex) message.data.blobDataAvailable,
-    same ▸ ptcOk, nonempty, by simp, by simp, fun position mem =>
-    ⟨setPtcVotes_get_of_mem mem, setPtcVotes_get_of_mem mem⟩⟩
+  obtain ⟨_, _, timeliness, availability, _, _, timelySet, availableSet, rfl⟩ :=
+    recordPtcVotes_ok accepted
+  refine ⟨ptc, timeliness, availability, same ▸ ptcOk, nonempty, by simp, by simp,
+    fun position mem => ?_⟩
+  have listed := List.mem_map_of_mem (f := (·.val)) mem
+  rw [(setPtcVotes_ok timelySet).2.2, (setPtcVotes_ok availableSet).2.2]
+  simp [listed]
 
 /-- The votes of the payload committee in a block change nothing at slot 0. -/
 theorem notifyPtcMessages_of_zero {checks : SignatureChecks} {gloas : .glamsterdam ≤ fork}
@@ -2050,133 +2520,78 @@ theorem notifyPtcMessages_of_zero {checks : SignatureChecks} {gloas : .glamsterd
     store.notifyPtcMessages config checks gloas state attestations = .ok store := by
   simp [notifyPtcMessages, zero, pure, Except.pure]
 
-/-- Recording an envelope changes at most the answers on the inclusion lists. -/
-theorem recordEnvelopeInclusionListSatisfaction_frame {sources : BlockSources preset fork}
-    {root : Root}
-    {payload : ExecutionPayload preset fork} {recorded : Store preset fork}
-    (record : store.recordEnvelopeInclusionListSatisfaction sources root payload = .ok recorded) :
-    ∃ satisfaction, recorded = { store with payloadInclusionListSatisfaction := satisfaction } := by
-  unfold recordEnvelopeInclusionListSatisfaction at record
-  split at record
-  · unfold recordPayloadInclusionListSatisfaction at record
-    simp only [bind_ok_iff, mapError_ok_iff, pure, Except.pure, Except.ok.injEq] at record
-    obtain ⟨_, _, _, _, _, _, rfl⟩ := record
-    exact ⟨_, rfl⟩
-  · simp only [pure, Except.pure, Except.ok.injEq] at record
-    exact ⟨_, record.symm⟩
-
-/-- From Heze, an envelope for a block whose payload the store holds leaves the store as is. -/
-theorem onExecutionPayloadEnvelope_of_known {checks : SignatureChecks}
-    {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork} (heze : .hegota ≤ fork)
-    {signed : SignedExecutionPayloadEnvelope preset fork}
-    (known : store.isPayloadVerified gloas signed.message.beaconBlockRoot = true) :
-    store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok store := by
-  simp [onExecutionPayloadEnvelope, heze, known, pure, Except.pure]
-
-/-- A payload new to the store, or any payload before Heze, is not skipped by the handler. -/
-private theorem not_known_of_fresh {gloas : .glamsterdam ≤ fork} {root : Root}
-    (fresh : .hegota ≤ fork → store.isPayloadVerified gloas root = false) :
-    ¬ (.hegota ≤ fork ∧ store.isPayloadVerified gloas root = true) :=
-  fun ⟨heze, known⟩ => by simp [fresh heze] at known
-
-/-- An accepted envelope for a new payload names a block whose state the store holds.
+/-- An accepted envelope names a block whose state the store holds.
 
 The store then keeps the envelope at the root of its block.
-
-From Heze it also records whether the payload satisfied its inclusion lists.
 
 Nothing else in the store changes. -/
 theorem onExecutionPayloadEnvelope_ok {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
+    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset}
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
-    ∃ state, store.blockStates[signed.message.beaconBlockRoot]? = some state ∧
+    ∃ state, store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩ ∧
       -- The data of the payload is available against the bid in that state.
       validatePayloadData config sources signed.message.beaconBlockRoot
         (state.latestExecutionPayloadBid gloas) = .ok () ∧
       -- The envelope passes its checks against that state.
       verifyExecutionPayloadEnvelope config checks sources.engine state gloas signed = .ok () ∧
-      -- From Heze the store records the answer on the inclusion lists.
-      ∃ recorded,
-        store.recordEnvelopeInclusionListSatisfaction sources signed.message.beaconBlockRoot
-          signed.message.payload = .ok recorded ∧
-        after = { recorded with payloads := fun _ =>
-          (recorded.payloads gloas).insert signed.message.beaconBlockRoot signed.message } := by
+      after = { store with
+        payloads :=
+          store.payloads.insert signed.message.beaconBlockRoot ⟨fork, signed.message⟩ } := by
   unfold onExecutionPayloadEnvelope at accepted
-  simp only [not_known_of_fresh fresh, ite_false, bind_ok_iff, mapError_ok_iff, pure, Except.pure,
-    Except.ok.injEq] at accepted
-  obtain ⟨state, found, available, data, checked, verified, recorded, record, rfl⟩ := accepted
+  simp only [bind_ok_iff, mapError_ok_iff, pure, Except.pure, Except.ok.injEq] at accepted
+  obtain ⟨state, found, available, data, checked, verified, rfl⟩ := accepted
   cases available
   cases checked
-  exact ⟨state, blockState_ok_iff.mp found, data, verified, recorded, record, rfl⟩
+  exact ⟨state, blockState_ok_iff.mp found, data, verified, rfl⟩
 
-/-- With every check passed, the handler keeps the envelope in the recorded store.
+/-- With every check passed, the handler keeps the envelope.
 
 With the theorem above, this makes acceptance an equivalence. -/
 theorem onExecutionPayloadEnvelope_of_ok {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadEnvelope preset fork} {state : BeaconState preset fork}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
-    {recorded : Store preset fork}
-    (found : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (found : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (data : validatePayloadData config sources signed.message.beaconBlockRoot
       (state.latestExecutionPayloadBid gloas) = .ok ())
     (verified : verifyExecutionPayloadEnvelope config checks sources.engine state gloas signed =
-      .ok ())
-    (record : store.recordEnvelopeInclusionListSatisfaction sources signed.message.beaconBlockRoot
-      signed.message.payload = .ok recorded) :
+      .ok ()) :
     store.onExecutionPayloadEnvelope config checks sources gloas signed =
-      .ok { recorded with payloads := fun _ =>
-        (recorded.payloads gloas).insert signed.message.beaconBlockRoot signed.message } := by
-  simp [onExecutionPayloadEnvelope, not_known_of_fresh fresh, blockState_ok_iff.mpr found, data,
-    verified, record, Except.mapError, bind, Except.bind, pure, Except.pure]
+      .ok { store with
+        payloads :=
+          store.payloads.insert signed.message.beaconBlockRoot ⟨fork, signed.message⟩ } := by
+  simp [onExecutionPayloadEnvelope, blockState_ok_iff.mpr found, data, verified, Except.mapError,
+    bind, Except.bind, pure, Except.pure]
 
-/-- An envelope for a new payload, of a block whose state the store does not hold, is an error. -/
+/-- An envelope of a block whose state the store does not hold is an error. -/
 theorem onExecutionPayloadEnvelope_of_unknown {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadEnvelope preset fork}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
     (missing : store.blockStates[signed.message.beaconBlockRoot]? = none) :
     store.onExecutionPayloadEnvelope config checks sources gloas signed =
       .error (.unknownBlockState signed.message.beaconBlockRoot) := by
-  simp [onExecutionPayloadEnvelope, not_known_of_fresh fresh, blockState, missing, throw, throwThe,
-    MonadExceptOf.throw, bind, Except.bind]
+  simp [onExecutionPayloadEnvelope, blockState, missing, throw, throwThe, MonadExceptOf.throw,
+    bind, Except.bind]
 
-/-- For a new payload with its state held, an error of the data check is the handler's error. -/
+/-- With the state held, an error of the data check is the handler's error. -/
 theorem onExecutionPayloadEnvelope_of_data_error {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadEnvelope preset fork} {state : BeaconState preset fork}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
     {e : ForkChoiceError}
-    (found : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (found : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (data : validatePayloadData config sources signed.message.beaconBlockRoot
       (state.latestExecutionPayloadBid gloas) = .error e) :
     store.onExecutionPayloadEnvelope config checks sources gloas signed = .error e := by
-  simp [onExecutionPayloadEnvelope, not_known_of_fresh fresh, blockState_ok_iff.mpr found, data,
-    bind, Except.bind]
+  simp [onExecutionPayloadEnvelope, blockState_ok_iff.mpr found, data, bind, Except.bind]
 
 /-- From Gloas, an accepted envelope whose bid has blobs has every sampled column.
-
-From Heze the payload must be new.
 
 Each of them is among the columns that the source returns, each valid against the bid. -/
 theorem onExecutionPayloadEnvelope_sampled {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadEnvelope preset fork} {state : BeaconState preset fork}
-    {after : Store preset fork}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
-    (found : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    {after : Store preset}
+    (found : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (blobs : (state.latestExecutionPayloadBid gloas).blobKzgCommitments.data.size ≠ 0)
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
     ∃ sidecars, sources.columns signed.message.beaconBlockRoot = some sidecars ∧
@@ -2187,47 +2602,41 @@ theorem onExecutionPayloadEnvelope_sampled {checks : SignatureChecks}
               (fun _ => (state.latestExecutionPayloadBid gloas).blobKzgCommitments) = true ∧
             verifyDataColumnSidecarKzgProofs sources.setup sidecar
               (fun _ => (state.latestExecutionPayloadBid gloas).blobKzgCommitments) = true := by
-  obtain ⟨held, heldFound, data, -⟩ := onExecutionPayloadEnvelope_ok fresh accepted
-  rw [found, Option.some.injEq] at heldFound
+  obtain ⟨held, heldFound, data, -⟩ := onExecutionPayloadEnvelope_ok accepted
+  simp only [found, Option.some.injEq, ForkedBeaconState.mk.injEq, heq_eq_eq, true_and]
+    at heldFound
   subst heldFound
   -- The payload passed the sampled check against the commitments of its bid.
   unfold validatePayloadData at data
   exact sampledColumnsAvailable_sampled blobs (unless_ok_iff.mp data)
 
-/-- From Gloas, an envelope for a new payload whose bid has blobs fails without a sampled column.
+/-- From Gloas, an envelope whose bid has blobs fails without a sampled column.
 
 The error is that the columns of the block are unavailable. -/
 theorem onExecutionPayloadEnvelope_of_missing {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadEnvelope preset fork} {state : BeaconState preset fork}
     {sidecars : Array (DataColumnSidecar preset fork)} {column : DataAvailability.ColumnIndex}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
-    (found : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (found : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (blobs : (state.latestExecutionPayloadBid gloas).blobKzgCommitments.data.size ≠ 0)
     (returned : sources.columns signed.message.beaconBlockRoot = some sidecars)
     (sampledColumn : column ∈ sources.sampled signed.message.beaconBlockRoot)
     (missing : ∀ sidecar ∈ sidecars, sidecar.index ≠ column) :
     store.onExecutionPayloadEnvelope config checks sources gloas signed =
       .error (.columnsUnavailable signed.message.beaconBlockRoot) :=
-  onExecutionPayloadEnvelope_of_data_error fresh found
+  onExecutionPayloadEnvelope_of_data_error found
     (validatePayloadData_of_missing blobs returned sampledColumn missing)
 
 /-- From Gloas, a node that samples at least its sampling columns gets each column it custodies.
 
-This holds for an accepted envelope whose bid has blobs (from Heze, of a new payload), each valid.
--/
+This holds for an accepted envelope whose bid has blobs, each column valid. -/
 theorem onExecutionPayloadEnvelope_custody {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadEnvelope preset fork} {state : BeaconState preset fork}
-    {after : Store preset fork}
+    {after : Store preset}
     {nodeId : DataAvailability.NodeID} {custodyGroupCount : UInt64} {fuel fuel' : Nat}
     {custody sampling : List DataAvailability.ColumnIndex}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
-    (found : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (found : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (blobs : (state.latestExecutionPayloadBid gloas).blobKzgCommitments.data.size ≠ 0)
     (custodied : DataAvailability.getCustodyColumns config preset nodeId custodyGroupCount fuel =
       .ok custody)
@@ -2243,283 +2652,93 @@ theorem onExecutionPayloadEnvelope_custody {checks : SignatureChecks}
           verifyDataColumnSidecarKzgProofs sources.setup sidecar
             (fun _ => (state.latestExecutionPayloadBid gloas).blobKzgCommitments) = true := by
   obtain ⟨sidecars, columnsFound, all⟩ :=
-    onExecutionPayloadEnvelope_sampled fresh found blobs accepted
+    onExecutionPayloadEnvelope_sampled found blobs accepted
   exact ⟨sidecars, columnsFound, fun column member => all column (covers column
     (DataAvailability.custodyColumns_subset_samplingColumns custodied computed column member))⟩
 
-/-- For a new payload with the state and the data, an envelope that fails is a transition error. -/
+/-- With the state and the data, an envelope that fails its checks is a transition error. -/
 theorem onExecutionPayloadEnvelope_of_invalid {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
     {signed : SignedExecutionPayloadEnvelope preset fork} {state : BeaconState preset fork}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
     {e : TransitionError}
-    (found : store.blockStates[signed.message.beaconBlockRoot]? = some state)
+    (found : store.blockStates[signed.message.beaconBlockRoot]? = some ⟨fork, state⟩)
     (data : validatePayloadData config sources signed.message.beaconBlockRoot
       (state.latestExecutionPayloadBid gloas) = .ok ())
     (invalid : verifyExecutionPayloadEnvelope config checks sources.engine state gloas signed =
       .error e) :
     store.onExecutionPayloadEnvelope config checks sources gloas signed =
       .error (.transition e) := by
-  simp [onExecutionPayloadEnvelope, not_known_of_fresh fresh, blockState_ok_iff.mpr found, data,
-    invalid, Except.mapError, bind, Except.bind]
-
-/-- For a new payload past every check, an error of the record step is the error of the handler. -/
-theorem onExecutionPayloadEnvelope_of_record_error {checks : SignatureChecks}
-    {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
-    {signed : SignedExecutionPayloadEnvelope preset fork} {state : BeaconState preset fork}
-    -- From Heze, the store holds no payload for this block yet.
-    (fresh : .hegota ≤ fork →
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
-    {e : ForkChoiceError}
-    (found : store.blockStates[signed.message.beaconBlockRoot]? = some state)
-    (data : validatePayloadData config sources signed.message.beaconBlockRoot
-      (state.latestExecutionPayloadBid gloas) = .ok ())
-    (verified : verifyExecutionPayloadEnvelope config checks sources.engine state gloas signed =
-      .ok ())
-    (failed : store.recordEnvelopeInclusionListSatisfaction sources signed.message.beaconBlockRoot
-      signed.message.payload = .error e) :
-    store.onExecutionPayloadEnvelope config checks sources gloas signed = .error e := by
-  simp [onExecutionPayloadEnvelope, not_known_of_fresh fresh, blockState_ok_iff.mpr found, data,
-    verified, failed, Except.mapError, bind, Except.bind]
-
-/-- From Heze: recording for a block that the store does not hold is an error. -/
-theorem recordPayloadInclusionListSatisfaction_of_unknown {sources : BlockSources preset fork}
-    {heze : .hegota ≤ fork} {root : Root} {payload : ExecutionPayload preset fork}
-    (missing : store.blocks[root]? = none) :
-    store.recordPayloadInclusionListSatisfaction sources heze root payload =
-      .error (.unknownBlock root) := by
-  simp [recordPayloadInclusionListSatisfaction, Store.block, missing, throw, throwThe,
-    MonadExceptOf.throw, bind, Except.bind]
-
-/-- From Heze: a block at slot 0 has no slot before it, so recording underflows. -/
-theorem recordPayloadInclusionListSatisfaction_of_zero {sources : BlockSources preset fork}
-    {heze : .hegota ≤ fork} {root : Root} {payload : ExecutionPayload preset fork}
-    {block : BeaconBlock preset fork} (found : store.blocks[root]? = some block)
-    (zero : block.slot = 0) :
-    store.recordPayloadInclusionListSatisfaction sources heze root payload =
-      .error (.arith (.underflow 0 1)) := by
-  simp [recordPayloadInclusionListSatisfaction, Store.block, found, zero, subChecked,
-    Except.mapError, bind, Except.bind, pure, Except.pure]
-
-/-- From Heze: an error of the walk to the dependent root of the slot before is the error. -/
-theorem recordPayloadInclusionListSatisfaction_of_dependent_error
-    {sources : BlockSources preset fork} {heze : .hegota ≤ fork} {root : Root}
-    {payload : ExecutionPayload preset fork} {block : BeaconBlock preset fork} {slot : Slot}
-    {e : ForkChoiceError} (found : store.blocks[root]? = some block)
-    (previous : subChecked block.slot 1 = .ok slot)
-    (failed : store.getShufflingDependentRoot root (computeEpochAtSlot preset slot) = .error e) :
-    store.recordPayloadInclusionListSatisfaction sources heze root payload = .error e := by
-  simp [recordPayloadInclusionListSatisfaction, Store.block, found, previous, failed,
-    Except.mapError, bind, Except.bind, pure, Except.pure]
-
-/-- From Heze: recording stores the answer of the execution layer for the block.
-
-The answer is on the payload and the timely transactions of the slot before the block.
-
-They are those of the dependent root of that slot, on the chain of the block. -/
-theorem recordPayloadInclusionListSatisfaction_of_ok {sources : BlockSources preset fork}
-    {heze : .hegota ≤ fork} {root : Root} {payload : ExecutionPayload preset fork}
-    {block : BeaconBlock preset fork} {slot : Slot} {dependentRoot : Root}
-    (found : store.blocks[root]? = some block) (previous : subChecked block.slot 1 = .ok slot)
-    (dependent : store.getShufflingDependentRoot root (computeEpochAtSlot preset slot) =
-      .ok dependentRoot) :
-    store.recordPayloadInclusionListSatisfaction sources heze root payload =
-      .ok { store with
-        payloadInclusionListSatisfaction := fun _ =>
-          (store.payloadInclusionListSatisfaction heze).insert root
-            (sources.inclusionListSatisfied payload
-              ((store.inclusionLists heze).transactions slot dependentRoot true)) } := by
-  simp [recordPayloadInclusionListSatisfaction, Store.block, found, previous, dependent,
-    Except.mapError, bind, Except.bind, pure, Except.pure]
+  simp [onExecutionPayloadEnvelope, blockState_ok_iff.mpr found, data, invalid, Except.mapError,
+    bind, Except.bind]
 
 /-- After an accepted envelope, the payload of its block counts as verified. -/
 theorem onExecutionPayloadEnvelope_verified {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
+    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset}
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
-    after.isPayloadVerified gloas signed.message.beaconBlockRoot = true := by
-  by_cases known : .hegota ≤ fork ∧
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = true
-  · rw [onExecutionPayloadEnvelope_of_known known.1 known.2, Except.ok.injEq] at accepted
-    exact accepted ▸ known.2
-  · obtain ⟨_, _, _, _, _, _, rfl⟩ :=
-      onExecutionPayloadEnvelope_ok (fun heze => by simpa [heze] using known) accepted
-    simp [isPayloadVerified]
+    after.isPayloadVerified signed.message.beaconBlockRoot = true := by
+  obtain ⟨_, _, _, _, rfl⟩ := onExecutionPayloadEnvelope_ok accepted
+  simp [isPayloadVerified]
 
 /-- After an accepted envelope, the verified payloads are those before and that of its block. -/
 theorem onExecutionPayloadEnvelope_isPayloadVerified_iff {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
+    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset}
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after)
     (root : Root) :
-    after.isPayloadVerified gloas root = true ↔
-      store.isPayloadVerified gloas root = true ∨ root = signed.message.beaconBlockRoot := by
-  by_cases known : .hegota ≤ fork ∧
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = true
-  · rw [onExecutionPayloadEnvelope_of_known known.1 known.2, Except.ok.injEq] at accepted
-    subst accepted
-    constructor
-    · exact .inl
-    · rintro (verified | rfl)
-      · exact verified
-      · exact known.2
-  · obtain ⟨_, _, _, _, recorded, record, rfl⟩ :=
-      onExecutionPayloadEnvelope_ok (fun heze => by simpa [heze] using known) accepted
-    obtain ⟨_, rfl⟩ := recordEnvelopeInclusionListSatisfaction_frame record
-    by_cases same : root = signed.message.beaconBlockRoot
-    · subst same
-      simp [isPayloadVerified, Std.TreeMap.contains_insert]
-    · simp [isPayloadVerified, Std.TreeMap.contains_insert, same, Ne.symm same]
+    after.isPayloadVerified root = true ↔
+      store.isPayloadVerified root = true ∨ root = signed.message.beaconBlockRoot := by
+  obtain ⟨_, _, _, _, rfl⟩ := onExecutionPayloadEnvelope_ok accepted
+  by_cases same : root = signed.message.beaconBlockRoot
+  · subst same
+    simp [isPayloadVerified, Std.TreeMap.contains_insert]
+  · simp [isPayloadVerified, Std.TreeMap.contains_insert, same, Ne.symm same]
 
-/-- From Heze: for a new payload, an accepted envelope stores the answer of the execution layer.
-
-The answer is for the payload and the timely transactions of the slot before its block.
-
-They are those of the dependent root of that slot, on the chain of the block. -/
-theorem onExecutionPayloadEnvelope_inclusionListSatisfied {checks : SignatureChecks}
-    {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork} (heze : .hegota ≤ fork)
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
-    -- The store holds no payload for this block yet.
-    (fresh : store.isPayloadVerified gloas signed.message.beaconBlockRoot = false)
-    (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
-    ∃ block slot dependentRoot, store.blocks[signed.message.beaconBlockRoot]? = some block ∧
-      subChecked block.slot 1 = .ok slot ∧
-      store.getShufflingDependentRoot signed.message.beaconBlockRoot
-        (computeEpochAtSlot preset slot) = .ok dependentRoot ∧
-      after.isPayloadInclusionListSatisfied heze signed.message.beaconBlockRoot =
-        .ok (sources.inclusionListSatisfied signed.message.payload
-          ((store.inclusionLists heze).transactions slot dependentRoot true)) := by
-  obtain ⟨_, _, _, _, recorded, record, rfl⟩ :=
-    onExecutionPayloadEnvelope_ok (fun _ => fresh) accepted
-  simp only
-    [recordEnvelopeInclusionListSatisfaction, heze, dite_true,
-      recordPayloadInclusionListSatisfaction, Store.block,
-    bind_ok_iff, mapError_ok_iff, pure, Except.pure, Except.ok.injEq] at record
-  obtain ⟨block, found, slot, sub, dependentRoot, dependent, rfl⟩ := record
-  refine ⟨block, slot, dependentRoot, ?_, sub, dependent, ?_⟩
-  · revert found
-    split <;> simp_all [throw, throwThe, MonadExceptOf.throw]
-  · simp [isPayloadInclusionListSatisfied, isPayloadVerified, pure, Except.pure]
-
-/-- From Heze: an inclusion list that passes its checks passed those of its sender.
-
-Its dependent block may fix the committee of its slot, and that block's state is known.
-
-In that state, advanced to the start of the lookahead, its sender sits on the committee.
-
-The sender signed it with its key in that state. -/
-theorem checkInclusionList_ok {checks : SignatureChecks} {signed : SignedInclusionList preset}
-    {timely : Bool} (passed : store.checkInclusionList config checks signed = .ok timely) :
-    ∃ dependentSlot start dependentState state committee,
-      computeShufflingDependentSlot preset (computeEpochAtSlot preset signed.message.slot) =
-        .ok dependentSlot ∧
-      store.isValidDependentRoot config signed.message.dependentRoot dependentSlot = .ok true ∧
-      store.blockStates[signed.message.dependentRoot]? = some dependentState ∧
-      computeShufflingLookaheadStartSlot preset (computeEpochAtSlot preset signed.message.slot) =
-        .ok start ∧
-      lookaheadState config checks dependentState start = .ok state ∧
-      getInclusionListCommittee state signed.message.slot = .ok committee ∧
-      signed.message.validatorIndex ∈ committee.toList ∧
-      isValidInclusionListSignature config state signed = .ok true := by
-  unfold checkInclusionList at passed
-  simp only [bind_ok_iff, mapError_ok_iff, ensure_ok_iff] at passed
-  obtain ⟨_, -, -, -, _, -, -, -, -, -, -, -, _, -, dependentState, held, dependentSlot, dependent,
-    -, -, possible, checked, -, rfl, start, started, state, advanced, committee, made, -, seated,
-    valid, signature, _, isValid, -⟩ := passed
-  subst isValid
-  exact ⟨dependentSlot, start, dependentState, state, committee, dependent, checked,
-    blockState_ok_iff.mp held, started, advanced, made, seated, signature⟩
-
-/-- From Heze: an accepted inclusion list passed its checks, and the store then keeps it.
-
-Nothing else in the store changes. -/
-theorem onInclusionList_ok {checks : SignatureChecks} (heze : .hegota ≤ fork)
-    {signed : SignedInclusionList preset} {after : Store preset fork}
-    (accepted : store.onInclusionList config checks heze signed = .ok after) :
-    ∃ timely, store.checkInclusionList config checks signed = .ok timely ∧
-      after = { store with inclusionLists := fun _ =>
-        (store.inclusionLists heze).processInclusionList signed timely } := by
-  unfold onInclusionList at accepted
-  simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq] at accepted
-  obtain ⟨timely, checked, rfl⟩ := accepted
-  exact ⟨timely, checked, rfl⟩
-
-/-- An accepted envelope changes at most the envelopes and the answers on the inclusion lists. -/
+/-- An accepted envelope changes at most the envelopes. -/
 theorem onExecutionPayloadEnvelope_changes {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
+    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset}
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
-    ∃ satisfaction payloads, after =
-      { store with payloadInclusionListSatisfaction := satisfaction, payloads := payloads } := by
-  by_cases known : .hegota ≤ fork ∧
-      store.isPayloadVerified gloas signed.message.beaconBlockRoot = true
-  · rw [onExecutionPayloadEnvelope_of_known known.1 known.2, Except.ok.injEq] at accepted
-    exact ⟨_, _, accepted.symm⟩
-  · obtain ⟨_, _, _, _, _, record, rfl⟩ :=
-      onExecutionPayloadEnvelope_ok (fun heze => by simpa [heze] using known) accepted
-    obtain ⟨_, rfl⟩ := recordEnvelopeInclusionListSatisfaction_frame record
-    exact ⟨_, _, rfl⟩
-
-/-- From Heze: the handler never changes the answer on the lists for a payload the store holds. -/
-theorem onExecutionPayloadEnvelope_isPayloadInclusionListSatisfied_of_known
-    {checks : SignatureChecks} {sources : BlockSources preset fork}
-    {gloas : .glamsterdam ≤ fork} (heze : .hegota ≤ fork)
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
-    {root : Root} (known : store.isPayloadVerified gloas root = true)
-    (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
-    after.isPayloadInclusionListSatisfied heze root =
-      store.isPayloadInclusionListSatisfied heze root := by
-  by_cases held : store.isPayloadVerified gloas signed.message.beaconBlockRoot = true
-  · rw [onExecutionPayloadEnvelope_of_known heze held, Except.ok.injEq] at accepted
-    rw [accepted]
-  -- An envelope for another payload records its answer at another root.
-  have other : signed.message.beaconBlockRoot ≠ root := fun same => held (same ▸ known)
-  obtain ⟨_, _, _, _, recorded, record, rfl⟩ :=
-    onExecutionPayloadEnvelope_ok (fun _ => by simpa using held) accepted
-  simp only
-    [recordEnvelopeInclusionListSatisfaction, heze, dite_true,
-      recordPayloadInclusionListSatisfaction, Store.block,
-    bind_ok_iff, mapError_ok_iff, pure, Except.pure, Except.ok.injEq] at record
-  obtain ⟨_, -, _, -, _, -, rfl⟩ := record
-  simp [isPayloadInclusionListSatisfied, isPayloadVerified, Std.TreeMap.getElem?_insert,
-    Std.TreeMap.contains_insert, other]
+    ∃ payloads, after = { store with payloads := payloads } := by
+  obtain ⟨_, _, _, _, rfl⟩ := onExecutionPayloadEnvelope_ok accepted
+  exact ⟨_, rfl⟩
 
 /-- An accepted envelope lowers no epoch, and keeps the blocks and their states. -/
 theorem onExecutionPayloadEnvelope_frame {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
+    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset}
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
     store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
       after.blockStates = store.blockStates := by
-  obtain ⟨_, _, rfl⟩ := onExecutionPayloadEnvelope_changes accepted
+  obtain ⟨_, rfl⟩ := onExecutionPayloadEnvelope_changes accepted
   exact ⟨CheckpointsAdvance.refl _, rfl, rfl⟩
 
-/-- From Heze: an accepted inclusion list lowers no epoch, and keeps the blocks and their states. -/
-theorem onInclusionList_frame {checks : SignatureChecks} {heze : .hegota ≤ fork}
-    {signed : SignedInclusionList preset} {after : Store preset fork}
-    (accepted : store.onInclusionList config checks heze signed = .ok after) :
-    store.CheckpointsAdvance after ∧ after.blocks = store.blocks ∧
-      after.blockStates = store.blockStates := by
-  obtain ⟨_, _, rfl⟩ := onInclusionList_ok heze accepted
-  exact ⟨CheckpointsAdvance.refl _, rfl, rfl⟩
+/-- After an accepted envelope, a child of its block at the same fork passes the parent check.
+
+The store must hold that block.
+
+The child passes even when it builds on the full payload of its parent. -/
+theorem validateParentPayload_of_onExecutionPayloadEnvelope {checks : SignatureChecks}
+    {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
+    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset}
+    {parent : ForkedBeaconBlock preset} {child : BeaconBlock preset fork}
+    (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after)
+    (held : store.blocks[signed.message.beaconBlockRoot]? = some parent)
+    (named : child.parentRoot = signed.message.beaconBlockRoot) :
+    after.validateParentPayload child = .ok () := by
+  apply (validateParentPayload_ok_iff gloas).mpr
+  refine ⟨parent, ?_, fun _ => ?_⟩
+  · rw [(onExecutionPayloadEnvelope_frame accepted).2.1, named]
+    exact held
+  · simpa only [named] using onExecutionPayloadEnvelope_verified accepted
 
 /-- From Gloas, an accepted envelope keeps the clock. -/
 theorem onExecutionPayloadEnvelope_sameClock {checks : SignatureChecks}
     {sources : BlockSources preset fork} {gloas : .glamsterdam ≤ fork}
-    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset fork}
+    {signed : SignedExecutionPayloadEnvelope preset fork} {after : Store preset}
     (accepted : store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after) :
     SameClock store after := by
-  obtain ⟨_, _, rfl⟩ := onExecutionPayloadEnvelope_changes accepted
-  exact ⟨rfl, rfl⟩
-
-/-- From Heze, an accepted inclusion list keeps the clock. -/
-theorem onInclusionList_sameClock {checks : SignatureChecks} {heze : .hegota ≤ fork}
-    {signed : SignedInclusionList preset} {after : Store preset fork}
-    (accepted : store.onInclusionList config checks heze signed = .ok after) :
-    SameClock store after := by
-  obtain ⟨_, _, rfl⟩ := onInclusionList_ok heze accepted
+  obtain ⟨_, rfl⟩ := onExecutionPayloadEnvelope_changes accepted
   exact ⟨rfl, rfl⟩
 
 /-- From Gloas: the rule for a possible dependent block, once the head is computed.
@@ -2532,13 +2751,14 @@ Such a block may fix the proposers of that slot.
 
 The rule fails exactly when the head fails. -/
 theorem isValidDependentRoot_ok_iff {root : Root} {dependentSlot : Slot} {possible : Bool} :
-    store.isValidDependentRoot config root dependentSlot = .ok possible ↔
-      ∃ head, store.getHead config = .ok head ∧
-        (possible = true ↔ root = head.root ∨ ∃ childRoot : Root, ∃ child : BeaconBlock preset fork,
+    store.isValidDependentRoot config fork root dependentSlot = .ok possible ↔
+      ∃ head, store.getHead config fork = .ok head ∧
+        (possible = true ↔ root = head.root ∨ ∃ childRoot : Root,
+          ∃ child : ForkedBeaconBlock preset,
           store.blocks[childRoot]? = some child ∧ child.parentRoot = root ∧
             dependentSlot < child.slot) := by
   unfold isValidDependentRoot
-  cases headOk : store.getHead config with
+  cases headOk : store.getHead config fork with
   | error e => simp [bind, Except.bind]
   | ok head =>
     simp only [bind, Except.bind, Except.ok.injEq, exists_eq_left']

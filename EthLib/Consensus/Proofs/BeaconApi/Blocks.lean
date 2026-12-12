@@ -36,23 +36,25 @@ open Base Cryptography.Kzg
 
 variable {preset : Preset} {fork : Fork}
 
-/-- The header of a signed block has the root of the block, and carries its signature. -/
+/-- The header of a signed block has the root of the block, and carries its signature.
+
+The signature is BLS before PQ, and leanXMSS from PQ. -/
 theorem signedHeader_root {block : SignedBeaconBlock preset fork}
-    {header : SignedBeaconBlockHeader} (computed : block.signedHeader = .ok header) :
+    {header : SignedBeaconBlockHeader fork} (computed : block.signedHeader = .ok header) :
     Serialization.Ssz.SszType.hashTreeRoot header.message = blockRoot block ∧
-      header.signature = block.signature := by
+      header.signature = block.signature ∧ header.xmssSignature = block.xmssSignature := by
   cases rooted : Serialization.Ssz.SszType.hashTreeRoot block.message.body with
   | error e => simp [SignedBeaconBlock.signedHeader, rooted, bind, Except.bind] at computed
   | ok bodyRoot =>
     simp [SignedBeaconBlock.signedHeader, rooted, bind, Except.bind, pure, Except.pure] at computed
     subst computed
-    exact ⟨BeaconBlock.hashTreeRoot_header rooted, rfl⟩
+    exact ⟨BeaconBlock.hashTreeRoot_header rooted, rfl, rfl⟩
 
 /-- From Bellatrix to Fulu, a signed block always has a blinded form. -/
 theorem blindedBlock_total (block : SignedBeaconBlock preset fork) (range : HasBuilderApi fork) :
     ∃ blinded, blindedBlock block range = .ok blinded := by
   obtain ⟨message, made⟩ := block.message.blind_total range
-  exact ⟨⟨message, block.signature⟩,
+  exact ⟨⟨message, block.signature range.lt_pq⟩,
     by simp [blindedBlock, made, bind, Except.bind, pure, Except.pure]⟩
 
 /-- From Bellatrix to Fulu, the blinded block has the root of its block, and its signature.
@@ -63,7 +65,7 @@ theorem blindedBlock_root [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat]
     {blinded : SignedBlindedBeaconBlock preset fork}
     (computed : blindedBlock block range = .ok blinded) :
     Serialization.Ssz.SszType.hashTreeRoot blinded.message = blockRoot block ∧
-      blinded.signature = block.signature := by
+      blinded.signature = block.signature range.lt_pq := by
   cases made : block.message.blind range with
   | error e => simp [blindedBlock, made, bind, Except.bind] at computed
   | ok body =>
@@ -216,24 +218,25 @@ theorem blobsOf_ok {block : SignedBeaconBlock preset fork} {blobs : List Blob}
   split at computed <;> simp_all
 
 /-- A known head is canonical: the ancestor of the head at its own slot is the head. -/
-theorem isCanonical_head {config : Config} {store : Store preset fork} {head : Root}
-    {block : BeaconBlock preset fork} (headIs : headRoot config store = some head)
-    (found : store.blocks[head]? = some block) : isCanonical config store head = true := by
-  have walk := Store.getAncestor_of_le (node := ⟨head, .pending⟩) found (UInt64.le_refl _)
+theorem isCanonical_head {config : Config} {store : Store preset} {head : Root}
+    {block : ForkedBeaconBlock preset} (headIs : headRoot config fork store = some head)
+    (found : store.blocks[head]? = some block) : isCanonical config fork store head = true := by
+  have walk :=
+    Store.getAncestor_of_le (fork := fork) (node := ⟨head, .pending⟩) found (UInt64.le_refl _)
   simp [isCanonical, found, headIs, blockAtSlot, walk, Except.toOption]
 
 /-- A block that the store does not hold is not canonical. -/
-theorem isCanonical_of_unknown {config : Config} {store : Store preset fork} {root : Root}
-    (unknown : store.blocks[root]? = none) : isCanonical config store root = false := by
+theorem isCanonical_of_unknown {config : Config} {store : Store preset} {root : Root}
+    (unknown : store.blocks[root]? = none) : isCanonical config fork store root = false := by
   simp [isCanonical, unknown]
 
 /-- The answer for a signed header carries that header, and the root of its message. -/
-theorem headerOf_ok {config : Config} {store : Store preset fork}
-    {header : SignedBeaconBlockHeader} {response : HeaderResponse}
+theorem headerOf_ok {config : Config} {store : Store preset}
+    {header : SignedBeaconBlockHeader fork} {response : HeaderResponse fork}
     (computed : headerOf config store header = .ok response) :
     response.header = header ∧
       Serialization.Ssz.SszType.hashTreeRoot header.message = .ok response.root ∧
-      response.canonical = isCanonical config store response.root := by
+      response.canonical = isCanonical config fork store response.root := by
   unfold headerOf at computed
   cases rooted : Serialization.Ssz.SszType.hashTreeRoot header.message with
   | error e => simp [rooted, Except.mapError, bind, Except.bind] at computed
@@ -243,26 +246,26 @@ theorem headerOf_ok {config : Config} {store : Store preset fork}
     exact ⟨rfl, rfl, rfl⟩
 
 /-- The header answer of a block has the root of the block. -/
-theorem headerOf_blockRoot {config : Config} {store : Store preset fork}
-    {block : SignedBeaconBlock preset fork} {header : SignedBeaconBlockHeader}
-    {response : HeaderResponse} (signed : block.signedHeader = .ok header)
+theorem headerOf_blockRoot {config : Config} {store : Store preset}
+    {block : SignedBeaconBlock preset fork} {header : SignedBeaconBlockHeader fork}
+    {response : HeaderResponse fork} (signed : block.signedHeader = .ok header)
     (computed : headerOf config store header = .ok response) :
     blockRoot block = .ok response.root := by
   rw [← (signedHeader_root signed).1]
   exact (headerOf_ok computed).2.1
 
 /-- The header answer of the head block says that the block is canonical. -/
-theorem headers_canonical_head {config : Config} {store : Store preset fork} {head : Root}
-    {block : BeaconBlock preset fork} (headIs : headRoot config store = some head)
-    (found : store.blocks[head]? = some block) {header : SignedBeaconBlockHeader}
-    {response : HeaderResponse} (computed : headerOf config store header = .ok response)
+theorem headers_canonical_head {config : Config} {store : Store preset} {head : Root}
+    {block : ForkedBeaconBlock preset} (headIs : headRoot config fork store = some head)
+    (found : store.blocks[head]? = some block) {header : SignedBeaconBlockHeader fork}
+    {response : HeaderResponse fork} (computed : headerOf config store header = .ok response)
     (rootIs : response.root = head) : response.canonical = true := by
   rw [(headerOf_ok computed).2.2, rootIs]
   exact isCanonical_head headIs found
 
 /-- Each selected header is one of the input, at the requested slot, with the requested parent. -/
-theorem selectHeaders_mem {headers : List SignedBeaconBlockHeader} {slot : Option Slot}
-    {parentRoot : Option Root} {header : SignedBeaconBlockHeader}
+theorem selectHeaders_mem {headers : List (SignedBeaconBlockHeader fork)} {slot : Option Slot}
+    {parentRoot : Option Root} {header : SignedBeaconBlockHeader fork}
     (mem : header ∈ selectHeaders headers slot parentRoot) :
     header ∈ headers ∧ (∀ s ∈ slot, header.message.slot = s) ∧
       ∀ parent ∈ parentRoot, header.message.parentRoot = parent := by
@@ -275,16 +278,16 @@ theorem selectHeaders_mem {headers : List SignedBeaconBlockHeader} {slot : Optio
     exact (by simpa using parentOk : parent = header.message.parentRoot).symm
 
 /-- Each entry of the headers answer is the answer for a held header that matches the filters. -/
-theorem headersOf_mem {config : Config} {store : Store preset fork}
-    {headers : List SignedBeaconBlockHeader} {slot : Option Slot} {parentRoot : Option Root}
-    {answers : List HeaderResponse}
+theorem headersOf_mem {config : Config} {store : Store preset}
+    {headers : List (SignedBeaconBlockHeader fork)} {slot : Option Slot} {parentRoot : Option Root}
+    {answers : List (HeaderResponse fork)}
     (computed : headersOf config store headers slot parentRoot = .ok answers)
-    {response : HeaderResponse} (mem : response ∈ answers) :
+    {response : HeaderResponse fork} (mem : response ∈ answers) :
     ∃ header ∈ headers, headerOf config store header = .ok response ∧
       (∀ s ∈ slot, header.message.slot = s) ∧
       ∀ parent ∈ parentRoot, header.message.parentRoot = parent := by
   unfold headersOf at computed
-  cases chosen : headersSlot config store slot parentRoot with
+  cases chosen : headersSlot config fork store slot parentRoot with
   | error e => simp [chosen, bind, Except.bind] at computed
   | ok slot' =>
     simp only [chosen, bind, Except.bind] at computed
@@ -297,10 +300,10 @@ theorem headersOf_mem {config : Config} {store : Store preset fork}
     exact slotOk s kept
 
 /-- Without a slot and a parent root, the headers endpoint filters on the slot of the head. -/
-theorem headersSlot_default {config : Config} {store : Store preset fork} {head : Root}
-    {block : BeaconBlock preset fork} (headIs : headRoot config store = some head)
+theorem headersSlot_default {config : Config} {store : Store preset} {head : Root}
+    {block : ForkedBeaconBlock preset} (headIs : headRoot config fork store = some head)
     (found : store.blocks[head]? = some block) :
-    headersSlot config store none none = .ok (some block.slot) := by
+    headersSlot config fork store none none = .ok (some block.slot) := by
   simp [headersSlot, headIs, found]
 
 /-- The selected sidecars are the request, in the order of the input. -/
@@ -337,13 +340,21 @@ theorem columnsResponse_before_fulu {sidecars : List (DataColumnSidecar preset f
   unfold columnsResponse
   simp only [notFulu, ↓reduceIte]
 
-/-- An envelope answer is the given envelope, whose message has the root of the stored one. -/
-theorem payloadEnvelopeOf_ok {store : Store preset fork} {root : Root}
+/-- A read of the store at one fork finds a value exactly when the store holds it at that fork. -/
+private theorem bind_get?_eq_some_iff {held : Option (ForkedExecutionPayloadEnvelope preset)}
+    {stored : ExecutionPayloadEnvelope preset fork} :
+    held.bind (·.get? fork) = some stored ↔ held = some ⟨fork, stored⟩ := by
+  cases held <;> simp [Forked.get?_eq_some_iff]
+
+/-- An envelope answer is the given envelope, whose message has the root of the stored one.
+
+The store holds that envelope at the fork of the given one. -/
+theorem payloadEnvelopeOf_ok {store : Store preset} {root : Root}
     {signed answer : SignedExecutionPayloadEnvelope preset fork}
     (computed : payloadEnvelopeOf store root signed = .ok answer) :
-    answer = signed ∧ ∃ (gloas : .glamsterdam ≤ fork)
+    answer = signed ∧ ∃ (_ : .glamsterdam ≤ fork)
       (stored : ExecutionPayloadEnvelope preset fork) (held : Root),
-        (store.payloads gloas)[root]? = some stored ∧
+        store.payloads[root]? = some ⟨fork, stored⟩ ∧
         Serialization.Ssz.SszType.hashTreeRoot stored = .ok held ∧
         Serialization.Ssz.SszType.hashTreeRoot signed.message = .ok held := by
   unfold payloadEnvelopeOf at computed
@@ -356,26 +367,38 @@ theorem payloadEnvelopeOf_ok {store : Store preset fork} {root : Root}
         split at computed
         · rename_i same
           cases computed
-          exact ⟨rfl, gloas, stored, held, found, heldIs, same ▸ givenIs⟩
+          exact ⟨rfl, gloas, stored, held, bind_get?_eq_some_iff.mp found, heldIs, same ▸ givenIs⟩
         · cases computed
       · cases computed
     · cases computed
   · cases computed
 
+/-- A held envelope of another fork than the given one gives the error with code 404. -/
+theorem payloadEnvelopeOf_of_otherFork {store : Store preset}
+    {root : Root} {signed : SignedExecutionPayloadEnvelope preset fork}
+    {held : ForkedExecutionPayloadEnvelope preset} (found : store.payloads[root]? = some held)
+    (other : held.fork ≠ fork) :
+    payloadEnvelopeOf store root signed = .error envelopeNotFound := by
+  by_cases gloas : .glamsterdam ≤ fork
+  · simp [payloadEnvelopeOf, gloas, found, Forked.get?_eq_none _ other]
+  · simp [payloadEnvelopeOf, gloas]
+
 /-- From Gloas, the envelope answer is the given envelope when the store holds its message.
 
 The two messages must have the same root. -/
-theorem payloadEnvelopeOf_of_stored {store : Store preset fork} {root : Root}
+theorem payloadEnvelopeOf_of_stored {store : Store preset}
+    {root : Root}
     {signed : SignedExecutionPayloadEnvelope preset fork} (gloas : .glamsterdam ≤ fork)
     {stored : ExecutionPayloadEnvelope preset fork} {held : Root}
-    (found : (store.payloads gloas)[root]? = some stored)
+    (found : store.payloads[root]? = some ⟨fork, stored⟩)
     (storedRoot : Serialization.Ssz.SszType.hashTreeRoot stored = .ok held)
     (givenRoot : Serialization.Ssz.SszType.hashTreeRoot signed.message = .ok held) :
     payloadEnvelopeOf store root signed = .ok signed := by
-  simp [payloadEnvelopeOf, gloas, found, storedRoot, givenRoot]
+  simp [payloadEnvelopeOf, gloas, found, storedRoot, givenRoot, Forked.get?_self]
 
 /-- Before Gloas, the envelope endpoint gives the error with code 404. -/
-theorem payloadEnvelopeOf_before_gloas {store : Store preset fork} {root : Root}
+theorem payloadEnvelopeOf_before_gloas {store : Store preset}
+    {root : Root}
     {signed : SignedExecutionPayloadEnvelope preset fork} (early : fork < .glamsterdam) :
     payloadEnvelopeOf store root signed = .error envelopeNotFound := by
   have notGloas : ¬ .glamsterdam ≤ fork := Nat.not_le.2 early

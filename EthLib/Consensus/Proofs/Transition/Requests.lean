@@ -416,6 +416,18 @@ theorem sameSizes_processWithdrawalRequest {electra : .pectra ≤ fork} {request
     | exact sameSizes_initiateValidatorExit (liftAccessor_ok.mp computed)
     | exact sameSizes_requestPartialWithdrawal computed
 
+/-- From PQ: a voluntary exit request keeps the sizes of the registry and the balances. -/
+theorem sameSizes_processVoluntaryExitRequest {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (computed : processVoluntaryExitRequest config state pq request = .ok after) :
+    SameSizes state after := by
+  unfold processVoluntaryExitRequest at computed
+  simp only [bind, Except.bind, pure, Except.pure] at computed
+  repeat' split at computed
+  all_goals first
+    | (cases computed; done)
+    | (cases computed; exact SameSizes.refl _)
+    | exact sameSizes_initiateValidatorExit (liftAccessor_ok.mp computed)
+
 /-- The checked index of a position of the registry names the validator at that position. -/
 theorem getElem?_toNat_of_ofNatChecked {position : Fin state.validators.data.size}
     {index : ValidatorIndex}
@@ -450,12 +462,15 @@ structure ConsolidationRun (config : Config) (state : BeaconState preset fork)
   pendingOk : appendWithinLimit (written.pendingConsolidations electra) ⟨sourceIndex, targetIndex⟩ =
     .ok pending
 
-/-- From Electra: the state after queueing a consolidation, with the new queue. -/
+/-- From Electra: the state after queueing a consolidation, with the new queue.
+
+From Heze the PQ registration of the source goes too. -/
 abbrev ConsolidationRun.result {state : BeaconState preset fork} {electra : .pectra ≤ fork}
     {sourceIndex : ValidatorIndex} {source : Validator} {targetIndex : ValidatorIndex}
     (run : ConsolidationRun config state electra sourceIndex source targetIndex) :
     BeaconState preset fork :=
-  { run.written with pendingConsolidations := fun _ => run.pending }
+  removeValidatorPqRegistration { run.written with pendingConsolidations := fun _ => run.pending }
+    sourceIndex
 
 /-- From Electra: the steps of queueing a consolidation.
 
@@ -815,12 +830,9 @@ theorem balancesMatch_processOperations {checks : SignatureChecks}
     (keep _ fun _ _ _ ok => sameSizes_processVoluntaryExit ok) four exitsOk
   have six : BalancesMatch changed := by
     unfold processBlsToExecutionChanges at changesOk
-    split at changesOk
-    · rw [← Array.foldlM_toList] at changesOk
-      exact foldlM_ok_invariant BalancesMatch
-        (keep _ fun _ _ _ ok => sameSizes_processBlsToExecutionChange ok) five changesOk
-    · cases changesOk
-      exact five
+    rw [← Array.foldlM_toList] at changesOk
+    exact foldlM_ok_invariant BalancesMatch
+      (keep _ fun _ _ _ ok => sameSizes_processBlsToExecutionChange ok) five changesOk
   split at requestsOk
   · exact balancesMatch_of_sameSizes (sameSizes_processExecutionRequests requestsOk) six
   · cases requestsOk
@@ -949,6 +961,44 @@ theorem withdrawalRequest_cases {fork : Fork} {s t : BeaconState preset fork}
   (withdrawalRequest_cases_owed ok).imp_right <| Or.imp_right
     fun ⟨index, validator, owed, accepted, _, partialOk⟩ =>
       ⟨index, validator, owed, accepted, partialOk⟩
+
+/-- From PQ: the validator that a voluntary exit request makes exit.
+
+It is the first with the key of the request, and it may make a request.
+
+No partial withdrawal of it waits. -/
+structure VoluntaryExitAccepted (config : Config) (state : BeaconState preset fork)
+    (request : VoluntaryExitRequest) (index : ValidatorIndex) (validator : Validator) : Prop where
+  first : (findValidatorByPubkey state (requestPubkey request.pubkey)).map (·.val) =
+    some index.toNat
+  found : state.validators.data[index.toNat]? = some validator
+  allowed : canRequestWithdrawal config state validator = .ok true
+  idle : ∀ electra : .pectra ≤ fork, getPendingBalanceToWithdraw state electra index = .ok 0
+
+/-- A voluntary exit request either does nothing or makes an accepted validator exit. -/
+theorem voluntaryExitRequest_cases {fork : Fork} {s t : BeaconState preset fork}
+    {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (ok : processVoluntaryExitRequest config s pq request = .ok t) :
+    t = s ∨ ∃ index validator, VoluntaryExitAccepted config s request index validator ∧
+      initiateValidatorExit config s index = .ok t := by
+  have accepted {position : Fin s.validators.data.size} {index : ValidatorIndex}
+      (located : findValidatorByPubkey s (requestPubkey request.pubkey) = some position)
+      (checked : liftAccessor (liftArith (ofNatChecked position.val)) = .ok index)
+      (allowed : canRequestWithdrawal config s s.validators.data[position] = .ok true)
+      (idle : liftAccessor (getPendingBalanceToWithdraw s (Nat.le_trans (by decide) pq) index) =
+        .ok 0) :
+      VoluntaryExitAccepted config s request index s.validators.data[position] := by
+    have value := (ofNatChecked_ok_iff.mp (mapError_ok_iff.mp (liftAccessor_ok.mp checked))).2
+    exact ⟨by simp [located, value], getElem?_toNat_of_ofNatChecked checked, allowed,
+      fun _ => liftAccessor_ok.mp idle⟩
+  unfold processVoluntaryExitRequest at ok
+  simp only [bind, Except.bind, pure, Except.pure] at ok
+  repeat' split at ok
+  all_goals try first
+    | (cases ok; exact .inl rfl)
+    | (cases ok; done)
+  all_goals subst_vars
+  exact .inr ⟨_, _, accepted ‹_› ‹_› ‹_› ‹_›, liftAccessor_ok.mp ok⟩
 
 /-- Consolidation requests either do nothing, switch to compounding, or queue an accepted source. -/
 theorem consolidationRequest_cases {fork : Fork} {s t : BeaconState preset fork}

@@ -7,6 +7,7 @@ public import EthLib.Consensus.HonestAggregation
 public import EthLib.Consensus.Proofs.Accessors
 public import EthLib.Consensus.Proofs.Time
 public import EthLib.Cryptography.Proofs.Bls.SignaturesCorrect
+public import EthLib.Cryptography.Proofs.Xmss.Checks
 
 /-!
 # Proofs: the votes of an honest attester and their aggregates
@@ -22,9 +23,9 @@ It also covers the contribution of a sync subcommittee.
 
 namespace EthLib.Consensus
 
-open Base Uint64 Cryptography.Bls Serialization.Ssz
+open Base Uint64 Cryptography.Bls Serialization.Ssz Cryptography.Xmss
 
-variable {preset : Preset} {fork : Base.Fork}
+variable {preset : Preset} {fork : Base.Fork} {config : Config}
 
 /-! ## Attestation data -/
 
@@ -274,38 +275,43 @@ theorem blsAggregateSignatures_eq_error_iff {signatures : Array BLSSignature} {e
   | error other => simp [bind, Except.bind]
   | ok joint => simp [bind, Except.bind, pure, Except.pure]
 
-/-- Keys that signed a message, one for each attestation, give the signatures of those. -/
+/-- Keys that signed a message, one for each attestation, give the signatures of those.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem mapM_sign_eq_of_forall₂ {attestations : List (Attestation preset fork)}
-    {keys : List Signatures.SecretKey} {message : ByteArray}
+    {keys : List Signatures.SecretKey} {message : ByteArray} (before : fork < .pq)
     (signed : List.Forall₂ (fun attestation key =>
-      Signatures.sign key message = .ok attestation.signature) attestations keys) :
+      Signatures.sign key message = .ok (attestation.signature before)) attestations keys) :
     keys.mapM (fun key => Signatures.sign key message) =
-      .ok (attestations.map (·.signature)) :=
+      .ok (attestations.map (·.signature before)) :=
   List.mapM_eq_ok_iff_forall₂.mpr (List.forall₂_map_right_iff.mpr signed.flip)
 
 /-- Honest signatures of attestations on one message aggregate to a signature that verifies.
 
 Each attestation carries the signature of the message by its key, in the order of the keys.
 
-The signatures of the keys must not aggregate to the point at infinity. -/
+The signatures of the keys must not aggregate to the point at infinity.
+
+This holds before PQ, while attestations carry a BLS signature. -/
 theorem fastAggregateVerify_getAggregateSignature
     {attestations : List (Attestation preset fork)} {keys : List Signatures.SecretKey}
-    {message : ByteArray}
+    {message : ByteArray} (before : fork < .pq)
     (signed : List.Forall₂ (fun attestation key =>
-      Signatures.sign key message = .ok attestation.signature) attestations keys)
+      Signatures.sign key message = .ok (attestation.signature before)) attestations keys)
     (nonempty : keys ≠ []) (apart : Signatures.Apart keys message) :
-    ∃ signature, getAggregateSignature attestations = .ok (some signature) ∧
+    ∃ signature, getAggregateSignature before attestations = .ok (some signature) ∧
       Signatures.fastAggregateVerify (keys.map Signatures.skToPk).toArray message
         signature = true := by
   have keysSigned : List.Forall₂ (fun key signature =>
-      Signatures.sign key message = .ok signature) keys (attestations.map (·.signature)) :=
+      Signatures.sign key message = .ok signature) keys
+        (attestations.map (·.signature before)) :=
     List.forall₂_map_right_iff.mpr signed.flip
   -- Keys whose signatures are apart do not sum to zero.
   obtain ⟨signatures, signs, signature, aggregated, verifies⟩ :=
     Signatures.fastAggregateVerify_aggregate keys nonempty
       (Signatures.sum_ne_zero_of_apart nonempty apart) message
   -- Signing is a function, so the signatures of the keys are those of the attestations.
-  rw [mapM_sign_eq_of_forall₂ signed, Except.ok.injEq] at signs
+  rw [mapM_sign_eq_of_forall₂ before signed, Except.ok.injEq] at signs
   subst signs
   refine ⟨signature, ?_, verifies⟩
   rw [getAggregateSignature, blsAggregateSignatures_eq_ok_some_iff]
@@ -341,6 +347,22 @@ theorem committeeAttesters_ok {bits : Array Bool} {committee : Array ValidatorIn
   rw [ite_eq_right_iff.mpr (fun h => absurd h (by omega))]
   exact ⟨_, rfl⟩
 
+/-- Bits that test the member at each seat give the members that pass the test, in order. -/
+theorem committeeAttesters_ofFn (committee : Array ValidatorIndex)
+    (attests : ValidatorIndex → Bool) :
+    committeeAttesters (Array.ofFn fun seat : Fin committee.size => attests committee[seat]) 0
+      committee = .ok (committee.toList.filter attests) := by
+  unfold committeeAttesters
+  rw [ite_eq_right (by simp)]
+  congr 1
+  rw [List.filterMap_congr (g := (fun member => if attests member then some member else none) ∘
+      Prod.fst) fun pair listed => by
+    obtain ⟨inside, read⟩ := List.getElem?_eq_some_iff.mp (List.mem_zipIdx_iff_getElem?.mp listed)
+    simp only [Array.length_toList] at inside
+    simp [Array.getD_eq_getD_getElem?, inside, ← read]]
+  rw [← List.filterMap_map, List.zipIdx_map_fst, ← List.filterMap_eq_filter]
+  rfl
+
 /-- A strictly increasing list whose only member is an index is that index alone. -/
 theorem eq_singleton_of_pairwise_lt {indices : List ValidatorIndex} {only : ValidatorIndex}
     (increasing : indices.Pairwise (· < ·)) (members : ∀ index, index ∈ indices ↔ index = only) :
@@ -372,13 +394,14 @@ theorem constructAttestation_spec {config : Config} {state : BeaconState preset 
     {before : fork < .pectra} {data : AttestationData} {validatorIndex : ValidatorIndex}
     {key : Signatures.SecretKey} {attestation : Attestation preset fork}
     (built : constructAttestation config state before data validatorIndex key = .ok attestation) :
-    ∃ committee, getBeaconCommittee state data.slot data.index = .ok committee ∧
+    ∃ committee, getBeaconCommittee config state data.slot data.index = .ok committee ∧
       committee.idxOf validatorIndex < committee.size ∧
       attestation.aggregationBits.bits =
         Array.ofFn (fun seat : Fin committee.size =>
           decide (seat.val = committee.idxOf validatorIndex)) ∧
       attestation.data = data ∧
-      getAttestationSignature config state data key = .ok attestation.signature := by
+      getAttestationSignature config state data key =
+        .ok (attestation.signature (Nat.lt_trans before (by decide))) := by
   unfold constructAttestation at built
   obtain ⟨committee, committeeOk, built⟩ := bind_ok_iff.mp built
   rw [mapError_ok_iff] at committeeOk
@@ -399,7 +422,7 @@ theorem getAttestingIndices_constructAttestation {config : Config}
     {validatorIndex : ValidatorIndex} {key : Signatures.SecretKey}
     {attestation : Attestation preset fork}
     (built : constructAttestation config state before data validatorIndex key = .ok attestation) :
-    getAttestingIndices state attestation = .ok [validatorIndex] := by
+    getAttestingIndices config state attestation = .ok [validatorIndex] := by
   obtain ⟨committee, committeeOk, seated, bits, sameData, -⟩ := constructAttestation_spec built
   obtain ⟨attesters, attestersOk⟩ :=
     committeeAttesters_ok (bits := attestation.aggregationBits.bits) (committee := committee)
@@ -433,9 +456,9 @@ theorem getAttestingIndices_constructAttestation_getAttestationData {config : Co
     (made : getAttestationData state headRoot headSlot committeeIndex payloadStatus = .ok data)
     (built : constructAttestation config state before data validatorIndex key = .ok attestation) :
     attestation.data = data ∧
-      (∃ committee, getBeaconCommittee state state.slot committeeIndex = .ok committee ∧
+      (∃ committee, getBeaconCommittee config state state.slot committeeIndex = .ok committee ∧
         validatorIndex ∈ committee) ∧
-      getAttestingIndices state attestation = .ok [validatorIndex] := by
+      getAttestingIndices config state attestation = .ok [validatorIndex] := by
   obtain ⟨indexed, -, slot, -⟩ := getAttestationData_eq_ok_iff.mp made
   rw [attestationDataIndex_of_lt_pectra before, Except.ok.injEq] at indexed
   obtain ⟨committee, committeeOk, seated, -, sameData, -⟩ := constructAttestation_spec built
@@ -451,9 +474,9 @@ theorem mem_getAttestingIndices_of_lt_electra {state : BeaconState preset fork}
     (before : fork < .pectra) {attestation : Attestation preset fork}
     {committee : Array ValidatorIndex}
     (committeeOk :
-      getBeaconCommittee state attestation.data.slot attestation.data.index = .ok committee)
+      getBeaconCommittee config state attestation.data.slot attestation.data.index = .ok committee)
     (sized : attestation.aggregationBits.bits.size = committee.size) :
-    ∃ indices, getAttestingIndices state attestation = .ok indices ∧
+    ∃ indices, getAttestingIndices config state attestation = .ok indices ∧
       ∀ validatorIndex, validatorIndex ∈ indices ↔ ∃ (seat : Nat) (inside : seat < committee.size),
         committee[seat] = validatorIndex ∧
           attestation.aggregationBits.bits.getD seat false = true := by
@@ -476,16 +499,17 @@ It holds the data, and the aggregate of the signatures of those attestations. -/
 theorem constructAggregate_spec {state : BeaconState preset fork} {before : fork < .pectra}
     {data : AttestationData} {attestations : List (Attestation preset fork)}
     {aggregate : Attestation preset fork}
-    (built : constructAggregate state before data attestations = .ok aggregate) :
-    ∃ committee, getBeaconCommittee state data.slot data.index = .ok committee ∧
+    (built : constructAggregate config state before data attestations = .ok aggregate) :
+    ∃ committee, getBeaconCommittee config state data.slot data.index = .ok committee ∧
       attestations.filter (·.data = data) ≠ [] ∧
       (∀ attestation ∈ attestations.filter (·.data = data),
         attestation.aggregationBits.bits.size = committee.size) ∧
       aggregate.aggregationBits.bits = Array.ofFn (fun seat : Fin committee.size =>
         (attestations.filter (·.data = data)).any (·.aggregationBits.bits.getD seat.val false)) ∧
       aggregate.data = data ∧
-      getAggregateSignature (attestations.filter (·.data = data)) =
-        .ok (some aggregate.signature) := by
+      getAggregateSignature (Nat.lt_trans before (by decide))
+          (attestations.filter (·.data = data)) =
+        .ok (some (aggregate.signature (Nat.lt_trans before (by decide)))) := by
   unfold constructAggregate at built
   split at built
   · simp [throw, throwThe, MonadExceptOf.throw] at built
@@ -515,16 +539,17 @@ Each such attestation has attesters, and a validator attests the aggregate when 
 theorem mem_getAttestingIndices_constructAggregate {state : BeaconState preset fork}
     {before : fork < .pectra} {data : AttestationData}
     {attestations : List (Attestation preset fork)} {aggregate : Attestation preset fork}
-    (built : constructAggregate state before data attestations = .ok aggregate) :
-    ∃ indices, getAttestingIndices state aggregate = .ok indices ∧
+    (built : constructAggregate config state before data attestations = .ok aggregate) :
+    ∃ indices, getAttestingIndices config state aggregate = .ok indices ∧
       ∀ validatorIndex, validatorIndex ∈ indices ↔
         ∃ attestation ∈ attestations, attestation.data = data ∧
-          ∃ attesters, getAttestingIndices state attestation = .ok attesters ∧
+          ∃ attesters, getAttestingIndices config state attestation = .ok attesters ∧
             validatorIndex ∈ attesters := by
   obtain ⟨committee, committeeOk, -, sized, bits, sameData, -⟩ := constructAggregate_spec built
   -- Every attestation with the data reads the committee of the aggregate.
   have read : ∀ attestation : Attestation preset fork, attestation.data = data →
-      getBeaconCommittee state attestation.data.slot attestation.data.index = .ok committee :=
+      getBeaconCommittee config state attestation.data.slot attestation.data.index =
+        .ok committee :=
     fun attestation same => same ▸ committeeOk
   obtain ⟨indices, indicesOk, members⟩ := mem_getAttestingIndices_of_lt_electra before
     (read aggregate sameData) (by simp [bits])
@@ -562,17 +587,18 @@ When no attestation has the data, the third fault occurs, since an empty list ha
 theorem exists_constructAggregate_eq_error_iff {state : BeaconState preset fork}
     {before : fork < .pectra} {data : AttestationData}
     {attestations : List (Attestation preset fork)} :
-    (∃ fault, constructAggregate state before data attestations = .error fault) ↔
-      (∃ error, getBeaconCommittee state data.slot data.index = .error error) ∨
-        ∃ committee, getBeaconCommittee state data.slot data.index = .ok committee ∧
+    (∃ fault, constructAggregate config state before data attestations = .error fault) ↔
+      (∃ error, getBeaconCommittee config state data.slot data.index = .error error) ∨
+        ∃ committee, getBeaconCommittee config state data.slot data.index = .ok committee ∧
           ((∃ attestation ∈ attestations.filter (·.data = data),
               attestation.aggregationBits.bits.size ≠ committee.size) ∨
-            (∃ error, getAggregateSignature (attestations.filter (·.data = data)) =
-              .error error) ∨
-            getAggregateSignature (attestations.filter (·.data = data)) = .ok none) := by
+            (∃ error, getAggregateSignature (Nat.lt_trans before (by decide))
+              (attestations.filter (·.data = data)) = .error error) ∨
+            getAggregateSignature (Nat.lt_trans before (by decide))
+              (attestations.filter (·.data = data)) = .ok none) := by
   unfold constructAggregate
   generalize attestations.filter (·.data = data) = same
-  cases committeeOk : getBeaconCommittee state data.slot data.index with
+  cases committeeOk : getBeaconCommittee config state data.slot data.index with
   | error error =>
     refine iff_of_true ?_ (.inl ⟨error, rfl⟩)
     cases same <;> exact ⟨_, rfl⟩
@@ -592,7 +618,7 @@ theorem exists_constructAggregate_eq_error_iff {state : BeaconState preset fork}
           fun ⟨attestation, member, other⟩ => by
             simpa [other] using List.find?_eq_none.mp found attestation member
         simp only [sized, false_or]
-        cases getAggregateSignature (first :: rest) with
+        cases getAggregateSignature (Nat.lt_trans before (by decide)) (first :: rest) with
         | error error => simp
         | ok signature =>
           cases signature <;> simp [pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
@@ -674,29 +700,30 @@ The committee holds the attester of each single attestation with the data and th
 
 A bit of the aggregate is set at each seat whose member is the attester of one of them.
 
-The committee bits mark the index alone, and the aggregate holds the data and their signature. -/
+The committee bits mark the index alone, and the aggregate holds the data.
+
+Before PQ its signature is the aggregate of their BLS signatures; from PQ it has no signature. -/
 theorem constructAggregateOfSingleAttestations_spec {state : BeaconState preset fork}
-    {data : AttestationData} {committeeIndex : CommitteeIndex} {singles : List SingleAttestation}
+    {data : AttestationData} {committeeIndex : CommitteeIndex}
+    {singles : List (SingleAttestation fork)}
     {aggregate : Attestation preset fork}
-    (built : constructAggregateOfSingleAttestations state data committeeIndex singles =
+    (built : constructAggregateOfSingleAttestations config state data committeeIndex singles =
       .ok aggregate) :
-    committeeIndex < preset.MAX_COMMITTEES_PER_SLOT ∧
-    ∃ committee, getBeaconCommittee state data.slot committeeIndex = .ok committee ∧
-      (∀ single ∈ singles.filter (fun single =>
-          single.data = data ∧ single.committeeIndex = committeeIndex),
+    committeeIndex < maxCommitteesPerSlot preset fork ∧
+    ∃ committee, getBeaconCommittee config state data.slot committeeIndex = .ok committee ∧
+      (∀ single ∈ committeeSingles data committeeIndex singles,
         single.attesterIndex ∈ committee) ∧
       aggregate.aggregationBits.bits = Array.ofFn (fun seat : Fin committee.size =>
-        (singles.filter (fun single =>
-          single.data = data ∧ single.committeeIndex = committeeIndex)).any
+        (committeeSingles data committeeIndex singles).any
             (·.attesterIndex = committee[seat])) ∧
       aggregate.data = data ∧
       (∀ electra, aggregate.committeeBits electra =
-        ⟨Vector.ofFn fun index : Fin preset.MAX_COMMITTEES_PER_SLOT.toNat =>
+        ⟨Vector.ofFn fun index : Fin (maxCommitteesPerSlot preset fork).toNat =>
           index.val.toUInt64 == committeeIndex⟩) ∧
-      Signatures.aggregate ((singles.filter (fun single =>
-          single.data = data ∧ single.committeeIndex = committeeIndex)).map
-            (·.signature)).toArray =
-        .ok aggregate.signature := by
+      ∀ before : fork < .pq,
+        Signatures.aggregate ((committeeSingles data committeeIndex singles).map
+            (·.signature before)).toArray =
+        .ok (aggregate.signature before) := by
   unfold constructAggregateOfSingleAttestations at built
   split at built
   · rename_i inside
@@ -708,8 +735,19 @@ theorem constructAggregateOfSingleAttestations_spec {state : BeaconState preset 
     split at built
     · simp [throw, throwThe, MonadExceptOf.throw] at built
     rename_i found
+    have seated : ∀ single ∈ committeeSingles data committeeIndex singles,
+        single.attesterIndex ∈ committee := fun single member => by
+      simpa using List.find?_eq_none.mp found single member
     split at built
-    · obtain ⟨signature, signed, built⟩ := bind_ok_iff.mp built
+    · split at built
+      · -- From PQ the aggregate has no signature.
+        rename_i later
+        simp only [pure, Except.pure, Except.ok.injEq] at built
+        subst built
+        exact ⟨inside, committee, committeeOk, seated, rfl, rfl, fun _ => rfl,
+          fun before => absurd later (Nat.not_le_of_lt before)⟩
+      rename_i later
+      obtain ⟨signature, signed, built⟩ := bind_ok_iff.mp built
       -- At the point at infinity there is no aggregate.
       cases signature with
       | none => simp [throw, throwThe, MonadExceptOf.throw] at built
@@ -717,19 +755,16 @@ theorem constructAggregateOfSingleAttestations_spec {state : BeaconState preset 
       simp only [pure, Except.pure, Except.ok.injEq] at built
       subst built
       rw [mapError_ok_iff, blsAggregateSignatures_eq_ok_some_iff] at signed
-      refine ⟨inside, committee, committeeOk, fun single member => ?_, rfl, rfl, fun _ => rfl,
-        signed.1⟩
-      have seated := List.find?_eq_none.mp found single member
-      simpa using seated
+      exact ⟨inside, committee, committeeOk, seated, rfl, rfl, fun _ => rfl, fun _ => signed.1⟩
     · simp [throw, throwThe, MonadExceptOf.throw] at built
   · simp [throw, throwThe, MonadExceptOf.throw] at built
 
 /-- From Electra, the committee bits of the aggregate of single attestations name its committee. -/
 theorem getCommitteeIndices_constructAggregateOfSingleAttestations
     {state : BeaconState preset fork} {data : AttestationData} {committeeIndex : CommitteeIndex}
-    {singles : List SingleAttestation} {aggregate : Attestation preset fork}
+    {singles : List (SingleAttestation fork)} {aggregate : Attestation preset fork}
     (electra : .pectra ≤ fork)
-    (built : constructAggregateOfSingleAttestations state data committeeIndex singles =
+    (built : constructAggregateOfSingleAttestations config state data committeeIndex singles =
       .ok aggregate) :
     getCommitteeIndices (aggregate.committeeBits electra) = [committeeIndex] := by
   obtain ⟨inside, -, -, -, -, -, committeeBits, -⟩ :=
@@ -742,11 +777,11 @@ theorem getCommitteeIndices_constructAggregateOfSingleAttestations
 They are the attesters of the single attestations with the data and the committee index. -/
 theorem mem_getAttestingIndices_constructAggregateOfSingleAttestations
     {state : BeaconState preset fork} {data : AttestationData} {committeeIndex : CommitteeIndex}
-    {singles : List SingleAttestation} {aggregate : Attestation preset fork}
+    {singles : List (SingleAttestation fork)} {aggregate : Attestation preset fork}
     (electra : .pectra ≤ fork)
-    (built : constructAggregateOfSingleAttestations state data committeeIndex singles =
+    (built : constructAggregateOfSingleAttestations config state data committeeIndex singles =
       .ok aggregate) :
-    ∃ indices, getAttestingIndices state aggregate = .ok indices ∧
+    ∃ indices, getAttestingIndices config state aggregate = .ok indices ∧
       ∀ validatorIndex, validatorIndex ∈ indices ↔
         ∃ single ∈ singles, single.data = data ∧ single.committeeIndex = committeeIndex ∧
           single.attesterIndex = validatorIndex := by
@@ -766,95 +801,112 @@ theorem mem_getAttestingIndices_constructAggregateOfSingleAttestations
     constructor
     · rintro ⟨seat, inside, rfl, set⟩
       simp only [bits, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn, Nat.zero_add, inside,
-        ↓reduceDIte, Option.getD_some, List.any_eq_true, List.mem_filter, decide_eq_true_eq]
+        ↓reduceDIte, Option.getD_some, List.any_eq_true, committeeSingles, List.mem_filter,
+        decide_eq_true_eq]
         at set
       obtain ⟨single, ⟨member, sameSingle, sameIndex⟩, attester⟩ := set
       exact ⟨single, member, sameSingle, sameIndex, attester⟩
     · rintro ⟨single, member, sameSingle, sameIndex, rfl⟩
       obtain ⟨seat, inside, found⟩ :=
-        Array.mem_iff_getElem.mp (seated single (by simp [member, sameSingle, sameIndex]))
+        Array.mem_iff_getElem.mp (seated single
+          (by simp [committeeSingles, member, sameSingle, sameIndex]))
       refine ⟨seat, inside, found, ?_⟩
       simp only [bits, Array.getD_eq_getD_getElem?, Array.getElem?_ofFn, Nat.zero_add, inside,
-        ↓reduceDIte, Option.getD_some, List.any_eq_true, List.mem_filter, decide_eq_true_eq]
+        ↓reduceDIte, Option.getD_some, List.any_eq_true, committeeSingles, List.mem_filter,
+        decide_eq_true_eq]
       exact ⟨single, ⟨member, sameSingle, sameIndex⟩, found.symm⟩
 
-/-- Constructing the aggregate of single attestations fails exactly when one of five faults occurs.
+/-- Constructing the aggregate of single attestations fails exactly when one of six faults occurs.
 
 The committee index is not below the most committees a slot can have.
+
+No single attestation of the committee has the data.
 
 The committee has no value.
 
 A single attestation of the committee with the data has an attester outside the committee.
 
-Before Gloas, the committee has more members than the limit of an attestation.
+The committee has more members than the limit of an attestation.
 
-Aggregating the signatures of those single attestations fails, or gives the point at infinity.
+Before PQ, aggregating their signatures fails, or gives the point at infinity.
 
-When no such single attestation exists, the fifth fault occurs: an empty list has no aggregate. -/
+The fault of the aggregate reads the BLS signatures.
+
+So it comes with a proof that the fork is before PQ. -/
 theorem exists_constructAggregateOfSingleAttestations_eq_error_iff
     {state : BeaconState preset fork} {data : AttestationData} {committeeIndex : CommitteeIndex}
-    {singles : List SingleAttestation} :
-    (∃ fault, constructAggregateOfSingleAttestations state data committeeIndex singles =
+    {singles : List (SingleAttestation fork)} :
+    (∃ fault, constructAggregateOfSingleAttestations config state data committeeIndex singles =
       .error fault) ↔
-      preset.MAX_COMMITTEES_PER_SLOT ≤ committeeIndex ∨
-        (∃ error, getBeaconCommittee state data.slot committeeIndex = .error error) ∨
-        ∃ committee, getBeaconCommittee state data.slot committeeIndex = .ok committee ∧
-          ((∃ single ∈ singles.filter (fun single =>
-              single.data = data ∧ single.committeeIndex = committeeIndex),
+      maxCommitteesPerSlot preset fork ≤ committeeIndex ∨
+        committeeSingles data committeeIndex singles = [] ∨
+        (∃ error, getBeaconCommittee config state data.slot committeeIndex = .error error) ∨
+        ∃ committee, getBeaconCommittee config state data.slot committeeIndex = .ok committee ∧
+          ((∃ single ∈ committeeSingles data committeeIndex singles,
               single.attesterIndex ∉ committee) ∨
             maxAttesters preset fork < committee.size ∨
-            (∃ error, Signatures.aggregate ((singles.filter (fun single =>
-              single.data = data ∧ single.committeeIndex = committeeIndex)).map
-                (·.signature)).toArray = .error error) ∨
-            Signatures.aggregate ((singles.filter (fun single =>
-              single.data = data ∧ single.committeeIndex = committeeIndex)).map
-                (·.signature)).toArray = .ok Signatures.G2_POINT_AT_INFINITY) := by
+            (∃ before : fork < .pq, ∃ error,
+              Signatures.aggregate ((committeeSingles data committeeIndex singles).map
+                (·.signature before)).toArray = .error error) ∨
+            ∃ before : fork < .pq,
+              Signatures.aggregate ((committeeSingles data committeeIndex singles).map
+                (·.signature before)).toArray = .ok Signatures.G2_POINT_AT_INFINITY) := by
   unfold constructAggregateOfSingleAttestations
-  by_cases inside : committeeIndex < preset.MAX_COMMITTEES_PER_SLOT
+  by_cases inside : committeeIndex < maxCommitteesPerSlot preset fork
   swap
   · rw [dite_eq_right inside]
     exact iff_of_true ⟨_, rfl⟩ (.inl (UInt64.not_lt.mp inside))
   rw [dite_eq_left inside]
   simp only [UInt64.not_le.mpr inside, false_or]
-  generalize singles.filter (fun single =>
-    single.data = data ∧ single.committeeIndex = committeeIndex) = same
-  cases committeeOk : getBeaconCommittee state data.slot committeeIndex with
+  generalize committeeSingles data committeeIndex singles = same
+  by_cases empty : same = []
+  · subst empty
+    exact iff_of_true ⟨_, rfl⟩ (.inl rfl)
+  simp only [empty, false_or]
+  have notEmpty : same.isEmpty = false := by simpa using empty
+  simp only [notEmpty, Bool.false_eq_true, ↓reduceIte]
+  cases committeeOk : getBeaconCommittee config state data.slot committeeIndex with
   | error error =>
-    refine iff_of_true ?_ (.inl ⟨error, rfl⟩)
-    split <;> exact ⟨_, rfl⟩
+    exact iff_of_true ⟨_, rfl⟩ (.inl ⟨error, rfl⟩)
   | ok committee =>
     simp only [reduceCtorEq, exists_false, Except.ok.injEq, exists_eq_left', false_or]
+    dsimp only [Except.mapError, bind, Except.bind]
     split
-    · rename_i empty
-      have nil : same = [] := List.isEmpty_iff.mp empty
-      subst nil
-      exact iff_of_true ⟨_, rfl⟩ (.inr (.inr (.inl ⟨_, rfl⟩)))
-    · dsimp only [Except.mapError, bind, Except.bind]
+    · rename_i other found
+      exact iff_of_true ⟨_, rfl⟩ (.inl ⟨other, List.mem_of_find?_eq_some found,
+        by simpa using List.find?_some found⟩)
+    · rename_i found
+      have seated : ¬ ∃ single ∈ same, single.attesterIndex ∉ committee :=
+        fun ⟨single, member, outside⟩ => by
+          simpa [outside] using List.find?_eq_none.mp found single member
+      simp only [seated, false_or]
       split
-      · rename_i other found
-        exact iff_of_true ⟨_, rfl⟩ (.inl ⟨other, List.mem_of_find?_eq_some found,
-          by simpa using List.find?_some found⟩)
-      · rename_i found
-        have seated : ¬ ∃ single ∈ same, single.attesterIndex ∉ committee :=
-          fun ⟨single, member, outside⟩ => by
-            simpa [outside] using List.find?_eq_none.mp found single member
-        simp only [seated, false_or]
-        split
-        · rename_i bound
-          have fits : ¬ maxAttesters preset fork < committee.size :=
-            fun above => Nat.not_le_of_lt above (by simpa using bound)
-          simp only [fits, false_or]
-          unfold blsAggregateSignatures
-          cases Signatures.aggregate (same.map (·.signature)).toArray with
-          | error error => simp [bind, Except.bind]
-          | ok joint =>
-            by_cases infinity : joint = Signatures.G2_POINT_AT_INFINITY <;>
-              simp [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw,
-                infinity]
-        · rename_i unbounded
-          have above : maxAttesters preset fork < committee.size :=
-            Nat.lt_of_not_le fun within => unbounded (by simpa using within)
-          exact iff_of_true ⟨_, rfl⟩ (.inl above)
+      · rename_i bound
+        have fits : ¬ maxAttesters preset fork < committee.size :=
+          fun above => Nat.not_le_of_lt above (by simpa using bound)
+        simp only [fits, false_or]
+        by_cases later : Fork.pq ≤ fork
+        · -- From PQ the aggregate is built.
+          rw [dite_eq_left later]
+          have never : ∀ before : fork < .pq, False := fun before =>
+            Nat.not_le_of_lt before later
+          simp only [pure, Except.pure, reduceCtorEq, exists_false, false_iff, not_or,
+            not_exists]
+          exact ⟨fun before => (never before).elim, fun before => (never before).elim⟩
+        have before : fork < .pq := Nat.lt_of_not_le later
+        rw [dite_eq_right later]
+        simp only [exists_prop_of_true before]
+        unfold blsAggregateSignatures
+        cases Signatures.aggregate (same.map (·.signature before)).toArray with
+        | error error => simp [bind, Except.bind]
+        | ok joint =>
+          by_cases infinity : joint = Signatures.G2_POINT_AT_INFINITY <;>
+            simp [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw,
+              infinity]
+      · rename_i unbounded
+        have above : maxAttesters preset fork < committee.size :=
+          Nat.lt_of_not_le fun within => unbounded (by simpa using within)
+        exact iff_of_true ⟨_, rfl⟩ (.inl above)
 
 /-! ## Sync committee contributions -/
 
@@ -913,5 +965,88 @@ theorem constructSyncCommitteeContribution_spec {state : BeaconState preset fork
       subst step
       exact ⟨validator.pubkey, message, entryMember, owned⟩
   · simp [throw, throwThe, MonadExceptOf.throw] at built
+
+/-- An aggregate of single attestations has at least one of them, for its committee and data. -/
+theorem committeeSingles_ne_nil_of_constructAggregateOfSingleAttestations
+    {state : BeaconState preset fork} {data : AttestationData} {committeeIndex : CommitteeIndex}
+    {singles : List (SingleAttestation fork)} {aggregate : Attestation preset fork}
+    (built : constructAggregateOfSingleAttestations config state data committeeIndex singles =
+      .ok aggregate) :
+    committeeSingles data committeeIndex singles ≠ [] := by
+  intro none
+  unfold constructAggregateOfSingleAttestations at built
+  split at built
+  · simp [none, throw, throwThe, MonadExceptOf.throw] at built
+  · simp [throw, throwThe, MonadExceptOf.throw] at built
+
+/-! ## The STARK proof of an aggregator -/
+
+/-- From PQ the STARK proof of an aggregator passes the check of the proof of its aggregate.
+
+When the aggregate covers one committee, it has one statement.
+
+The statement has a key.
+
+The signatures must be one for each key of that statement, in order, that the checks accept.
+
+The prover must prove the signatures it is given. -/
+theorem verifyAggregates_getAggregateStark {checks : XMSSChecks} {prover : XMSSProver}
+    {state : BeaconState preset fork} {aggregate : Attestation preset fork}
+    {signatures : Array XMSSSignature} {statement : XMSSAggregateStatement}
+    {proof : AttestationProof preset} (pq : .pq ≤ fork) (proves : prover.ProveCompleteOn checks)
+    (one : getAttestationStatements config state pq aggregate = .ok #[statement])
+    (keyed : statement.pubkeys ≠ #[])
+    (signed : List.Forall₂
+      (fun pubkey signature => checks.verify pubkey statement.message signature = true)
+      statement.pubkeys.toList signatures.toList)
+    (made : getAggregateStark config state pq prover aggregate signatures = .ok proof) :
+    checks.verifyAggregates #[statement] ⟨proof.data⟩ = true := by
+  unfold getAggregateStark at made
+  rw [one, mapError_ok_bind] at made
+  dsimp only at made
+  split at made
+  · simp only [pure, Except.pure, Except.ok.injEq] at made
+    subst made
+    exact proves #[statement] #[signatures] (by simp) (by simpa using keyed) (.cons signed .nil)
+  · simp [throw, throwThe, MonadExceptOf.throw] at made
+
+/-! ## Aggregators -/
+
+/-- From PQ, a validator aggregates for a committee exactly when its aggregation committee has it.
+
+The selection proof plays no part. -/
+theorem isAggregatorOf_of_pq_le {state : BeaconState preset fork} {slot : Slot}
+    {index : CommitteeIndex} {validatorIndex : ValidatorIndex}
+    {slotSignature : Until .pq fork BLSSignature} (pq : .pq ≤ fork) :
+    isAggregatorOf config state slot index validatorIndex slotSignature =
+      (getAggregationCommittee state pq slot index).map (·.data.contains validatorIndex) := by
+  simp only [isAggregatorOf, pq, ↓reduceDIte]
+  cases getAggregationCommittee state pq slot index <;> rfl
+
+/-- From PQ, an aggregator keeps its aggregate exactly when one received aggregate covers it.
+
+That aggregate has the same data and committee bits, and sets every bit that the aggregate sets.
+
+Each received aggregate is compared alone, never with the bits of the others. -/
+theorem shouldBroadcastAggregate_eq_false_iff {pq : .pq ≤ fork}
+    {aggregate : Attestation preset fork} {received : List (Attestation preset fork)} :
+    shouldBroadcastAggregate pq aggregate received = false ↔
+      ∃ other ∈ received, other.data = aggregate.data ∧
+        other.committeeBits (Nat.le_trans (by decide) pq) =
+          aggregate.committeeBits (Nat.le_trans (by decide) pq) ∧
+        isNonStrictSuperset [other.aggregationBits.bits.toList]
+          aggregate.aggregationBits.bits.toList = true := by
+  simp only [shouldBroadcastAggregate, Bool.not_eq_false', isNonStrictSuperset, List.any_eq_true,
+    List.mem_filterMap, List.any_cons, List.any_nil, Bool.or_false]
+  constructor
+  · rintro ⟨bits, ⟨other, mem, chosen⟩, covers⟩
+    split at chosen
+    · rename_i same
+      simp only [Option.some.injEq] at chosen
+      subst chosen
+      exact ⟨other, mem, same.1, same.2, covers⟩
+    · simp at chosen
+  · rintro ⟨other, mem, data, bits, covers⟩
+    exact ⟨_, ⟨other, mem, by simp [data, bits]⟩, covers⟩
 
 end EthLib.Consensus

@@ -202,9 +202,10 @@ theorem ActiveKept.getActiveValidatorIndices_eq {post : Base.Fork} {bound epoch 
   exact filterMap_congr fun index _ => by rw [kept epoch le index]
 
 /-- Two states with the same activity in an epoch have the same count of committees per slot. -/
-theorem ActiveKept.getCommitteeCountPerSlot_eq {post : Base.Fork} {bound epoch : Epoch}
+theorem ActiveKept.getCommitteeCountPerSlot_eq {post rulesFork : Base.Fork} {bound epoch : Epoch}
     {other : BeaconState preset post} (kept : ActiveKept bound state other) (le : epoch ≤ bound) :
-    getCommitteeCountPerSlot other epoch = getCommitteeCountPerSlot state epoch := by
+    getCommitteeCountPerSlot config other epoch rulesFork =
+      getCommitteeCountPerSlot config state epoch rulesFork := by
   rw [getCommitteeCountPerSlot, getCommitteeCountPerSlot, kept.getActiveValidatorIndices_eq le]
 
 /-- Every active position of a registry fits in 64 bits, read by position or by activity. -/
@@ -246,42 +247,46 @@ def MixesKeptBut {post : Base.Fork} (written : Epoch) (state : BeaconState prese
       readCircular after.randaoMixes.elements epoch = readCircular state.randaoMixes.elements epoch
 
 /-- The beacon committees of the slots of an epoch are the same in two states. -/
-def CommitteesKept {post : Base.Fork} (epoch : Epoch) (state : BeaconState preset fork)
-    (after : BeaconState preset post) : Prop :=
+def CommitteesKept (config : Config) {post : Base.Fork} (epoch : Epoch)
+    (state : BeaconState preset fork) (after : BeaconState preset post) : Prop :=
   ∀ slot index, computeEpochAtSlot preset slot = epoch →
-    getBeaconCommittee after slot index = getBeaconCommittee state slot index
+    getBeaconCommittee config after slot index = getBeaconCommittee config state slot index
 
 theorem CommitteesKept.refl (epoch : Epoch) (state : BeaconState preset fork) :
-    CommitteesKept epoch state state :=
+    CommitteesKept config epoch state state :=
   fun _ _ _ => rfl
 
 theorem CommitteesKept.trans {middle last : Base.Fork} {epoch : Epoch}
     {first : BeaconState preset fork} {second : BeaconState preset middle}
-    {third : BeaconState preset last} (one : CommitteesKept epoch first second)
-    (two : CommitteesKept epoch second third) : CommitteesKept epoch first third :=
+    {third : BeaconState preset last} (one : CommitteesKept config epoch first second)
+    (two : CommitteesKept config epoch second third) : CommitteesKept config epoch first third :=
   fun slot index inside => (two slot index inside).trans (one slot index inside)
 
 /-- Two states with the same active indices and attester seed of an epoch agree on its committees.
--/
+
+The two forks must be on the same side of PQ. -/
 theorem CommitteesKept.of_seed {post : Base.Fork} {other : BeaconState preset post}
-    {epoch : Epoch}
+    {epoch : Epoch} (pq : .pq ≤ post ↔ .pq ≤ fork)
     (active : getActiveValidatorIndices other epoch = getActiveValidatorIndices state epoch)
     (checked : getActiveValidatorIndicesChecked other epoch =
       getActiveValidatorIndicesChecked state epoch)
     (seed :
       getSeed other epoch DOMAIN_BEACON_ATTESTER = getSeed state epoch DOMAIN_BEACON_ATTESTER) :
-    CommitteesKept epoch state other := by
+    CommitteesKept config epoch state other := by
   intro slot index inside
-  unfold getBeaconCommittee attesterShuffle getCommitteeCountPerSlot
+  unfold getBeaconCommittee attesterShuffle getCommitteeCountPerSlot committeeCountOf
   subst inside
-  simp only [active, checked, seed]
+  simp only [active, checked, seed, pq]
 
-/-- Two states with the same registry and the same RANDAO mixes have the same committees. -/
+/-- Two states with the same registry and the same RANDAO mixes have the same committees.
+
+The two forks must be on the same side of PQ. -/
 theorem CommitteesKept.of_eq {post : Base.Fork} {other : BeaconState preset post}
+    (pq : .pq ≤ post ↔ .pq ≤ fork)
     (validators : other.validators.data = state.validators.data)
     (mixes : other.randaoMixes.elements = state.randaoMixes.elements) (epoch : Epoch) :
-    CommitteesKept epoch state other :=
-  CommitteesKept.of_seed (by unfold getActiveValidatorIndices; rw [validators])
+    CommitteesKept config epoch state other :=
+  CommitteesKept.of_seed pq (by unfold getActiveValidatorIndices; rw [validators])
     (by unfold getActiveValidatorIndicesChecked; rw [validators])
     (by unfold getSeed getRandaoMix; rw [mixes])
 
@@ -292,13 +297,13 @@ The committees of the epoch of the slot, and their count per slot, are the same 
 The target is the epoch of the slot, so the walk reads the count of that epoch. -/
 theorem CommitteesKept.attestationCommitteesSize {other : BeaconState preset fork}
     {data : AttestationData}
-    (kept : CommitteesKept (computeEpochAtSlot preset data.slot) state other)
-    (count : getCommitteeCountPerSlot other (computeEpochAtSlot preset data.slot) =
-      getCommitteeCountPerSlot state (computeEpochAtSlot preset data.slot))
+    (kept : CommitteesKept config (computeEpochAtSlot preset data.slot) state other)
+    (count : getCommitteeCountPerSlot config other (computeEpochAtSlot preset data.slot) =
+      getCommitteeCountPerSlot config state (computeEpochAtSlot preset data.slot))
     (slotEpoch : data.target.epoch = computeEpochAtSlot preset data.slot) (bits : Array Bool) :
     ∀ {committees : List CommitteeIndex} {offset size : Nat},
-      attestationCommitteesSize state data bits committees offset = .ok size →
-        attestationCommitteesSize other data bits committees offset = .ok size
+      attestationCommitteesSize config state data bits fork committees offset = .ok size →
+        attestationCommitteesSize config other data bits fork committees offset = .ok size
   | [], _, _, walked => walked
   | index :: rest, offset, size, walked => by
     rw [attestationCommitteesSize_cons] at walked ⊢
@@ -308,11 +313,11 @@ theorem CommitteesKept.attestationCommitteesSize {other : BeaconState preset for
     obtain ⟨committee, committeeOk, walked⟩ := bind_ok_iff.mp walked
     have read := liftAccessor_ok.mp committeeOk
     -- The other state reads the same committee, from a shuffle that checked its count.
-    have readOther : getBeaconCommittee other data.slot index = .ok committee := by
+    have readOther : getBeaconCommittee config other data.slot index = .ok committee := by
       rw [kept data.slot index rfl]
       exact read
     obtain ⟨active, shuffled, shuffleOk⟩ := attesterShuffle_ok_of_getBeaconCommittee readOther
-    have countOther := getCommitteeCountPerSlotChecked_of_attesterShuffle shuffleOk
+    have countOther := getCommitteeCountPerSlotChecked_of_attesterShuffle (config := config) shuffleOk
     rw [← slotEpoch] at countOther count
     obtain ⟨attesters, attestersOk, walked⟩ := bind_ok_iff.mp walked
     obtain ⟨some, walked⟩ := bind_unit_ok_iff.mp walked
@@ -329,13 +334,14 @@ theorem CommitteesKept.attestationCommitteesSize {other : BeaconState preset for
 The committees of the epoch of its slot, and their count per slot, are the same in both states. -/
 theorem CommitteesKept.checkAttestationCommittees (electra : .pectra ≤ fork)
     {other : BeaconState preset fork} {attestation : Attestation preset fork}
-    (kept : CommitteesKept (computeEpochAtSlot preset attestation.data.slot) state other)
-    (count : getCommitteeCountPerSlot other (computeEpochAtSlot preset attestation.data.slot) =
-      getCommitteeCountPerSlot state (computeEpochAtSlot preset attestation.data.slot))
+    (kept : CommitteesKept config (computeEpochAtSlot preset attestation.data.slot) state other)
+    (count :
+      getCommitteeCountPerSlot config other (computeEpochAtSlot preset attestation.data.slot) =
+        getCommitteeCountPerSlot config state (computeEpochAtSlot preset attestation.data.slot))
     -- The target is the epoch of the slot.
     (slotEpoch : attestation.data.target.epoch = computeEpochAtSlot preset attestation.data.slot)
-    (checked : checkAttestationCommittees state attestation = .ok ()) :
-    checkAttestationCommittees other attestation = .ok () := by
+    (checked : checkAttestationCommittees config state attestation = .ok ()) :
+    checkAttestationCommittees config other attestation = .ok () := by
   obtain ⟨index, walked⟩ := (checkAttestationCommittees_eq_ok_iff_of_electra electra).mp checked
   exact (checkAttestationCommittees_eq_ok_iff_of_electra electra).mpr
     ⟨index, kept.attestationCommitteesSize count slotEpoch _ walked⟩
@@ -399,14 +405,16 @@ They agree on activity in each epoch up to that one.
 
 Their RANDAO mixes differ at most at one position, of that epoch or of the next one.
 
-There must be more than `MIN_SEED_LOOKAHEAD + 2` epochs of mixes. -/
+There must be more than `MIN_SEED_LOOKAHEAD + 2` epochs of mixes.
+
+The two forks must be on the same side of PQ. -/
 theorem CommitteesKept.of_activeKept {post : Base.Fork} {other : BeaconState preset post}
-    {epoch written : Epoch}
+    {epoch written : Epoch} (pq : .pq ≤ post ↔ .pq ≤ fork)
     (apart : preset.MIN_SEED_LOOKAHEAD.toNat + 2 < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     (active : ActiveKept epoch state other) (mixes : MixesKeptBut written state other)
     (low : epoch ≤ written) (high : written.toNat ≤ epoch.toNat + 1) :
-    CommitteesKept epoch state other :=
-  CommitteesKept.of_seed (active.getActiveValidatorIndices_eq (UInt64.le_refl _))
+    CommitteesKept config epoch state other :=
+  CommitteesKept.of_seed pq (active.getActiveValidatorIndices_eq (UInt64.le_refl _))
     (active.getActiveValidatorIndicesChecked_eq (UInt64.le_refl _))
     (getSeed_eq_of_mixesKeptBut apart mixes low high _)
 
@@ -423,7 +431,8 @@ theorem getAttestingIndices_eq_of_seed {other : BeaconState preset fork}
     (seed : getSeed other (computeEpochAtSlot preset attestation.data.slot)
         DOMAIN_BEACON_ATTESTER =
       getSeed state (computeEpochAtSlot preset attestation.data.slot) DOMAIN_BEACON_ATTESTER) :
-    getAttestingIndices other attestation = getAttestingIndices state attestation := by
+    getAttestingIndices config other attestation =
+      getAttestingIndices config state attestation := by
   unfold getAttestingIndices attesterShuffle getCommitteeCountPerSlot
   simp only [active, checked, seed]
 
@@ -433,7 +442,7 @@ theorem getAttestingIndices_eq_of_eq {other : BeaconState preset fork}
     (validators : other.validators.data = state.validators.data)
     (mixes : other.randaoMixes.elements = state.randaoMixes.elements)
     (attestation : Attestation preset fork) :
-    getAttestingIndices other attestation = getAttestingIndices state attestation :=
+    getAttestingIndices config other attestation = getAttestingIndices config state attestation :=
   getAttestingIndices_eq_of_seed (by unfold getActiveValidatorIndices; rw [validators])
     (by unfold getActiveValidatorIndicesChecked; rw [validators])
     (by unfold getSeed getRandaoMix; rw [mixes])
@@ -452,7 +461,7 @@ theorem getAttestingIndices_eq_of_activeKept {other : BeaconState preset fork}
     (mixes : MixesKeptBut written state other)
     (low : computeEpochAtSlot preset attestation.data.slot ≤ written)
     (high : written.toNat ≤ (computeEpochAtSlot preset attestation.data.slot).toNat + 1) :
-    getAttestingIndices other attestation = getAttestingIndices state attestation :=
+    getAttestingIndices config other attestation = getAttestingIndices config state attestation :=
   getAttestingIndices_eq_of_seed (active.getActiveValidatorIndices_eq (UInt64.le_refl _))
     (active.getActiveValidatorIndicesChecked_eq (UInt64.le_refl _))
     (getSeed_eq_of_mixesKeptBut apart mixes low high _)
@@ -580,6 +589,16 @@ theorem exitEpochAndUpdateChurnAtFork_lt {exitBalance : Gwei} {queued : BeaconSt
       subst rest
       omega
 
+/-- The exit queue after the removal of a PQ registration gives a late enough exit epoch.
+
+It is after the current epoch plus `MAX_SEED_LOOKAHEAD`. -/
+theorem exitEpochAndUpdateChurnAtFork_lt_removed {exitBalance : Gwei}
+    {queued : BeaconState preset fork} {exitEpoch : Epoch} {index : ValidatorIndex}
+    (computed : exitEpochAndUpdateChurnAtFork config (removeValidatorPqRegistration state index)
+      exitBalance = .ok (queued, exitEpoch)) :
+    (getCurrentEpoch state).toNat + preset.MAX_SEED_LOOKAHEAD.toNat < exitEpoch.toNat :=
+  exitEpochAndUpdateChurnAtFork_lt (state := removeValidatorPqRegistration state index) computed
+
 /-! ## Steps that keep activity, the mixes and the pending attestations -/
 
 /-- Two states with the same RANDAO mixes and the same pending attestations. -/
@@ -657,7 +676,7 @@ private theorem keeps_initiateValidatorExit {index : ValidatorIndex}
   obtain ⟨validator, found, ⟨_, rfl⟩ | ⟨far, queued, exitEpoch, _, queue, _, set⟩⟩ :=
     initiateValidatorExit_ok computed
   · exact Keeps.refl _
-  have later := exitEpochAndUpdateChurnAtFork_lt queue
+  have later := exitEpochAndUpdateChurnAtFork_lt_removed queue
   obtain ⟨left, earliest, queuedEq⟩ := exitEpochAndUpdateChurnAtFork_eq queue
   have kept : Keeps state queued := by
     rw [queuedEq]
@@ -750,8 +769,7 @@ theorem mixesKeptBut_processRandao {body : BeaconBlockBody preset fork}
   obtain ⟨run, rfl⟩ := processRandao_eq computed
   intro other apart
   have plain := writeCircularRooted_elements state.randaoMixes (getCurrentEpoch state)
-    (Vector.zipWith (· ^^^ ·) run.mix
-      (Cryptography.Hash.Sha256.hash32 (Base.bytesOfVector body.randaoReveal)))
+    (body.mixReveal run.mix)
   rw [run.randaoMixesOk] at plain
   exact readCircular_writeCircular_of_ne plain.symm (Ne.symm apart)
 
@@ -762,7 +780,7 @@ private theorem pendingFrame_processRandao {body : BeaconBlockBody preset fork}
   obtain ⟨_, rfl⟩ := processRandao_eq computed
   exact ⟨frame, ActiveKept.of_validators rfl _, mixes, fun _ => rfl, fun _ => rfl⟩
 
-private theorem pendingFrame_processProposerSlashing {slashing : ProposerSlashing}
+private theorem pendingFrame_processProposerSlashing {slashing : ProposerSlashing _}
     (computed : processProposerSlashing config checks state slashing = .ok after) :
     PendingFrame state after := by
   have frame := frame_processProposerSlashing computed
@@ -787,11 +805,12 @@ private theorem pendingFrame_processAttesterSlashing {slashing : AttesterSlashin
 
 /-- A validator from a deposit is active in no epoch. -/
 theorem isActiveValidator_getValidatorFromDeposit {pubkey : Cryptography.Bls.BLSPubkey}
-    {withdrawalCredentials : Bytes32} {amount : Gwei} (epoch : Epoch) :
-    isActiveValidator (getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount)
-      epoch = false := by
+    {withdrawalCredentials : Bytes32} {amount : Gwei} {extras : DepositExtras} (epoch : Epoch) :
+    isActiveValidator (getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount
+      extras) epoch = false := by
   have farNat : FAR_FUTURE_EPOCH.toNat = 2 ^ 64 - 1 := rfl
   have bounded := epoch.toNat_lt
+  have exitBounded := extras.exitEpoch.toNat_lt
   simp only [getValidatorFromDeposit, isActiveValidator, UInt64.le_iff_toNat_le,
     UInt64.lt_iff_toNat_lt, farNat, Bool.and_eq_false_iff, decide_eq_false_iff_not]
   omega
@@ -801,7 +820,9 @@ theorem isActiveValidator_getValidatorFromDeposit {pubkey : Cryptography.Bls.BLS
 Its index is the size of the registry, so it replaces no validator. -/
 theorem activeStep_addValidatorToRegistry {pubkey : Cryptography.Bls.BLSPubkey}
     {withdrawalCredentials : Bytes32} {amount : Gwei}
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras =
+      .ok after) :
     ActiveStep state after := by
   have pushed := addValidatorToRegistry_validators_eq_push computed
   refine ⟨addValidatorToRegistry_slot computed, fun epoch _ position => ?_⟩
@@ -816,7 +837,9 @@ theorem activeStep_addValidatorToRegistry {pubkey : Cryptography.Bls.BLSPubkey}
 /-- A new validator is never active, so adding it keeps activity, mixes, attestations and slot. -/
 private theorem keeps_addValidatorToRegistry {pubkey : Cryptography.Bls.BLSPubkey}
     {withdrawalCredentials : Bytes32} {amount : Gwei}
-    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount = .ok after) :
+    {extras : DepositExtras}
+    (computed : addValidatorToRegistry state pubkey withdrawalCredentials amount extras =
+      .ok after) :
     Keeps state after := by
   have step := activeStep_addValidatorToRegistry computed
   obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok computed
@@ -886,8 +909,11 @@ theorem processBlock_pendingSplit (before : fork < .altair) {block : BeaconBlock
     ← Array.foldlM_toList] at operationsOk
   obtain ⟨_, _, _, _, _, proposersOk, _, attestersOk, attested, attestedOk, _, depositedOk, _,
     exitsOk, changed, changesOk, requestsOk⟩ := operationsOk
-  simp only [processBlsToExecutionChanges, notCapella, ↓reduceDIte, pure, Except.pure,
-    Except.ok.injEq] at changesOk requestsOk
+  rw [processBlsToExecutionChanges,
+    BeaconBlockBody.credentialChanges_of_not_during fun during => notCapella during.1]
+    at changesOk
+  simp only [Array.foldlM_empty, pure, Except.pure, Except.ok.injEq]
+    at changesOk requestsOk
   subst changesOk requestsOk
   have proposers := foldlM_ok_rel PendingFrame PendingFrame.refl PendingFrame.trans
     (fun _ _ _ ok => pendingFrame_processProposerSlashing ok) proposersOk
@@ -1102,7 +1128,8 @@ private theorem keeps_processHistoricalRootsUpdate {before : fork < .shapella}
     exact computed ▸ Keeps.refl _
 
 private theorem keeps_processJustificationAndFinalization
-    (computed : processJustificationAndFinalization state = .ok after) : Keeps state after := by
+    (computed : processJustificationAndFinalization config state =
+      .ok after) : Keeps state after := by
   obtain rfl | ⟨_, _, _, weighed⟩ := processJustificationAndFinalization_ok computed
   · exact Keeps.refl _
   · have rest := weighJustificationAndFinalization_frame weighed
@@ -1135,7 +1162,8 @@ theorem activeStep_slashValidator {slashedIndex : ValidatorIndex}
 
 /-- Justification and finalization keep the slot and activity. -/
 theorem activeStep_processJustificationAndFinalization
-    (computed : processJustificationAndFinalization state = .ok after) : ActiveStep state after :=
+    (computed : processJustificationAndFinalization config state =
+      .ok after) : ActiveStep state after :=
   (keeps_processJustificationAndFinalization computed).activeStep
 
 /-- The rewards and penalties of an epoch keep the slot and activity. -/

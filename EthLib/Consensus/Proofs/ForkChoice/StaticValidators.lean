@@ -52,11 +52,11 @@ structure StaticPair (J : Set ValidatorIndex) (ref state : BeaconState preset fo
 
 /-- Every state that a store holds, for a block or a checkpoint, agrees with the reference.
 
-So the assumption relates the reference state and each state that a store holds. -/
+So the assumption relates the reference state and each state that a store holds at its fork. -/
 def StaticStore (J : Set ValidatorIndex) (ref : BeaconState preset fork)
-    (store : Store preset fork) : Prop :=
-  (∀ (root : Root) state, store.blockStates[root]? = some state → StaticPair J ref state) ∧
-    ∀ (checkpoint : Checkpoint) state, store.checkpointStates[checkpoint]? = some state →
+    (store : Store preset) : Prop :=
+  (∀ (root : Root) state, store.blockStates[root]? = some ⟨fork, state⟩ → StaticPair J ref state) ∧
+    ∀ (checkpoint : Checkpoint) state, store.checkpointStates[checkpoint]? = some ⟨fork, state⟩ →
       StaticPair J ref state
 
 variable {J : Set ValidatorIndex} {ref state : BeaconState preset fork}
@@ -83,7 +83,7 @@ theorem stake_eq_of_staticPair (static : StaticPair J ref state) (S : Finset Val
 
 Each honest validator must be active and not slashed in the anchor state. -/
 theorem staticStore_getForkchoiceStore {config : Config} {anchorBlock : BeaconBlock preset fork}
-    {store : Store preset fork}
+    {store : Store preset}
     (made : getForkchoiceStore config state anchorBlock = .ok store)
     (honest : ∀ v ∈ J, ∃ validator, state.validators.data[v.toNat]? = some validator ∧
       validator.slashed = false ∧ isActiveValidator validator (getCurrentEpoch state) = true) :
@@ -106,15 +106,15 @@ theorem staticStore_getForkchoiceStore {config : Config} {anchorBlock : BeaconBl
 
 namespace Store
 
-variable {store : Store preset fork} {first second : BeaconState preset fork}
+variable {store : Store preset} {first second : BeaconState preset fork}
 
 /-- A supporter is a validator of the registry that is active, not slashed and counted. -/
 private theorem mem_supportersOf_iff {state : BeaconState preset fork} {node : ForkChoiceNode}
     {v : ValidatorIndex} (indexable : state.RegistryIndexable) :
-    v ∈ store.supportersOf state node ↔
+    v ∈ store.supportersOf fork state node ↔
       ∃ validator, state.validators.data[v.toNat]? = some validator ∧
       isActiveValidator validator (getCurrentEpoch state) = true ∧ validator.slashed = false ∧
-      store.voteCountsFor node v = true := by
+      store.voteCountsFor fork node v = true := by
   constructor
   · intro member
     have counts := voteCountsFor_of_mem_supportersOf member
@@ -138,10 +138,11 @@ theorem stake_honest_supportersOf_eq_of_staticPair [DecidablePred (· ∈ J)]
     (indexableFirst : first.RegistryIndexable) (indexableSecond : second.RegistryIndexable)
     (staticFirst : StaticPair J ref first) (staticSecond : StaticPair J ref second)
     (node : ForkChoiceNode) :
-    stake (fun v => balanceAt first v.toNat) {v ∈ store.supportersOf first node | v ∈ J} =
-      stake (fun v => balanceAt second v.toNat) {v ∈ store.supportersOf second node | v ∈ J} := by
-  have same : {v ∈ store.supportersOf first node | v ∈ J} =
-      {v ∈ store.supportersOf second node | v ∈ J} := by
+    stake (fun v => balanceAt first v.toNat) {v ∈ store.supportersOf fork first node | v ∈ J} =
+      stake (fun v => balanceAt second v.toNat)
+        {v ∈ store.supportersOf fork second node | v ∈ J} := by
+  have same : {v ∈ store.supportersOf fork first node | v ∈ J} =
+      {v ∈ store.supportersOf fork second node | v ∈ J} := by
     ext v
     simp only [Finset.mem_filter, and_congr_left_iff]
     intro hv
@@ -159,9 +160,9 @@ Each position of both registries must fit a 64-bit index. -/
 theorem stake_supportersOf_le_of_staticPair (indexable : state.RegistryIndexable)
     (indexableRef : ref.RegistryIndexable) (static : StaticPair J ref state)
     (node : ForkChoiceNode) :
-    stake (fun v => balanceAt state v.toNat) (store.supportersOf state node) ≤
-      stake (fun v => balanceAt ref v.toNat) (store.supportersOf ref node) := by
-  have subset : store.supportersOf state node ⊆ store.supportersOf ref node := by
+    stake (fun v => balanceAt state v.toNat) (store.supportersOf fork state node) ≤
+      stake (fun v => balanceAt ref v.toNat) (store.supportersOf fork ref node) := by
+  have subset : store.supportersOf fork state node ⊆ store.supportersOf fork ref node := by
     intro v member
     obtain ⟨validator, found, active, slashed, counts⟩ :=
       (mem_supportersOf_iff indexable).mp member
@@ -185,7 +186,7 @@ namespace Models.Network
 At all times, each state that the store of an honest validator holds agrees with the reference.
 
 This is the part of Assumption 1 of the paper that the proofs use, taken as a hypothesis. -/
-def Execution.Static {μ κ : Type*} {P : Protocol ValidatorIndex μ (Store preset fork) κ}
+def Execution.Static {μ κ : Type*} {P : Protocol ValidatorIndex μ (Store preset) κ}
     {J : Set ValidatorIndex} (ref : BeaconState preset fork) (e : Execution P J) : Prop :=
   ∀ n, ∀ u ∈ J, StaticStore J ref ((e.world n).state u)
 

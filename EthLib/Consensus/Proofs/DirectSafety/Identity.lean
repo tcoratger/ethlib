@@ -37,12 +37,20 @@ def effectiveWeight {fork : Fork} (state : BeaconState preset fork) (key : BLSPu
 
 /-- A vote of the run at an index is accepted under the key that the last state has there.
 
-The index is read in the registry of the run itself, before the block of the vote. -/
-theorem selected_vote_key {g a : ForkedBeaconState preset} (run : Run config checks g a)
+The index is read in the registry of the run itself, before the block of the vote.
+
+Each step that casts the vote must be on the side of PQ of the last state.
+
+The upgrade to PQ rewrites the key of every validator. -/
+theorem vote_key_of_uncrossed {g a : ForkedBeaconState preset} (run : Run config checks g a)
     (i : ValidatorIndex) (data : AttestationData)
     (v : Validator) (found : a.state.validators.data[i.toNat]? = some v)
-    (voted : (i, data) ∈ run.votes) : run.Accepted v.pubkey data := by
+    (voted : (i, data) ∈ run.votes)
+    (within : ∀ {u w : ForkedBeaconState preset} (step : Step config checks u w),
+      run.Contains step → (i, data) ∈ step.votes → PqUncrossed u.fork a.fork) :
+    run.Accepted v.pubkey data := by
   obtain ⟨before, after, step, member, vote⟩ := voted
+  have uncrossed := within step member vote
   have atStart : ∃ old, before.state.validators.data[i.toNat]? = some old := by
     cases step with
     | slot ok => exact False.elim vote
@@ -57,7 +65,7 @@ theorem selected_vote_key {g a : ForkedBeaconState preset} (run : Run config che
   obtain ⟨_, post, -⟩ := run.contains_split step member
   obtain ⟨current, currentFound, same⟩ := validators_getElem?_of_validatorKeys_prefix
     (validatorKeys_prefix_and_distinct_of_chainSteps
-      ((Run.nil.snoc step).append post).chainSteps).1 oldFound
+      ((Run.nil.snoc step).append post).chainSteps uncrossed).1 oldFound
   have equal : current = v := Option.some.inj (currentFound.symm.trans found)
   exact ⟨before, after, step, member, i, old, vote, oldFound, by simpa [equal] using same.symm⟩
 

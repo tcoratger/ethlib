@@ -114,7 +114,9 @@ private theorem activeSetChange_le_exitingBy {x y : ForkedBeaconState preset}
     Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early
   have withinX := BeaconState.registryWithinLimit_of_lt xEarly x.state
   have withinY := BeaconState.registryWithinLimit_of_lt early y.state
-  have lifecycle := tail.registryLifecycle
+  -- The run ends before Gloas, so it does not cross into PQ.
+  have yPq : y.fork < .pq := Nat.lt_trans early (by decide)
+  have lifecycle := tail.registryLifecycle (.inl yPq)
   have afterNat := UInt64.le_iff_toNat_le.mp after
   have notFarNat := UInt64.lt_iff_toNat_lt.mp notFar
   -- A validator of `x` keeps an assigned exit epoch and an assigned activation epoch at `y`.
@@ -168,7 +170,7 @@ private theorem activeSetChange_le_exitingBy {x y : ForkedBeaconState preset}
   have chargedStake : stake (fun i => balanceAt x.state i.toNat) Ch ≤
       ((tail.departureCharges.filter fun c => c.epoch ≤ e.toNat).map (·.amount)).sum +
         tail.departureDrop (· ≤ e.toNat) := by
-    refine tail.chargedExitStake_le (· ≤ e.toNat) (balanceAt x.state) Ch
+    refine tail.chargedExitStake_le yPq (· ≤ e.toNat) (balanceAt x.state) Ch
       fun i member => ?_
     obtain ⟨inLeft, notInh⟩ := Finset.mem_filter.mp member
     obtain ⟨inV, notA⟩ := Finset.mem_sdiff.mp inLeft

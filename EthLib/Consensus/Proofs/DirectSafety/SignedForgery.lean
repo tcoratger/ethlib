@@ -6,6 +6,10 @@ public import EthLib.Cryptography.Proofs.Bls.Security.MultiKeyBytes
 /-!
 # Proofs: a forged header call of two runs reduces to co-CDH
 
+The header calls here are the BLS calls, those of blocks before PQ.
+
+The assumption on the leanXMSS header calls, from PQ, has no reduction yet.
+
 A forger against `n` honest keys picks two runs from one state and one header call of them.
 
 It wins when the call names an honest key that never signed its message, and the check accepts.
@@ -170,6 +174,7 @@ noncomputable def hashChecks (H : ByteArray → G2Sub) : SignatureChecks where
   verify key message signature := byteVerify (bytesOfVector key.bytes)
       (bytesOfVector signature) (H message)
   fastAggregateVerify _ _ _ := false
+  xmss := .rejectAll
 
 /-- With the hash to `G2`, the single check is EthLib's. -/
 theorem hashChecks_hashPoint_verify :
@@ -259,6 +264,8 @@ theorem snd_map_twoRunsExperiment [NeZero n] (adversary : TwoRunsAdversary prese
     bind_map_left, StateT.run_bind, StateT.run_map, bind_pure_comp, map_bind, Functor.map_map]
 
 /-- **An accepted header call of two runs rarely forges one of `n` honest keys.**
+
+The call is a BLS call, of a block before PQ; leanXMSS calls have no such bound yet.
 
 This holds in the random oracle model, for a forger within `q >= 1` hash calls.
 

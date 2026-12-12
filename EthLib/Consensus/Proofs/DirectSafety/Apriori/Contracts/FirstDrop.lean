@@ -32,17 +32,70 @@ def Supported (_shared : Run config checks g x) (_tail : Run config checks x y) 
     MaxEffectiveBalancesAligned preset ∧ y.fork < .glamsterdam ∧
     (getCurrentEpoch y.state).toNat ≤ high + 1 ∧ aprioriGuardAt config x high
 
+/-- The PQ guard of a branch: a shared run, then a tail that does not cross into PQ.
+
+The upgrade to PQ rewrites the key of every validator, so the tail may not cross it.
+
+No two keys of the branch may derive one legacy key at that upgrade.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes.
+
+From PQ it assumes the delay for unregistered validators is at least the least withdrawal delay.
+
+From PQ it also assumes that each backlog of the shared run before PQ fits that delay. -/
+def PqGuard (shared : Run config checks g x) (tail : Run config checks x y) : Prop :=
+  PqUncrossed x.fork y.fork ∧ ¬ LegacyKeyCollision (shared.append tail).legacyKeys ∧
+    (.pq ≤ y.fork → config.WithdrawalDelaysOrdered) ∧
+    (.pq ≤ y.fork → shared.ConsolidationBacklogsBounded)
+
+/-- A branch that ends before PQ meets the PQ guard. -/
+theorem PqGuard.of_lt_pq {shared : Run config checks g x} {tail : Run config checks x y}
+    (early : y.fork < .pq) : PqGuard shared tail :=
+  ⟨.of_lt_pq early, (shared.append tail).not_legacyKeyCollision_of_lt_pq early,
+    fun late => absurd early (Nat.not_lt_of_le late),
+    fun late => absurd early (Nat.not_lt_of_le late)⟩
+
+/-- A branch meets the PQ guard from conditions on its shared run and the start of its tail.
+
+The tail does not cross into PQ, and no two keys of the shared run derive one legacy key.
+
+From PQ at the start of the tail, the delays are in order and the backlogs fit. -/
+theorem PqGuard.of_start {shared : Run config checks g x} {tail : Run config checks x y}
+    (within : PqUncrossed x.fork y.fork) (keys : ¬ LegacyKeyCollision shared.legacyKeys)
+    (delays : .pq ≤ x.fork → config.WithdrawalDelaysOrdered)
+    (backlog : .pq ≤ x.fork → shared.ConsolidationBacklogsBounded) : PqGuard shared tail :=
+  ⟨within, shared.not_legacyKeyCollision_append tail keys within,
+    fun late => delays (within.resolve_left (Nat.not_lt_of_le late)),
+    fun late => backlog (within.resolve_left (Nat.not_lt_of_le late))⟩
+
+/-- No two keys of the shared run of a guarded branch derive one legacy key. -/
+theorem PqGuard.sharedKeys {shared : Run config checks g x} {tail : Run config checks x y}
+    (guard : PqGuard shared tail) : ¬ LegacyKeyCollision shared.legacyKeys :=
+  shared.not_legacyKeyCollision_prefix tail guard.2.1
+
+/-- A run from the start of a guarded tail, with a run on to its end, is guarded. -/
+theorem PqGuard.before {z : ForkedBeaconState preset} {shared : Run config checks g x}
+    {tail : Run config checks x y} (guard : PqGuard shared tail) (pre : Run config checks x z)
+    (post : Run config checks z y) : PqGuard shared pre := by
+  have fork := fork_le_of_chainSteps post.chainSteps
+  have within := post.pqUncrossed_prefix guard.1
+  exact ⟨within, shared.not_legacyKeyCollision_append pre guard.sharedKeys within,
+    fun late => guard.2.2.1 (Nat.le_trans late fork),
+    fun late => guard.2.2.2 (Nat.le_trans late fork)⟩
+
 /-- A supported branch with the Gloas flag `gloas`.
 
 With the flag off, its end is before Gloas.
 
-From Gloas, the registry at its end has at most `2^40` keys, the flag of a builder index. -/
-def SupportedWith (gloas : Bool) (_shared : Run config checks g x) (_tail : Run config checks x y)
+From Gloas, the registry at its end has at most `2^40` keys, the flag of a builder index.
+
+It meets the PQ guard. -/
+def SupportedWith (gloas : Bool) (shared : Run config checks g x) (tail : Run config checks x y)
     (high : Nat) : Prop :=
   Genesis (config := config) (checks := checks) g ∧ Parameters preset ∧ CapOrder preset ∧
     MaxEffectiveBalancesAligned preset ∧ (gloas = false → y.fork < .glamsterdam) ∧
     (getCurrentEpoch y.state).toNat ≤ high + 1 ∧ aprioriGuardAtWith config gloas x high ∧
-    (.glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (.glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) ∧ PqGuard shared tail
 
 /-- A supported branch is a supported branch with the Gloas flag off. -/
 theorem Supported.toWith {shared : Run config checks g x} {tail : Run config checks x y}
@@ -50,7 +103,8 @@ theorem Supported.toWith {shared : Run config checks g x} {tail : Run config che
     SupportedWith false shared tail high :=
   ⟨supported.1, supported.2.1, supported.2.2.1, supported.2.2.2.1,
     fun _ => supported.2.2.2.2.1, supported.2.2.2.2.2.1, supported.2.2.2.2.2.2,
-    fun gloas => absurd supported.2.2.2.2.1 (Nat.not_lt_of_le gloas)⟩
+    fun gloas => absurd supported.2.2.2.2.1 (Nat.not_lt_of_le gloas),
+    .of_lt_pq (Nat.lt_trans supported.2.2.2.2.1 (by decide))⟩
 
 /-- A supported branch with the Gloas flag off is a supported branch. -/
 theorem SupportedWith.toSupported {shared : Run config checks g x} {tail : Run config checks x y}
@@ -58,6 +112,18 @@ theorem SupportedWith.toSupported {shared : Run config checks g x} {tail : Run c
     Supported shared tail high :=
   ⟨supported.1, supported.2.1, supported.2.2.1, supported.2.2.2.1, supported.2.2.2.2.1 rfl,
     supported.2.2.2.2.2.1, supported.2.2.2.2.2.2.1⟩
+
+/-- A supported branch meets the PQ guard. -/
+theorem SupportedWith.guard {gloas : Bool} {shared : Run config checks g x}
+    {tail : Run config checks x y} {high : Nat} (supported : SupportedWith gloas shared tail high) :
+    PqGuard shared tail :=
+  supported.2.2.2.2.2.2.2.2
+
+/-- The tail of a supported branch does not cross into PQ. -/
+theorem SupportedWith.within {gloas : Bool} {shared : Run config checks g x}
+    {tail : Run config checks x y} {high : Nat} (supported : SupportedWith gloas shared tail high) :
+    PqUncrossed x.fork y.fork :=
+  supported.guard.1
 
 /-- A prefix of a supported branch is supported, with the same flag. -/
 theorem SupportedWith.prefix {gloas : Bool} {z : ForkedBeaconState preset}
@@ -70,7 +136,8 @@ theorem SupportedWith.prefix {gloas : Bool} {z : ForkedBeaconState preset}
     fun off => Nat.lt_of_le_of_lt fork (supported.2.2.2.2.1 off),
     order.trans supported.2.2.2.2.2.1, supported.2.2.2.2.2.2.1,
     fun later => (registryGrows_of_chainSteps post.chainSteps).trans
-      (supported.2.2.2.2.2.2.2 (Nat.le_trans later fork))⟩
+      (supported.2.2.2.2.2.2.2.1 (Nat.le_trans later fork)),
+    supported.guard.before pre post⟩
 
 /-- Before Gloas the registry bound of a builder index holds vacuously. -/
 theorem registry_small_of_early (early : y.fork < .glamsterdam) :
@@ -160,6 +227,7 @@ private theorem floor_slot_before_update {g x m y : ForkedBeaconState preset}
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (ok : advanceSlotAcross config checks m = .ok y)
     (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed m.fork y.fork)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     {events : List (BalanceEvent preset)} (replayed : (Step.slot ok).balanceEvents = .ok events)
     (i : ValidatorIndex) (v u w : Validator)
@@ -204,11 +272,11 @@ private theorem floor_slot_before_update {g x m y : ForkedBeaconState preset}
   subst second
   simp only [List.append_nil] at split
   subst first
-  have sites := step.balanceEvents_sites_any_fork holds caps.compounding replayed
-  have slash := slot_delayed_slashing_nondebit pre ok caps holds delay replayed
+  have sites := step.balanceEvents_sites_any_fork within holds caps.compounding replayed
+  have slash := slot_delayed_slashing_nondebit pre ok within caps holds delay replayed
     i v u initial middle unslashed short
   obtain ⟨before, folded, nil, finish, debt, kept, used⟩ := FloorTrace.step_events step caps
-    small holds replayed i u w middle final high
+    small within holds replayed i u w middle final high
     (fun e member => (sites e member).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans endEpoch)
     (fun e member pending => by
       have bound := (sites e member).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 pending
@@ -237,6 +305,7 @@ theorem slot_update_deficit_resources {g x m y : ForkedBeaconState preset}
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (ok : advanceSlotAcross config checks m = .ok y)
     (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed m.fork y.fork)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     {prefixEvents events : List (BalanceEvent preset)}
     (replayed : (Step.slot ok).balanceEvents = .ok events)
@@ -268,7 +337,7 @@ theorem slot_update_deficit_resources {g x m y : ForkedBeaconState preset}
         ((prefixEvents ++ events).map (floorPenaltyDebit i.toNat)).sum +
         ((prefixEvents ++ events).map (floorPartialDebit i)).sum := by
   have holds := (run_justified_separated (shared.append pre) genesis).1
-  have count := floorSlash_step_bound (.slot ok) caps holds replayed
+  have count := floorSlash_step_bound (.slot ok) caps within holds replayed
     i.toNat u w located final
   have zero : events.countP (floorSlash i.toNat) = 0 := by
     simp only [clean, Bool.false_eq_true, ↓reduceIte] at count
@@ -276,7 +345,7 @@ theorem slot_update_deficit_resources {g x m y : ForkedBeaconState preset}
   have budget : (if account.slashedHigh.isSome then 1 else 0) +
       events.countP (floorSlash i.toNat) ≤ 1 := by simp [unmarked, zero]
   obtain ⟨before, actual, folded, actualOk, atBefore, exactDebt, sameHigh, used⟩ :=
-    floor_slot_before_update shared pre genesis caps ok small delay replayed i v u w
+    floor_slot_before_update shared pre genesis caps ok small within delay replayed i v u w
       initial located final unslashed short high endEpoch retained noCrossing trace balance
       budget capped
   have same : actual = advanced := Except.ok.inj (actualOk.symm.trans advanceOk)
@@ -358,8 +427,11 @@ theorem balanceEvents_eq_of_endpoint_le
     have first := order.trans one
     have second := order.trans two
     simp only [Run.balanceEvents, ih first second, first, second, ↓reduceIte]
+/-- A key active past the end of a run replays the run with the local horizon.
+
+Its exit stays above that horizon at each earlier state, since a run never raises an exit. -/
 theorem retained_local_replay
-    {i : Nat} (tail : Run config checks x y)
+    {i : Nat} (tail : Run config checks x y) (caps : CapOrder preset)
     (positive : 0 < (getCurrentEpoch y.state).toNat)
     (endpoint : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (replayed : tail.balanceEvents high = .ok events)
@@ -373,11 +445,11 @@ theorem retained_local_replay
   · rw [← balanceEvents_eq_of_endpoint_le tail endpoint (by omega)]
     exact replayed
   · intro m rest v found
-    have cutoff := prefix_exit_gt_of_endpoint rest v w found final active
+    have cutoff := prefix_exit_gt_of_endpoint rest caps v w found final active
     omega
 private theorem Stop.selected_local_replay
     {tail : Run config checks x y} (stop : Stop tail i)
-    (chosen : stop.charge = some c)
+    (chosen : stop.charge = some c) (caps : CapOrder preset)
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (endpoint : (getCurrentEpoch stop.state.state).toNat ≤ high + 1)
     (replayed : stop.pre.balanceEvents high = .ok events) :
@@ -389,7 +461,7 @@ private theorem Stop.selected_local_replay
   · rw [← balanceEvents_eq_of_endpoint_le stop.pre endpoint (by omega)]
     exact replayed
   · intro m rest v found
-    exact stop.selected_prefix_exit_gt chosen rest v found
+    exact stop.selected_prefix_exit_gt chosen rest caps v found
       (getCurrentEpoch_succ_lt_farFuture twoSlots stop.state.state)
 /-- The effective balance of a key reached from genesis is at most its largest. -/
 theorem effectiveAt_le_withdrawalMax (shared : Run config checks g x)
@@ -754,12 +826,13 @@ private def PotentialFloor {x y : ForkedBeaconState preset} (tail : Run config c
 
 /-- A slot step that crosses an epoch ends within the bands of hysteresis.
 
-It holds on one fork, or from Fulu through any later upgrade.
+It holds on one fork, or from Electra through any later upgrade before PQ.
 
 It assumes a positive increment within the upward band. -/
-private theorem hysteresis_of_crossing_slot_from_fulu {m n : ForkedBeaconState preset}
-    (ok : advanceSlotAcross config checks m = .ok n) (bands : preset.IncrementWithinUpwardBand)
-    (stable : n.fork ≤ m.fork ∨ .fusaka ≤ m.fork)
+theorem hysteresis_of_crossing_slot_from_electra {m n : ForkedBeaconState preset}
+    (ok : advanceSlotAcross config checks m = .ok n) (within : PqUncrossed m.fork n.fork)
+    (bands : preset.IncrementWithinUpwardBand)
+    (stable : n.fork ≤ m.fork ∨ .pectra ≤ m.fork)
     (crossing : (getCurrentEpoch m.state).toNat < (getCurrentEpoch n.state).toNat) :
     Hysteresis n.state := by
   -- This generalizes the shared crossing-slot lemma of the effective balances.
@@ -770,14 +843,13 @@ private theorem hysteresis_of_crossing_slot_from_fulu {m n : ForkedBeaconState p
     (by simpa only [getCurrentEpoch_toNat] using crossing)
   have slot : n.state.slot = next.slot := processUpgrades_slot upgraded
   have banded := hysteresis_of_advanceSlot bands advanced (slot ▸ boundary)
-  rcases stable with fixed | fulu
+  rcases stable with fixed | electra
   · obtain rfl := processUpgrades_eq_of_fork_le upgraded fixed
     exact banded
-  · have electra : Fork.pectra ≤ m.fork := Nat.le_trans (by decide) fulu
-    have target : Fork.pectra ≤ n.fork := Nat.le_trans electra
+  · have target : Fork.pectra ≤ n.fork := Nat.le_trans electra
       (processUpgrades_fork_le (forked := ⟨m.fork, next⟩) upgraded)
     obtain ⟨validators, balances, -⟩ :=
-      processUpgrades_retained_data (s := ⟨m.fork, next⟩) electra upgraded target
+      processUpgrades_retained_data (s := ⟨m.fork, next⟩) electra within upgraded target
     exact banded.of_data validators balances fun _ => by
       simp only [maxEffectiveBalanceAtFork, target, electra, ↓reduceIte]
 
@@ -790,7 +862,8 @@ private theorem FloorTrace.run_of_le_cap_with_potential
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) (high : Nat)
+    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (i : ValidatorIndex) (v : Validator)
     (initial : x.state.validators.data[i.toNat]? = some v)
@@ -833,9 +906,7 @@ private theorem FloorTrace.run_of_le_cap_with_potential
         (v.slashed = true → last.slashedHigh = none) ∧
         PotentialFloor tail i v events quotient := by
   have assignedStart : v.slashed = true → v.exitEpoch ≠ FAR_FUTURE_EPOCH := fun slashed =>
-    run_slashed_exit_assigned shared genesis caps delay i.toNat v
-      initial
-      slashed
+    run_slashed_exit_assigned shared genesis caps delay i.toNat v initial slashed
   induction tail generalizing events with
   | nil =>
     have empty : events = [] := Except.ok.inj replayed.symm
@@ -868,6 +939,8 @@ private theorem FloorTrace.run_of_le_cap_with_potential
     have middleSmall : .glamsterdam ≤ m.fork → m.state.validators.data.size ≤ 2 ^ 40 :=
       fun gloas => (registryGrows_of_chainSteps (Run.nil.snoc step).chainSteps).trans
         (small (Nat.le_trans gloas step.chainStep.fork_le))
+    have middleWithin := within.prefix step.chainStep.fork_le
+    have stepWithin := within.suffix (fork_le_of_chainSteps pre.chainSteps)
     obtain ⟨prior, priorOk, _⟩ := pre.balanceEvents_prefix (Run.nil.snoc step) high events
       (by simpa [Run.append] using replayed)
     obtain ⟨added, addedOk⟩ := step.balanceEvents_ok_any_fork
@@ -893,11 +966,13 @@ private theorem FloorTrace.run_of_le_cap_with_potential
       · simp only [Run.append, split]
       · exact found
     obtain ⟨before, trace, balance, debt, effective, u, middle, capped, flagged, earlier,
-      priorHigh, priorNone, priorPot⟩ := ih middleSmall middleEpoch (route.imp_right (Nat.le_trans
-          step.chainStep.fork_le)) priorGuards priorOk
-    obtain ⟨w, final, _⟩ := (Run.nil.snoc step).registryLifecycle.validators i.toNat u middle
+      priorHigh, priorNone, priorPot⟩ := ih middleSmall middleWithin middleEpoch
+        (route.imp_right (Nat.le_trans step.chainStep.fork_le)) priorGuards priorOk
+    obtain ⟨w, final, _⟩ :=
+      ((Run.nil.snoc step).registryLifecycle stepWithin).validators i.toNat u middle
     obtain ⟨retained, window, quotient_le, noCrossing⟩ := guards pre step .nil rfl w final
-    obtain ⟨old, located, life⟩ := pre.registryLifecycle.validators i.toNat v initial
+    obtain ⟨old, located, life⟩ :=
+      (pre.registryLifecycle middleWithin).validators i.toNat v initial
     have same := Option.some.inj (located.symm.trans middle)
     subst old
     have assigned : (u.activationEpoch ≠ FAR_FUTURE_EPOCH ∨ .pectra ≤ m.fork) ∨ n.fork ≤ m.fork :=
@@ -907,7 +982,7 @@ private theorem FloorTrace.run_of_le_cap_with_potential
     obtain ⟨last, done, atEnd, exactDebt, highBound, capBound, used, later, stepHigh, marks,
       stepNone⟩ :=
       FloorTrace.step_general_of_route shared pre genesis caps step
-        small delay addedOk i v u w
+        small stepWithin delay addedOk i v u w
         initial middle final assignedStart assigned
         (by
           cases flag : v.slashed
@@ -962,7 +1037,7 @@ private theorem FloorTrace.run_of_le_cap_with_potential
         fulu.elim (fun f => .inr (Nat.le_trans f (fork_le_of_chainSteps pre.chainSteps)))
           (fun fixed => .inl (Nat.le_trans fixed (fork_le_of_chainSteps pre.chainSteps)))
       have room : i.toNat < m.state.validators.data.size :=
-        Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp initial).1 pre.registryLifecycle.size_le
+        Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp initial).1 pre.validators_size_le
       have ebCap : effectiveAt m i.toNat ≤ (maxEffectiveBalanceAtFork preset m.fork u).toNat :=
         effectiveAt_le_withdrawalMax (shared.append pre) genesis caps middle
       have capMono : (maxEffectiveBalanceAtFork preset x.fork v).toNat ≤
@@ -974,7 +1049,7 @@ private theorem FloorTrace.run_of_le_cap_with_potential
       let fresh : FloorAccount := ⟨actualBalanceAt m i.toNat, 0, effectiveAt m i.toNat, none⟩
       obtain ⟨last2, done2, balance2, debt2, -, -, used2, -, -, marks2, none2⟩ :=
         FloorTrace.step_general_of_route shared pre genesis caps step
-          small delay addedOk i v u w
+          small stepWithin delay addedOk i v u w
           initial middle final assignedStart assigned
           (by
             cases flag : v.slashed
@@ -1089,7 +1164,8 @@ private theorem FloorTrace.run_of_le_cap_with_potential
           omega
         have ok := slot_of_crossing step crossing
         have succ := (ChainStep.slot ok).epoch_le_succ
-        have hyst := hysteresis_of_crossing_slot_from_fulu ok bands stable crossing
+        have hyst := hysteresis_of_crossing_slot_from_electra ok stepWithin bands
+          (stable.imp_right (Nat.le_trans (by decide))) crossing
         have matched : n.state.balances.data.size = n.state.validators.data.size :=
           reachable_balancesMatch (shared.append (pre.snoc step)) genesis
         have insideN : i.toNat < n.state.validators.data.size :=
@@ -1153,12 +1229,15 @@ private theorem FloorTrace.run_of_le_cap_with_potential
 
 From Gloas, assume the registry at the end has at most `2^40` keys.
 
-Assume the key has an assigned activation, the run starts from Electra, or its fork is fixed. -/
+Assume the key has an assigned activation, the run starts from Electra, or its fork is fixed.
+
+The run does not cross the upgrade to PQ. -/
 theorem FloorTrace.run_of_le_cap_general_any_fork
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) (high : Nat)
+    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (i : ValidatorIndex) (v : Validator)
     (initial : x.state.validators.data[i.toNat]? = some v)
@@ -1215,7 +1294,8 @@ theorem FloorTrace.run_of_le_cap_general_any_fork
   --
   -- Each step extends the trace, keeping the carried account.
   obtain ⟨last, trace, balance, debt, effective, w, final, capped, used, path, marks, none, -⟩ :=
-    FloorTrace.run_of_le_cap_with_potential shared tail genesis caps delay small high endEpoch i v
+    FloorTrace.run_of_le_cap_with_potential shared tail genesis caps delay small within high
+      endEpoch i v
       initial route low base quotient low_le positive guards replayed
   exact ⟨last, trace, balance, debt, effective, w, final, capped, used, path, marks, none⟩
 
@@ -1282,19 +1362,22 @@ theorem FloorTrace.run_of_le_cap_general
             ∀ h, last.slashedHigh = some h → h ≤ bound) ∧
         (v.slashed = true → last.slashedHigh = none) :=
   FloorTrace.run_of_le_cap_general_any_fork shared tail genesis caps delay
-    (registry_small_of_early early) high endEpoch i v
+    (registry_small_of_early early) (.inl (Nat.lt_trans early (by decide))) high endEpoch i v
     initial route low base quotient low_le positive guards replayed
 
 /-- An initially unslashed key has a floor trace covering each state on the balance path.
 
 From Gloas, assume the registry at the end has at most `2^40` keys.
 
-Assume the key has an assigned activation, the run starts from Electra, or its fork is fixed. -/
+Assume the key has an assigned activation, the run starts from Electra, or its fork is fixed.
+
+The run does not cross the upgrade to PQ. -/
 theorem FloorTrace.run_of_le_cap_of_route_any_fork
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) (high : Nat)
+    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (i : ValidatorIndex) (v : Validator)
     (initial : x.state.validators.data[i.toNat]? = some v)
@@ -1328,7 +1411,8 @@ theorem FloorTrace.run_of_le_cap_of_route_any_fork
           c.balance = actualBalanceAt p i.toNat ∧ c.debt ≤ last.debt ∧
           (if c.slashedHigh.isSome then 1 else 0) ≤ (if w.slashed then 1 else 0) := by
   obtain ⟨last, trace, balance, debt, effective, w, final, capped, used, path, -⟩ :=
-    FloorTrace.run_of_le_cap_general_any_fork shared tail genesis caps delay small high endEpoch i v
+    FloorTrace.run_of_le_cap_general_any_fork shared tail genesis caps delay small within high
+      endEpoch i v
       initial route low base quotient low_le positive
       (fun pre step post split w found => by
         obtain ⟨retained, short, quotient_le, noCrossing⟩ := guards pre step post split w found
@@ -1379,19 +1463,22 @@ theorem FloorTrace.run_of_le_cap_of_route
           c.balance = actualBalanceAt p i.toNat ∧ c.debt ≤ last.debt ∧
           (if c.slashedHigh.isSome then 1 else 0) ≤ (if w.slashed then 1 else 0) :=
   FloorTrace.run_of_le_cap_of_route_any_fork shared tail genesis caps delay
-    (registry_small_of_early early) high endEpoch i v
+    (registry_small_of_early early) (.inl (Nat.lt_trans early (by decide))) high endEpoch i v
     initial unslashed route low base quotient low_le positive guards replayed
 
 /-- A key that ends unslashed pays the initial effective-balance slack at most once.
 
 Assume the run either starts from Fulu or stays on one fork.
 
-From Gloas, assume the registry at the end has at most `2^40` keys. -/
+From Gloas, assume the registry at the end has at most `2^40` keys.
+
+The run does not cross the upgrade to PQ. -/
 theorem FloorTrace.run_potential_floor_once_any_fork
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork)
     (route : .fusaka ≤ x.fork ∨ y.fork ≤ x.fork)
     (bands : preset.IncrementWithinUpwardBand) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
@@ -1437,14 +1524,15 @@ theorem FloorTrace.run_potential_floor_once_any_fork
       have := clean z found
       simp [marked] at this
   obtain ⟨last, -, -, -, -, w, -, -, -, -, -, -, potential⟩ :=
-    FloorTrace.run_of_le_cap_with_potential shared tail genesis caps delay small high endEpoch i v
+    FloorTrace.run_of_le_cap_with_potential shared tail genesis caps delay small within high
+      endEpoch i v
       initial (route.elim (fun f => .inl (.inr (Nat.le_trans (by decide : Fork.pectra ≤ .fusaka)
           f))) Or.inr) 0 0 quotient (Nat.zero_le _) positive
       (fun pre step post split w found => by
         obtain ⟨retained, short, quotient_le, noCrossing⟩ := guards pre step post split w found
         exact ⟨retained, ⟨fun _ => short, fun h => absurd h (by simp [unslashed])⟩,
           quotient_le, noCrossing⟩) replayed
-  obtain ⟨w, found, -⟩ := tail.registryLifecycle.validators i.toNat v initial
+  obtain ⟨w, found, -⟩ := (tail.registryLifecycle within).validators i.toNat v initial
   obtain ⟨-, closed⟩ := (potential ρn ρd slack route bands unslashed start pass w found).1
     (clean w found)
   refine ⟨nonPassDebt i events, ?_, ?_⟩
@@ -1501,19 +1589,22 @@ theorem FloorTrace.run_potential_floor_once
             preset.downwardBand) ≤
         ρd * (actualBalanceAt y i.toNat + D + preset.downwardBand) + ρn * slack :=
   FloorTrace.run_potential_floor_once_any_fork shared tail genesis caps delay
-    (registry_small_of_early early) route bands high
+    (registry_small_of_early early) (.inl (Nat.lt_trans early (by decide))) route bands high
     endEpoch i v initial clean quotient positive guards replayed slack ρn ρd start pass
 
 /-- An initially unslashed key satisfies the floor with one slash and one extra pass allowed.
 
 Assume the run either starts from Fulu or stays on one fork.
 
-From Gloas, assume the registry at the end has at most `2^40` keys. -/
+From Gloas, assume the registry at the end has at most `2^40` keys.
+
+The run does not cross the upgrade to PQ. -/
 theorem FloorTrace.run_potential_floor_slash_any_fork
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork)
     (route : .fusaka ≤ x.fork ∨ y.fork ≤ x.fork)
     (bands : preset.IncrementWithinUpwardBand) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
@@ -1554,7 +1645,8 @@ theorem FloorTrace.run_potential_floor_slash_any_fork
         quotient * (ρd * (actualBalanceAt y i.toNat + D + preset.downwardBand) + ρn * slack) +
           ρd * (preset.downwardBand + slack) := by
   obtain ⟨-, -, -, -, -, w, found, -, -, -, -, -, potential⟩ :=
-    FloorTrace.run_of_le_cap_with_potential shared tail genesis caps delay small high endEpoch i v
+    FloorTrace.run_of_le_cap_with_potential shared tail genesis caps delay small within high
+      endEpoch i v
       initial (route.elim (fun f => .inl (.inr (Nat.le_trans (by decide : Fork.pectra ≤ .fusaka)
           f))) Or.inr) 0 0 quotient (Nat.zero_le _) (by omega)
       (fun pre step post split w found => by
@@ -1632,7 +1724,7 @@ theorem FloorTrace.run_potential_floor_slash
         quotient * (ρd * (actualBalanceAt y i.toNat + D + preset.downwardBand) + ρn * slack) +
           ρd * (preset.downwardBand + slack) :=
   FloorTrace.run_potential_floor_slash_any_fork shared tail genesis caps delay
-    (registry_small_of_early early) route bands high
+    (registry_small_of_early early) (.inl (Nat.lt_trans early (by decide))) route bands high
     endEpoch i v initial unslashed quotient two guards replayed slack ρn ρd start pass
 
 /-- The per-key accounting trace of a branch, from a floor. -/
@@ -1640,7 +1732,8 @@ private theorem FloorTrace.run_of_le_cap
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) (high : Nat)
+    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (i : ValidatorIndex) (v : Validator)
     (initial : x.state.validators.data[i.toNat]? = some v)
@@ -1675,7 +1768,8 @@ private theorem FloorTrace.run_of_le_cap
   -- A sweep or a switch to compounding leaves at least the floor, and the largest only grows.
   --
   -- Each step extends the trace, keeping the carried account.
-  FloorTrace.run_of_le_cap_of_route_any_fork shared tail genesis caps delay small high endEpoch i v
+  FloorTrace.run_of_le_cap_of_route_any_fork shared tail genesis caps delay small within high
+    endEpoch i v
     initial unslashed (Or.inl (Or.inl activated)) low base quotient low_le positive
     (fun pre step post split w found => by
       obtain ⟨retained, rest⟩ := guards pre step post split w found
@@ -1687,12 +1781,15 @@ Each step extends the trace, keeping the carried account.
 
 The trace is marked slashed only if the key ends the branch slashed.
 
-From Gloas, assume the registry at the end has at most `2^40` keys. -/
+From Gloas, assume the registry at the end has at most `2^40` keys.
+
+The run does not cross the upgrade to PQ. -/
 theorem FloorTrace.run
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) (high : Nat)
+    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (i : ValidatorIndex) (v : Validator)
     (initial : x.state.validators.data[i.toNat]? = some v)
@@ -1722,7 +1819,8 @@ theorem FloorTrace.run
             ⟨actualBalanceAt x i.toNat, 0, effectiveAt x i.toNat, none⟩ c ∧
           c.balance = actualBalanceAt p i.toNat ∧ c.debt ≤ last.debt ∧
           (if c.slashedHigh.isSome then 1 else 0) ≤ (if w.slashed then 1 else 0) :=
-  FloorTrace.run_of_le_cap shared tail genesis caps delay small high endEpoch i v initial unslashed
+  FloorTrace.run_of_le_cap shared tail genesis caps delay small within high endEpoch i v initial
+    unslashed
     activated low base quotient (low_le.trans (effectiveAt_le_withdrawalMax shared genesis caps
       initial)) positive
     guards replayed
@@ -1731,7 +1829,8 @@ theorem unslashed_floor_run
     (shared : Run config checks g x) (tail : Run config checks x y)
     (genesis : Genesis (config := config) (checks := checks) g) (caps : CapOrder preset)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) (high : Nat)
+    (small : .glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40)
+    (within : PqUncrossed x.fork y.fork) (high : Nat)
     (endEpoch : (getCurrentEpoch y.state).toNat ≤ high + 1)
     (i : ValidatorIndex) (v : Validator)
     (initial : x.state.validators.data[i.toNat]? = some v)
@@ -1766,7 +1865,7 @@ theorem unslashed_floor_run
     | none => rfl
     | some value => simp [flag, clean] at bound
   obtain ⟨last, trace, balance, debt, effective, w, final, capped, used, path⟩ :=
-    FloorTrace.run shared tail genesis caps delay small high endEpoch i v initial unslashed
+    FloorTrace.run shared tail genesis caps delay small within high endEpoch i v initial unslashed
       activated low base quotient low_le positive
       (fun pre step post split w found => (guards pre step post split w found).2) replayed
   -- The key ends the branch unslashed: at `x` itself, or after a step that keeps it clean.
@@ -1894,7 +1993,7 @@ theorem adjacent_decrease_step
         rfl, by omega, latest.2.1, latest.2.2⟩
 theorem step_decrease_of_regime
     (step : Step config checks m n) (regime : .pectra ≤ m.fork ∨ n.fork < .pectra)
-    (inside : i < m.state.validators.data.size)
+    (within : PqUncrossed m.fork n.fork) (inside : i < m.state.validators.data.size)
     (one : step.balancePath[k]? = some before)
     (two : step.balancePath[k + 1]? = some after)
     (decreases : effectiveAt after i < effectiveAt before i) :
@@ -1940,7 +2039,7 @@ theorem step_decrease_of_regime
         · have target : .pectra ≤ n.fork := Nat.le_trans electra
             (processUpgrades_fork_le (forked := ⟨m.fork, advanced⟩) upgraded)
           have data := processUpgrades_retained_data (s := ⟨m.fork, advanced⟩)
-            electra upgraded target
+            electra within upgraded target
           simp only [effectiveAt, data]
         · have data := upgrades_validators upgraded preElectra
           simp only [effectiveAt, data]
@@ -1983,7 +2082,8 @@ theorem slot_epoch_events_eq
   have checked : liftAccessor (liftArith (addChecked m.state.slot 1)) =
       (Except.ok next : Except TransitionError Slot) := by
     simp [nextOk, liftArith, liftAccessor, Except.mapError]
-  have full := Step.balanceEvents_epoch_slot ok cachedOk checked last replayed advancedOk crossed
+  have full := Step.balanceEvents_epoch_slot ok cachedOk checked last replayed advancedOk
+    crossed
   have empty : crossings = [] := List.eq_nil_iff_forall_not_mem.mpr (by
     intro e member
     exact noCrossing _ full e (List.mem_append_right events member)
@@ -2245,7 +2345,7 @@ private theorem Stop.selected_effective_loss
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (small : .glamsterdam ≤ stop.state.fork →
-      stop.state.state.validators.data.size ≤ 2 ^ 40)
+      stop.state.state.validators.data.size ≤ 2 ^ 40) (within : PqUncrossed x.fork stop.state.fork)
     (v w : Validator) (initial : x.state.validators.data[i.toNat]? = some v)
     (final : stop.state.state.validators.data[i.toNat]? = some w)
     (unslashed : v.slashed = false) (clean : w.slashed = false)
@@ -2265,7 +2365,8 @@ private theorem Stop.selected_effective_loss
       (effectiveAt x i.toNat - actualBalanceAt x i.toNat) +
       ((events.map (floorPenaltyDebit i.toNat)).sum + (events.map (floorPartialDebit i)).sum) +
       (if FirstDown stop.pre i.toNat then preset.EFFECTIVE_BALANCE_INCREMENT.toNat else 0) := by
-  obtain ⟨localReplay, exits⟩ := stop.selected_local_replay chosen twoSlots endpoint replayed
+  obtain ⟨localReplay, exits⟩ :=
+    stop.selected_local_replay chosen caps twoSlots endpoint replayed
   have localGuards : ∀ {m n : ForkedBeaconState preset} (pre : Run config checks x m)
       (step : Step config checks m n) (post : Run config checks n stop.state),
       (pre.snoc step).append post = stop.pre → ∀ u,
@@ -2288,7 +2389,7 @@ private theorem Stop.selected_effective_loss
         simp [clean] at marked
     exact ⟨unmarked, exits post u found, short, quotientBound, noCrossing⟩
   obtain ⟨last, _, _, debt, _, _, _, path⟩ := unslashed_floor_run shared stop.pre
-    genesis caps delay small
+    genesis caps delay small within
     (getCurrentEpoch stop.state.state).toNat (by omega)
     i v initial unslashed activated (min (effectiveAt x i.toNat) (actualBalanceAt x i.toNat))
     base quotient (Nat.min_le_left _ _) positive localGuards localReplay
@@ -2300,7 +2401,11 @@ theorem Stop.clean_read_of_endpoint
     (v w : Validator) (initial : x.state.validators.data[i]? = some v)
     (final : y.state.validators.data[i]? = some w) (clean : w.slashed = false) :
     ∃ u, stop.state.state.validators.data[i]? = some u ∧ u.slashed = false := by
-  obtain ⟨u, found, _⟩ := stop.pre.registryLifecycle.validators i v initial
+  -- The registry only grows, so the key has an entry at the stop.
+  have inside := Nat.lt_of_lt_of_le (Array.getElem?_eq_some_iff.mp initial).1
+    stop.pre.validators_size_le
+  obtain ⟨u, found⟩ : ∃ u, stop.state.state.validators.data[i]? = some u :=
+    ⟨_, Array.getElem?_eq_getElem inside⟩
   refine ⟨u, found, ?_⟩
   cases flag : u.slashed with
   | false => rfl
@@ -2311,7 +2416,9 @@ theorem Stop.clean_read_of_endpoint
     simp [clean] at marked
 /-- A stopped key loses at most its selected charge and debits.
 
-From Gloas, the registry at the stop must have at most `2^40` keys. -/
+From Gloas, the registry at the stop must have at most `2^40` keys.
+
+The run does not cross the upgrade to PQ. -/
 theorem Stop.selected_charge_loss_of_small
     {tail : Run config checks x y} (stop : Stop tail i.toNat)
     (chosen : stop.charge = some c) (shared : Run config checks g x)
@@ -2320,7 +2427,7 @@ theorem Stop.selected_charge_loss_of_small
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (small : .glamsterdam ≤ stop.state.fork →
-      stop.state.state.validators.data.size ≤ 2 ^ 40)
+      stop.state.state.validators.data.size ≤ 2 ^ 40) (within : PqUncrossed x.fork stop.state.fork)
     (v w : Validator) (initial : x.state.validators.data[i.toNat]? = some v)
     (final : y.state.validators.data[i.toNat]? = some w)
     (unslashed : v.slashed = false) (clean : w.slashed = false)
@@ -2341,7 +2448,7 @@ theorem Stop.selected_charge_loss_of_small
       (if FirstDown stop.pre i.toNat then preset.EFFECTIVE_BALANCE_INCREMENT.toNat else 0) := by
   obtain ⟨u, found, unmarked⟩ := stop.clean_read_of_endpoint v w initial final clean
   have bound := stop.selected_effective_loss chosen shared genesis caps increment twoSlots
-    delay small v u initial found unslashed unmarked activated endpoint replayed
+    delay small within v u initial found unslashed unmarked activated endpoint replayed
     base quotient positive guards
   have selected := stop.selected
   rw [chosen] at selected
@@ -2373,7 +2480,8 @@ theorem Stop.selected_charge_loss
       ((events.map (floorPenaltyDebit i.toNat)).sum + (events.map (floorPartialDebit i)).sum) +
       (if FirstDown stop.pre i.toNat then preset.EFFECTIVE_BALANCE_INCREMENT.toNat else 0) :=
   stop.selected_charge_loss_of_small chosen shared genesis caps increment twoSlots delay
-    (registry_small_of_early early) v w initial final unslashed clean activated endpoint replayed
+    (registry_small_of_early early) (.inl (Nat.lt_trans early (by decide))) v w initial final
+    unslashed clean activated endpoint replayed
     base quotient positive guards
 
 end RunContracts

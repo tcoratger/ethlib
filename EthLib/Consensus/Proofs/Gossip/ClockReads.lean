@@ -1,15 +1,23 @@
 module
 
 public import EthLib.Consensus.Gossip.Seen
+public import EthLib.Consensus.Gossip.Topics
 import EthLib.Base.Proofs.MapM
 import EthLib.Base.Proofs.Uint64
+import EthLib.Consensus.Proofs.Gossip.Topics
 
 /-!
-# Proofs: gossip clock ranges
+# Proofs: gossip clock ranges, signing roots and subnet parameters
 
 A gossip check asks whether the clock lies in a range of slots, with a disparity at both ends.
 
 An epoch is the range of its slots.
+
+A signature at an epoch signs the root of an object under the domain of that epoch.
+
+The attestation subnets of an epoch follow the numbers of the fork of that epoch.
+
+Each topic with a subnet is named by its base name, an underscore and the subnet.
 -/
 
 @[expose] public section
@@ -55,7 +63,7 @@ private theorem subChecked_one_ok_iff {a c : UInt64} :
 
 namespace Store
 
-variable {config : Config} {store : Store preset fork}
+variable {config : Config} {store : Store preset}
 
 /-- Whether the clock is in a range of slots, from slot `s` to `r` slots after it.
 
@@ -114,5 +122,52 @@ theorem isWithinEpoch_eq_ok_iff {epoch : Epoch} {currentTimeMs : UInt64} {within
     exact ⟨_, ⟨fits, rfl⟩, _, ⟨nonzero, rfl⟩, within⟩
 
 end Store
+
+/-- The signing root at an epoch is computed exactly when:
+
+- the domain of the domain type at that epoch is computed in the state;
+- and the signing root of the object under that domain is computed, and is the root. -/
+theorem signingRootAtEpoch_eq_ok_iff {α : Type} [Serialization.Ssz.SszType α] {config : Config}
+    {state : BeaconState preset fork} {domainType : DomainType} {epoch : Epoch} {object : α}
+    {root : Root} :
+    signingRootAtEpoch config state domainType epoch object = .ok root ↔
+      ∃ domain, getDomain config state domainType (some epoch) = .ok domain ∧
+        computeSigningRoot object domain = .ok root := by
+  simp only [signingRootAtEpoch, bind_ok_iff, mapError_ok_iff]
+
+/-- From PQ, the subnet parameters take the number of subnets of PQ.
+
+They also take its number of subnets per node. -/
+theorem subnetParametersAt_of_pq {config : Config} {epoch : Epoch}
+    (pq : .pq ≤ config.consensusForkAtEpoch epoch) :
+    config.subnetParametersAt epoch = { config.toSubnetParameters with
+      ATTESTATION_SUBNET_COUNT := config.ATTESTATION_SUBNET_COUNT_PQ
+      SUBNETS_PER_NODE := config.SUBNETS_PER_NODE_PQ } := by
+  simp only [Config.subnetParametersAt, Config.attestationSubnetCount, Config.subnetsPerNode,
+    pq, ↓reduceIte]
+
+/-- In an epoch before PQ, the subnet parameters are those of the configuration. -/
+theorem subnetParametersAt_of_lt_pq {config : Config} {epoch : Epoch}
+    (before : config.consensusForkAtEpoch epoch < .pq) :
+    config.subnetParametersAt epoch = config.toSubnetParameters := by
+  have notPq : ¬ .pq ≤ config.consensusForkAtEpoch epoch := Nat.not_le.mpr before
+  simp only [Config.subnetParametersAt, Config.attestationSubnetCount, Config.subnetsPerNode,
+    notPq, ↓reduceIte]
+
+/-- A topic with a subnet is named by its base name and the subnet. -/
+theorem name_of_mem_subnetBases {base : String}
+    {topic : Networking.Gossip.SubnetID → GossipTopic}
+    (member : (base, topic) ∈ GossipTopic.subnetBases) (subnet : Networking.Gossip.SubnetID) :
+    (topic subnet).name = Networking.Gossip.subnetTopicName base subnet := by
+  simp only [GossipTopic.subnetBases, List.mem_cons, Prod.mk.injEq, List.not_mem_nil,
+    or_false] at member
+  rcases member with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
+
+/-- The name of a base and a subnet reads back as the topic of that subnet. -/
+theorem ofName?_of_mem_subnetBases {base : String}
+    {topic : Networking.Gossip.SubnetID → GossipTopic}
+    (member : (base, topic) ∈ GossipTopic.subnetBases) (subnet : Networking.Gossip.SubnetID) :
+    GossipTopic.ofName? (Networking.Gossip.subnetTopicName base subnet) = some (topic subnet) := by
+  rw [← name_of_mem_subnetBases member, Proofs.Gossip.Topics.ofName?_name]
 
 end EthLib.Consensus

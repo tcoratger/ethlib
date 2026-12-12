@@ -19,7 +19,7 @@ namespace EthLib.Consensus
 
 open Base Cryptography.Bls Models Serialization.Ssz DirectSafety DirectSafety.Apriori
 
-variable {preset : Preset} {fork : Base.Fork} {config : Config}
+variable {preset : Preset} {fork : Base.Fork} {config : Config} {signing : XmssSigning}
 
 /-- **Finality can resume after a leak**, from Altair.
 
@@ -27,11 +27,13 @@ Either some state of a long enough leak run does not leak, or finality rises dur
 
 Or an honest run of the voters from its end finalizes the next epoch, and no voter is slashable.
 
-This assumes the stake premise below and the other premises of plausible liveness at the end. -/
+This assumes the stake premise below and the other premises of plausible liveness at the end.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
 theorem finality_after_leakRun
-    [∀ f, LawfulSszType (BeaconState preset f)]
+    [∀ f, LawfulSszProjection (BeaconState preset f)]
     [∀ f, LawfulSszType (BeaconBlockBody preset f)]
-    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
+    [NeZero preset.SYNC_COMMITTEE_SIZE.toNat] (valid : config.CommitteeCountsValid preset)
     -- The mixes must span more than the seed lookahead plus two epochs.
     (apart : preset.MIN_SEED_LOOKAHEAD.toNat + 2 < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     -- The increment must be positive and at most the upward band, as on mainnet.
@@ -83,7 +85,7 @@ theorem finality_after_leakRun
       ((getCurrentEpoch (states epochs)).toNat + 1))
     -- Assume the voters are active in the next two epochs, and not slashed.
     {payloadVote : Slot → UInt64}
-    {key : ValidatorIndex → Signatures.SecretKey}
+    {key : ValidatorIndex → Signatures.SecretKey} {vrfSeed : ValidatorIndex → Bytes32}
     (voterActive : ∀ i ∈ voters.toFinset, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch (states epochs)).toNat + 2 →
       (getCurrentEpoch (states epochs)).toNat ≤ epoch.toNat →
@@ -114,9 +116,10 @@ theorem finality_after_leakRun
     -- Assume each state of an honest run from the end meets the conditions of the continuation.
     (continuation : ∀ (w : ForkedBeaconState preset)
       (run : Run config .bls ⟨fork, states epochs⟩ w),
-      run.Honest config voters.toFinset payloadVote key → run.BlocksAt proposals →
+      run.Honest config voters.toFinset payloadVote key vrfSeed signing →
+      run.BlocksAt proposals →
       (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch (states epochs)).toNat + 2 →
-        ForkContinuationConditions config voters.toFinset payloadVote key proposals gap w)
+        ForkContinuationConditions config voters.toFinset payloadVote key vrfSeed proposals gap w)
     -- Assume each removal that plausible liveness reads takes at most `bound` validators.
     (removals : ∀ epoch : Epoch, (getCurrentEpoch (states epochs)).toNat < epoch.toNat →
       epoch.toNat ≤ (getCurrentEpoch (states epochs)).toNat + 2 →
@@ -133,14 +136,14 @@ theorem finality_after_leakRun
     (∃ t < epochs, isInInactivityLeak (states t) ≠ .ok true ∨
       (states t).finalizedCheckpoint.epoch < (slotted t).finalizedCheckpoint.epoch) ∨
       ∃ (y : ForkedBeaconState preset) (run : Run config .bls ⟨fork, states epochs⟩ y),
-        run.Honest config voters.toFinset payloadVote key ∧
+        run.Honest config voters.toFinset payloadVote key vrfSeed signing ∧
         (∀ vote ∈ run.votes, vote.1 ∈ voters.toFinset) ∧
         y.state.finalizedCheckpoint.epoch.toNat = (getCurrentEpoch (states epochs)).toNat + 1 ∧
         (states epochs).currentJustifiedCheckpoint.epoch < y.state.finalizedCheckpoint.epoch ∧
         ∀ i ∈ voters.toFinset, ¬SlashableIn (old ∪ run.votes) i := by
   refine (twoThirdsMargin_of_leakRun altair apart bands biasPos quotientPos compounding aligned
     run covered removedLe strong).imp_right fun held => ?_
-  exact plausible_liveness_beacon_fork safety caps aligned roots periodFits increment scaled
+  exact plausible_liveness_beacon_fork valid safety caps aligned roots periodFits increment scaled
     incrementLe inclusion committeesPositive lookahead shared genesis altair late gloasRoots guard
     voterActive unslashed (fun epoch after upTo excluded _ few => held excluded
       (few.trans (removals epoch after upTo))) safe fresh proposed continuation

@@ -51,7 +51,9 @@ Let `s` be the stake of those in the sets of two checkpoints between them, unsla
 
 The unslashed active stake of `x` is then at most `3 s + 2 b`.
 
-The bound sums the drift, the queues at `x` and three caller bounds; it says little when large. -/
+The bound sums the drift, the queues at `x` and three caller bounds; it says little when large.
+
+The chain ends before PQ. -/
 theorem accountable_safety_slack_of_runs {β : Type*} [Preorder β] {block : Root → β}
     {first last : ForkedBeaconState preset} {genesisBlock : β}
     {votes : Set (Models.Ffg.Vote ValidatorIndex β)} {c₁ c₂ : Models.Ffg.Checkpoint β}
@@ -63,6 +65,8 @@ theorem accountable_safety_slack_of_runs {β : Type*} [Preorder β] {block : Roo
       (fun c => activeSetAt last.state (c.epoch + 1))
       (justifyingBalances config checks block first last) genesisBlock votes c₂)
     (hc : Models.Ffg.Conflicting c₁.block c₂.block)
+    -- The chain ends before PQ, whose upgrade rewrites the key of every validator.
+    (beforePq : last.fork < .pq)
     -- A run from genesis reaches a state `x` from Electra.
     {g x : ForkedBeaconState preset} (shared : Run config checks g x)
     (genesis : Genesis config checks g) (electra : .pectra ≤ x.fork)
@@ -167,10 +171,10 @@ theorem accountable_safety_slack_of_runs {β : Type*} [Preorder β] {block : Roo
       have indexable :=
         (Run.invariant (Genesis.invariant genesis) (shared.append tail)).registryIndexable
       -- The change bound and the slack bound read the same state and epoch.
-      have change := change_le_forkDrift_of_chainSteps step toLast recent shared tail genesis
-        parameters caps aligned twoSlots (room forked window)
+      have change := change_le_forkDrift_of_chainSteps step toLast beforePq recent shared tail
+        genesis parameters caps aligned twoSlots (room forked window)
         (high := high) (by omega) guard (by omega)
-      have slack := stake_sdiff_activeSetAt_le_of_rates forkedToLast tail electra twoSlots
+      have slack := stake_sdiff_activeSetAt_le_of_rates forkedToLast beforePq tail electra twoSlots
         maxLookahead exitCap cap big indexable (exitRates forked window)
         (rates forked window) (bounded forked window) recent
       -- The queues at `x` and the rise bound the allowance of the slack.

@@ -27,7 +27,7 @@ variable {preset : Preset} {fork : Fork}
 
 namespace Store
 
-variable {store : Store preset fork}
+variable {store : Store preset}
 
 /-- The grouping of votes, from the outcome of each vote, its failure and its supported node. -/
 private theorem groupVotes_eq_of_step
@@ -38,26 +38,26 @@ private theorem groupVotes_eq_of_step
       | .ok _ => none
       | .error error => some error)
     (supportedEq : ∀ vote, supported vote = (outcome vote).bind Except.toOption)
-    (step : ∀ vote rest nodes sums, store.groupVotes (vote :: rest) nodes sums =
+    (step : ∀ vote rest nodes sums, store.groupVotes fork (vote :: rest) nodes sums =
       match outcome vote with
-      | none => store.groupVotes rest nodes sums
+      | none => store.groupVotes fork rest nodes sums
       | some (.error error) => (nodes.reverse, sums, some error)
-      | some (.ok node) => store.groupVotes rest
+      | some (.ok node) => store.groupVotes fork rest
           (if sums.contains node then nodes else node :: nodes)
           (sums.insert node (sums.getD node 0 + vote.2.toNat)))
     {votes : List (ValidatorIndex × Gwei)} {nodes : List ForkChoiceNode}
     {sums : Std.TreeMap ForkChoiceNode Nat ForkChoiceNode.compare} :
-    (store.groupVotes votes nodes sums).1 = nodes.reverse ++
+    (store.groupVotes fork votes nodes sums).1 = nodes.reverse ++
         (((votes.takeWhile fun vote => (failure vote).isNone).filterMap supported).filter
           fun node => !sums.contains node).eraseDups ∧
-      (∀ node, (store.groupVotes votes nodes sums).2.1.contains node =
+      (∀ node, (store.groupVotes fork votes nodes sums).2.1.contains node =
         (sums.contains node ||
           ((votes.takeWhile fun vote => (failure vote).isNone).filterMap supported).contains
             node)) ∧
-      (∀ node, (store.groupVotes votes nodes sums).2.1.getD node 0 = sums.getD node 0 +
+      (∀ node, (store.groupVotes fork votes nodes sums).2.1.getD node 0 = sums.getD node 0 +
         (((votes.takeWhile fun vote => (failure vote).isNone).filter
           fun vote => decide (supported vote = some node)).map fun vote => vote.2.toNat).sum) ∧
-      (store.groupVotes votes nodes sums).2.2 = votes.findSome? failure := by
+      (store.groupVotes fork votes nodes sums).2.2 = votes.findSome? failure := by
   induction votes generalizing nodes sums with
   | nil => simp [groupVotes]
   | cons vote rest ih =>
@@ -132,32 +132,30 @@ The given nodes come first, in reverse.
 
 Each node of a counted vote before the first failure follows, at its first such vote.
 
-A node that the given sums already hold does not join, even at its first vote.
+A node that already has a sum does not join again.
 
-The sum of each node grows by the balances of its counted votes before the failure.
-
-The failure is the error of the failing vote. -/
+Its sum grows by the balances of those votes, and the failure is the error of the failing vote. -/
 theorem groupVotes_eq {votes : List (ValidatorIndex × Gwei)} {nodes : List ForkChoiceNode}
     {sums : Std.TreeMap ForkChoiceNode Nat ForkChoiceNode.compare} :
     let outcome := fun vote : ValidatorIndex × Gwei =>
       store.latestMessages[vote.1]?.bind fun message =>
         if store.equivocatingIndices.contains vote.1 then none
-        else some (store.getSupportedNode message)
+        else some (store.getSupportedNode fork message)
     let failure := fun vote : ValidatorIndex × Gwei =>
       (outcome vote).bind fun result => match result with
         | .ok _ => none
         | .error error => some error
     let before := votes.takeWhile fun vote => (failure vote).isNone
     let supported := fun vote : ValidatorIndex × Gwei => (outcome vote).bind Except.toOption
-    (store.groupVotes votes nodes sums).1 =
+    (store.groupVotes fork votes nodes sums).1 =
         nodes.reverse ++
           ((before.filterMap supported).filter fun node => !sums.contains node).eraseDups ∧
-      (∀ node, (store.groupVotes votes nodes sums).2.1.contains node =
+      (∀ node, (store.groupVotes fork votes nodes sums).2.1.contains node =
         (sums.contains node || (before.filterMap supported).contains node)) ∧
-      (∀ node, (store.groupVotes votes nodes sums).2.1.getD node 0 = sums.getD node 0 +
+      (∀ node, (store.groupVotes fork votes nodes sums).2.1.getD node 0 = sums.getD node 0 +
         ((before.filter fun vote => decide (supported vote = some node)).map
           fun vote => vote.2.toNat).sum) ∧
-      (store.groupVotes votes nodes sums).2.2 = votes.findSome? failure := by
+      (store.groupVotes fork votes nodes sums).2.2 = votes.findSome? failure := by
   intro outcome failure before supported
   refine groupVotes_eq_of_step (outcome := outcome) (fun _ => rfl) (fun _ => rfl) ?_
   rintro ⟨index, balance⟩ rest nodes sums
@@ -168,7 +166,7 @@ theorem groupVotes_eq {votes : List (ValidatorIndex × Gwei)} {nodes : List Fork
     cases equivocates : store.equivocatingIndices.contains index with
     | true => simp only [outcome, latest, equivocates, Option.bind_some, ↓reduceIte]
     | false =>
-      cases node : store.getSupportedNode message <;>
+      cases node : store.getSupportedNode fork message <;>
         simp only [outcome, latest, equivocates, node, Option.bind_some, Bool.false_eq_true,
           ↓reduceIte]
 
@@ -179,27 +177,27 @@ Its groups are the nodes of the counted votes before the first failure, each at 
 Each group sums the balances of those votes for its node.
 
 Its failure is the error of the first counted vote whose node cannot be found. -/
-theorem tallyVotes_eq (state : BeaconState preset fork) :
+theorem tallyVotes_eq {stateFork : Fork} (state : BeaconState preset stateFork) :
     let outcome := fun vote : ValidatorIndex × Gwei =>
       store.latestMessages[vote.1]?.bind fun message =>
         if store.equivocatingIndices.contains vote.1 then none
-        else some (store.getSupportedNode message)
+        else some (store.getSupportedNode fork message)
     let failure := fun vote : ValidatorIndex × Gwei =>
       (outcome vote).bind fun result => match result with
         | .ok _ => none
         | .error error => some error
     let before := (unslashedActiveBalances state).takeWhile fun vote => (failure vote).isNone
     let supported := fun vote : ValidatorIndex × Gwei => (outcome vote).bind Except.toOption
-    store.tallyVotes state =
+    store.tallyVotes fork state =
       { groups := (before.filterMap supported).eraseDups.map fun node =>
           (node, ((before.filter fun vote => decide (supported vote = some node)).map
             fun vote => vote.2.toNat).sum)
         failure := (unslashedActiveBalances state).findSome? failure } := by
   intro outcome failure before supported
-  obtain ⟨first, -, third, fourth⟩ := groupVotes_eq (store := store)
+  obtain ⟨first, -, third, fourth⟩ := groupVotes_eq (store := store) (fork := fork)
     (votes := unslashedActiveBalances state) (nodes := []) (sums := ∅)
   simp only [tallyVotes]
-  generalize store.groupVotes (unslashedActiveBalances state) [] ∅ = grouped
+  generalize store.groupVotes fork (unslashedActiveBalances state) [] ∅ = grouped
     at first third fourth
   obtain ⟨nodes, sums, failed⟩ := grouped
   have keep : ∀ list : List ForkChoiceNode, list.filter (fun _ => true) = list :=

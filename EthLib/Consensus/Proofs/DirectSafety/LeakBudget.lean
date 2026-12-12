@@ -210,8 +210,9 @@ private theorem active_partials_le {g x y : ForkedBeaconState preset}
     exact (Array.getElem?_eq_some_iff.mp found).1
   rcases Apriori.Internal.regime_of_supported shared tail supported with electra | before
   · obtain ⟨-, parameters, caps, aligned, -, -, guard⟩ := id supported
-    have unit := Apriori.Internal.ceiling_unit_of_guard shared genesis aligned electra
-      guard
+    have unit := Apriori.Internal.ceiling_unit_of_guard shared genesis
+      (Nat.lt_trans (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early)
+        (by decide)) aligned electra guard
     exact Apriori.Internal.run_partials_le_paid_of_endpoint_floor shared genesis tail electra
       early high endEpoch guard aligned unit
       (fun head uEarly within found read =>

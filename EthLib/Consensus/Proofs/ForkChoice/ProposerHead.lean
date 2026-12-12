@@ -63,7 +63,7 @@ def equivocatorWeight (equivocators : List ValidatorIndex) (state : BeaconState 
 
 namespace Store
 
-variable {config : Config} {store : Store preset fork}
+variable {config : Config} {store : Store preset}
 
 /-- A head is late exactly when the store records that it was not timely.
 
@@ -134,13 +134,13 @@ theorem isProposingOnTime_ok_iff {onTime : Bool} :
 
 Both come from the justified state. -/
 theorem isParentStrong_ok_iff {root : Root} {strong : Bool} :
-    store.isParentStrong config root = .ok strong ↔
+    store.isParentStrong config fork root = .ok strong ↔
       ∃ justified threshold block votes,
         store.checkpointStates[store.justifiedCheckpoint]? = some justified ∧
-        calculateCommitteeFraction justified config.REORG_PARENT_WEIGHT_THRESHOLD =
+        calculateCommitteeFraction justified.state config.REORG_PARENT_WEIGHT_THRESHOLD =
           .ok threshold ∧
         store.blocks[root]? = some block ∧
-        store.getAttestationScore ⟨block.parentRoot, .pending⟩ justified = .ok votes ∧
+        store.getAttestationScore fork ⟨block.parentRoot, .pending⟩ justified.state = .ok votes ∧
         strong = decide (threshold < votes) := by
   simp only [isParentStrong, bind_ok_iff, pure, Except.pure, Except.ok.injEq,
     checkpointState_ok_iff, block_ok_iff]
@@ -160,7 +160,7 @@ theorem isProposerEquivocation_ok_iff {root : Root} {equivocation : Bool} :
   simp only [isProposerEquivocation, bind_ok_iff, pure, Except.pure, Except.ok.injEq,
     block_ok_iff]
   refine exists_congr fun block => and_congr_right fun known => ?_
-  generalize matching : List.filter (fun entry : Root × BeaconBlock preset fork =>
+  generalize matching : List.filter (fun entry : Root × ForkedBeaconBlock preset =>
     decide (entry.2.proposerIndex = block.proposerIndex ∧ entry.2.slot = block.slot))
     store.blocks.toList = entries
   have member : ∀ entry, entry ∈ entries ↔ store.blocks[entry.1]? = some entry.2 ∧
@@ -201,13 +201,14 @@ theorem isProposerEquivocation_ok_iff {root : Root} {equivocation : Bool} :
 
 /-- A sum over the validators of two lists adds the sums over each list. -/
 private theorem equivocatorWeight_append {equivocators : List ValidatorIndex}
-    {state : BeaconState preset fork} {first second : List ValidatorIndex} :
+    {stateFork : Fork} {state : BeaconState preset stateFork} {first second : List ValidatorIndex} :
     equivocatorWeight equivocators state (first ++ second) =
       equivocatorWeight equivocators state first + equivocatorWeight equivocators state second := by
   simp [equivocatorWeight]
 
 /-- One step of the walk over a committee in the weak test. -/
-private abbrev equivocatorStep (store : Store preset fork) (state : BeaconState preset fork)
+private abbrev equivocatorStep (store : Store preset) {stateFork : Fork}
+    (state : BeaconState preset stateFork)
     (validator : ValidatorIndex) (weight : Nat) : Except ForkChoiceError (ForInStep Nat) :=
   if store.equivocatingIndices.contains validator = true then do
     let known ← Except.mapError ForkChoiceError.accessor (getValidator state validator)
@@ -217,7 +218,8 @@ private abbrev equivocatorStep (store : Store preset fork) (state : BeaconState 
 /-- A walk over validators adds the balances of the equivocators.
 
 It succeeds exactly when the state holds each of them. -/
-private theorem forIn_equivocators_ok_iff {state : BeaconState preset fork}
+private theorem forIn_equivocators_ok_iff {stateFork : Fork}
+    {state : BeaconState preset stateFork}
     {validators : List ValidatorIndex} {start stop : Nat} :
     forIn validators start (equivocatorStep store state) = .ok stop ↔
       (∀ validator ∈ validators, store.equivocatingIndices.contains validator = true →
@@ -255,17 +257,20 @@ private theorem forIn_equivocators_ok_iff {state : BeaconState preset fork}
 /-- A walk over the committees of some indices adds the balances of their equivocators.
 
 It succeeds exactly when each committee is found, each equivocator is known, and the sum fits. -/
-private theorem forIn_committees_ok_iff {state justified : BeaconState preset fork} {slot : Slot}
+private theorem forIn_committees_ok_iff {stateFork justifiedFork rulesFork : Fork}
+    {state : BeaconState preset stateFork} {justified : BeaconState preset justifiedFork}
+    {slot : Slot}
     {indices : List Nat} {start stop : Nat} (small : start < 2 ^ 64) :
     forIn indices start (fun (index weight : Nat) => do
         let committee ← Except.mapError ForkChoiceError.accessor
-          (getBeaconCommittee state slot index.toUInt64)
+          (getBeaconCommittee config state slot index.toUInt64 rulesFork)
         let next ← forIn committee weight (equivocatorStep store justified)
         if 2 ^ 64 ≤ next then do
           throw (ForkChoiceError.arith ArithError.overflow)
           Except.ok (ForInStep.yield next)
         else Except.ok (ForInStep.yield next)) = .ok stop ↔
-      ∃ committees, indices.mapM (fun index => getBeaconCommittee state slot index.toUInt64) =
+      ∃ committees, indices.mapM
+        (fun index => getBeaconCommittee config state slot index.toUInt64 rulesFork) =
           .ok committees ∧
         (∀ validator ∈ committees.flatMap Array.toList,
           store.equivocatingIndices.contains validator = true →
@@ -321,29 +326,32 @@ private theorem forIn_committees_ok_iff {state justified : BeaconState preset fo
 
 /-- A head is weak exactly when its votes and equivocators weigh below the threshold. -/
 theorem isHeadWeak_ok_iff {root : Root} {weak : Bool} :
-    store.isHeadWeak config root = .ok weak ↔
+    store.isHeadWeak config fork root = .ok weak ↔
       ∃ justified threshold state block votes committees,
         store.checkpointStates[store.justifiedCheckpoint]? = some justified ∧
-        calculateCommitteeFraction justified config.REORG_HEAD_WEIGHT_THRESHOLD = .ok threshold ∧
+        calculateCommitteeFraction justified.state config.REORG_HEAD_WEIGHT_THRESHOLD =
+          .ok threshold ∧
         store.blockStates[root]? = some state ∧
         store.blocks[root]? = some block ∧
         -- Its votes and the balances of its equivocators come from the justified state.
-        store.getAttestationScore ⟨root, .pending⟩ justified = .ok votes ∧
+        store.getAttestationScore fork ⟨root, .pending⟩ justified.state = .ok votes ∧
         -- Its equivocators are those of the committees of its slot, in the state of the head.
         (List.range
-            (getCommitteeCountPerSlot state (computeEpochAtSlot preset block.slot)).toNat).mapM
-          (fun index => getBeaconCommittee state block.slot index.toUInt64) = .ok committees ∧
+            (getCommitteeCountPerSlot config state.state
+              (computeEpochAtSlot preset block.slot) fork).toNat).mapM
+          (fun index => getBeaconCommittee config state.state block.slot index.toUInt64 fork) =
+            .ok committees ∧
         -- The justified state must hold each equivocator.
         (∀ validator ∈ committees.flatMap Array.toList,
           store.equivocatingIndices.contains validator = true →
-            justified.validators.data[validator.toNat]?.isSome) ∧
+            justified.state.validators.data[validator.toNat]?.isSome) ∧
         -- The weight must fit in 64 bits.
-        votes.toNat + equivocatorWeight store.equivocatingIndices justified
+        votes.toNat + equivocatorWeight store.equivocatingIndices justified.state
           (committees.flatMap Array.toList) < 2 ^ 64 ∧
-        weak = decide (votes.toNat + equivocatorWeight store.equivocatingIndices justified
+        weak = decide (votes.toNat + equivocatorWeight store.equivocatingIndices justified.state
             (committees.flatMap Array.toList) < threshold.toNat) := by
   simp only [isHeadWeak, bind_ok_iff, pure, Except.pure, Except.ok.injEq, checkpointState_ok_iff,
-    blockState_ok_iff, block_ok_iff]
+    forkedBlockState_ok_iff, block_ok_iff]
   constructor
   · rintro ⟨justified, known, threshold, computed, state, stateKnown, block, blockKnown, votes,
       score, weight, walk, rfl⟩
@@ -375,7 +383,7 @@ private theorem ite_ite_eq_ite_or {α : Type} {first second firstNat secondNat :
 
 /-- The exact choice of a proposer. -/
 theorem getProposerHead_ok_iff {headNode chosen : ForkChoiceNode} {slot : Slot} :
-    store.getProposerHead config headNode slot = .ok chosen ↔
+    store.getProposerHead config fork headNode slot = .ok chosen ↔
       -- The choice answers when the boost has worn off.
       store.proposerBoostRoot ≠ headNode.root ∧
       ∃ head parent late shuffling competitive recent onTime weak strong equivocation,
@@ -391,8 +399,8 @@ theorem getProposerHead_ok_iff {headNode chosen : ForkChoiceNode} {slot : Slot} 
         -- The slot of each block plus one must fit in 64 bits.
         parent.slot.toNat + 1 < 2 ^ 64 ∧
         head.slot.toNat + 1 < 2 ^ 64 ∧
-        store.isHeadWeak config headNode.root = .ok weak ∧
-        store.isParentStrong config headNode.root = .ok strong ∧
+        store.isHeadWeak config fork headNode.root = .ok weak ∧
+        store.isParentStrong config fork headNode.root = .ok strong ∧
         store.isProposerEquivocation headNode.root = .ok equivocation ∧
         -- The choice is the parent when either list of tests passes, and the head otherwise.
         chosen =
@@ -403,7 +411,7 @@ theorem getProposerHead_ok_iff {headNode chosen : ForkChoiceNode} {slot : Slot} 
               -- The second list is for a weak head of the previous slot whose proposer equivocated.
               (weak ∧ head.slot.toNat + 1 = slot.toNat ∧ equivocation)
           -- The parent node has the payload status that the head builds on.
-          then ⟨head.parentRoot, parentPayloadStatus head parent⟩
+          then ⟨head.parentRoot, parentPayloadStatus fork head parent⟩
           else headNode := by
   simp only [getProposerHead, bind_ok_iff, block_ok_iff]
   constructor
@@ -454,7 +462,7 @@ Let each test answer, and let the slot of each block plus one fit in 64 bits.
 
 Then the choice is the parent when either list of tests passes, and the head otherwise. -/
 theorem getProposerHead_eq {headNode : ForkChoiceNode} {slot : Slot}
-    {head parent : BeaconBlock preset fork}
+    {head parent : ForkedBeaconBlock preset}
     {late shuffling competitive recent onTime weak strong equivocation : Bool}
     (unboosted : store.proposerBoostRoot ≠ headNode.root)
     (headKnown : store.blocks[headNode.root]? = some head)
@@ -465,15 +473,15 @@ theorem getProposerHead_eq {headNode : ForkChoiceNode} {slot : Slot}
     (recentFound : store.isFinalizationOk config slot = .ok recent)
     (onTimeFound : store.isProposingOnTime config = .ok onTime)
     (parentFits : parent.slot.toNat + 1 < 2 ^ 64) (headFits : head.slot.toNat + 1 < 2 ^ 64)
-    (weakFound : store.isHeadWeak config headNode.root = .ok weak)
-    (strongFound : store.isParentStrong config headNode.root = .ok strong)
+    (weakFound : store.isHeadWeak config fork headNode.root = .ok weak)
+    (strongFound : store.isParentStrong config fork headNode.root = .ok strong)
     (equivocationFound : store.isProposerEquivocation headNode.root = .ok equivocation) :
-    store.getProposerHead config headNode slot = .ok
+    store.getProposerHead config fork headNode slot = .ok
       (if (late ∧ shuffling ∧ competitive ∧ recent ∧ onTime ∧
             (parent.slot.toNat + 1 = head.slot.toNat ∧ head.slot.toNat + 1 = slot.toNat) ∧
             weak ∧ strong) ∨
           (weak ∧ head.slot.toNat + 1 = slot.toNat ∧ equivocation)
-        then ⟨head.parentRoot, parentPayloadStatus head parent⟩
+        then ⟨head.parentRoot, parentPayloadStatus fork head parent⟩
         else headNode) :=
   getProposerHead_ok_iff.mpr ⟨unboosted, head, parent, late, shuffling, competitive,
     recent, onTime, weak, strong, equivocation, headKnown, parentKnown, lateFound, shufflingFound,
@@ -486,12 +494,12 @@ It builds on the parent only when the head is weak.
 
 The parent node has the payload status that the head builds on. -/
 theorem getProposerHead_ok {headNode chosen : ForkChoiceNode} {slot : Slot}
-    (found : store.getProposerHead config headNode slot = .ok chosen) :
+    (found : store.getProposerHead config fork headNode slot = .ok chosen) :
     chosen = headNode ∨
       ∃ block parent, store.blocks[headNode.root]? = some block ∧
         store.blocks[block.parentRoot]? = some parent ∧
-        chosen = ⟨block.parentRoot, parentPayloadStatus block parent⟩ ∧
-        store.isHeadWeak config headNode.root = .ok true := by
+        chosen = ⟨block.parentRoot, parentPayloadStatus fork block parent⟩ ∧
+        store.isHeadWeak config fork headNode.root = .ok true := by
   obtain ⟨_, head, parent, _, _, _, _, _, weak, _, _, known, parentKnown, _, _, _, _, _, _, _,
     weakFound, _, _, rfl⟩ := getProposerHead_ok_iff.mp found
   split
@@ -504,7 +512,7 @@ theorem getProposerHead_ok {headNode chosen : ForkChoiceNode} {slot : Slot}
 /-- From Gloas a proposer whose head is not pending never builds on a pending node. -/
 theorem getProposerHead_ne_pending {headNode chosen : ForkChoiceNode} {slot : Slot}
     (gloas : .glamsterdam ≤ fork) (notPending : headNode.payloadStatus ≠ .pending)
-    (found : store.getProposerHead config headNode slot = .ok chosen) :
+    (found : store.getProposerHead config fork headNode slot = .ok chosen) :
     chosen.payloadStatus ≠ .pending := by
   rcases getProposerHead_ok found with rfl | ⟨_, _, _, _, rfl, _⟩
   · exact notPending
@@ -513,7 +521,7 @@ theorem getProposerHead_ne_pending {headNode chosen : ForkChoiceNode} {slot : Sl
 /-- The proposer gets no answer while the head still holds the boost. -/
 theorem getProposerHead_boosted {headNode chosen : ForkChoiceNode} {slot : Slot}
     (boosted : store.proposerBoostRoot = headNode.root) :
-    store.getProposerHead config headNode slot ≠ .ok chosen :=
+    store.getProposerHead config fork headNode slot ≠ .ok chosen :=
   fun found => (getProposerHead_ok_iff.mp found).1 boosted
 
 /-- The unrealized justification read of a block is its stored entry. -/

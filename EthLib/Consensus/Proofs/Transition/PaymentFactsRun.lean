@@ -1,12 +1,12 @@
 module
 
-public import EthLib.Consensus.Proofs.Transition.PaymentReleaseRun
+public import EthLib.Consensus.Proofs.Transition.PaymentFactsPq
 public import EthLib.Consensus.Proofs.Transition.Trace
 
 /-!
 # Proofs: along a run from genesis, each queued builder withdrawal names a builder
 
-Each step of a chain keeps the facts on the payments, through the upgrades to Gloas and to Heze.
+Each step of a chain keeps the facts on the payments, through the upgrades to Gloas, Heze and PQ.
 
 So each queued builder withdrawal of a state of a run from genesis names a builder.
 
@@ -39,12 +39,15 @@ private theorem upgradeNext_builders_size {pre : ForkedBeaconState preset}
     obtain ⟨_, upgraded, rfl⟩ := computed
     obtain rfl := upgradeToHeze_ok_iff.mp upgraded
     rfl
+  -- PQ follows Heze, and its upgrade maps each builder to one builder.
   case hegota =>
-    simp only [upgradeNext] at computed
-    cases computed
-  all_goals
-    dsimp only at early
-    exact absurd early (by decide)
+    simp only [upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at computed
+    obtain ⟨_, upgraded, rfl⟩ := computed
+    obtain ⟨_, _, _, _, _, -, -, -, -, -, rfl⟩ := upgradeToPq_ok_iff.mp upgraded
+    exact Array.size_map ..
+  all_goals first
+    | (dsimp only at early; exact absurd early (by decide))
+    | (simp only [upgradeNext] at computed; cases computed)
 
 /-- The upgrades due at a slot keep the number of builders, from Gloas on. -/
 private theorem processUpgrades_builders_size {forked after : ForkedBeaconState preset}
@@ -71,7 +74,6 @@ theorem ChainStep.buildersGrowAcross {forked after : ForkedBeaconState preset}
     obtain ⟨advanced, advancedOk, upgraded⟩ := bind_ok_iff.mp computed
     rw [processUpgrades_builders_size (forked := ⟨forked.fork, advanced⟩) upgraded early late,
       advanceSlot_builders early advancedOk]
-    exact Nat.le_refl _
   | block engine signed validateResult applied =>
     obtain ⟨run, rfl⟩ := applySignedBlock_steps applied
     exact processBlock_buildersGrow early run.processedOk
@@ -82,13 +84,33 @@ theorem ChainStep.buildersGrowAcross {forked after : ForkedBeaconState preset}
 def ForkedPaymentFacts (forked : ForkedBeaconState preset) : Prop :=
   ∀ gloas : .glamsterdam ≤ forked.fork, PaymentFacts forked.state gloas
 
-/-- The upgrades due at a slot keep the facts on the payments. -/
-theorem ForkedPaymentFacts.processUpgrades {forked after : ForkedBeaconState preset}
-    (holds : ForkedPaymentFacts forked)
+/-- With a positive quorum, an upgrade keeps the facts on the payments, from Gloas. -/
+theorem upgradeNext_paymentFacts (positive : preset.PaymentQuorumPositive)
+    {pre : ForkedBeaconState preset}
+    {post : {post : ForkedBeaconState preset // pre.fork < post.fork}}
+    (holds : ForkedPaymentFacts pre) (computed : upgradeNext config checks pre = .ok post) :
+    ForkedPaymentFacts post.val := by
+  obtain ⟨fork, state⟩ := pre
+  cases fork <;>
+    simp only [Consensus.upgradeNext, bind_ok_iff, pure, Except.pure, Except.ok.injEq, throw,
+      throwThe, MonadExceptOf.throw, reduceCtorEq] at computed
+  -- The upgrade to Gloas starts the facts, and those to Heze and to PQ keep them.
+  all_goals first
+    | (subst computed; intro gloas; dsimp only at gloas; exact absurd gloas (by decide))
+    | (obtain ⟨_, upgraded, rfl⟩ := computed
+       first
+        | (intro gloas; dsimp only at gloas; exact absurd gloas (by decide))
+        | exact fun _ => paymentFacts_upgradeToGloas upgraded
+        | exact fun _ => (holds (by dsimp only; decide)).upgradeToHeze upgraded
+        | exact fun _ => (holds (by dsimp only; decide)).upgradeToPq positive upgraded)
+
+/-- With a positive quorum, the upgrades due at a slot keep the facts on the payments. -/
+theorem ForkedPaymentFacts.processUpgrades (positive : preset.PaymentQuorumPositive)
+    {forked after : ForkedBeaconState preset} (holds : ForkedPaymentFacts forked)
     (computed : Consensus.processUpgrades config checks forked = .ok after) :
     ForkedPaymentFacts after :=
-  processUpgrades_fromGloas (property := fun _ state gloas => PaymentFacts state gloas)
-    paymentFacts_upgradeToGloas (fun held upgraded => held.upgradeToHeze upgraded) holds computed
+  processUpgrades_induction (fun held stepOk => upgradeNext_paymentFacts positive held stepOk)
+    holds computed
 
 /-- With a positive quorum, one slot keeps the facts on the payments, with its upgrades. -/
 theorem ForkedPaymentFacts.advanceSlotAcross (positive : preset.PaymentQuorumPositive)
@@ -96,7 +118,7 @@ theorem ForkedPaymentFacts.advanceSlotAcross (positive : preset.PaymentQuorumPos
     (computed : Consensus.advanceSlotAcross config checks forked = .ok after) :
     ForkedPaymentFacts after := by
   obtain ⟨advanced, advancedOk, upgraded⟩ := bind_ok_iff.mp computed
-  exact ForkedPaymentFacts.processUpgrades (forked := ⟨forked.fork, advanced⟩)
+  exact ForkedPaymentFacts.processUpgrades (forked := ⟨forked.fork, advanced⟩) positive
     (fun gloas => (holds gloas).advanceSlot positive advancedOk) upgraded
 
 /-- One step of a chain keeps the facts on the payments, across forks.

@@ -38,43 +38,56 @@ theorem not_slashedAt {fork : Fork} {state : BeaconState preset fork}
   rw [same, unslashed] at slashed
   cases slashed
 
-/-- The keys counted for a link are recent at the state that counts them.
+/-- Each index counted for a link is active at the target epoch and names an unslashed validator.
 
-Both participation flags and pending votes select unslashed validators active at the target epoch.
+Both participation flags and pending votes select such indices.
+
+Only the pending votes of the state are an input. -/
+theorem counted_indices_recent {fork : Fork} {state : BeaconState preset fork}
+    {votes : Set (ValidatorIndex × AttestationData)} (pending : PendingVoted config votes state)
+    (later : GENESIS_EPOCH + 1 < getCurrentEpoch state) (current : Bool) (target : Checkpoint)
+    (targetEpoch : target.epoch =
+      if current then getCurrentEpoch state else getPreviousEpoch state)
+    {indices : List ValidatorIndex} (counted : targetIndices config state target.epoch =
+      .ok indices) :
+    ∀ i ∈ indices, i ∈ getActiveValidatorIndices state
+      (if current then getCurrentEpoch state else getPreviousEpoch state) ∧
+      ∃ v, getValidator state i = .ok v ∧ v.slashed = false := by
+  intro i member
+  rw [targetEpoch] at counted
+  rcases targetIndices_ok counted with ⟨_, counted⟩ | ⟨before, _, matching, counted⟩
+  · exact ⟨(mem_getUnslashedParticipatingIndices counted i member).1,
+      (mem_getUnslashedParticipatingIndices counted i member).2.1⟩
+  · -- A count is after the two epochs where equal justified fields are required.
+    have notEarly : JustifiedEarly state := by
+      intro small
+      have smallNat := UInt64.le_iff_toNat_le.mp small
+      have laterNat := UInt64.lt_iff_toNat_lt.mp later
+      omega
+    refine ⟨(PendingVoted.attester before pending notEarly current matching counted member).1,
+      ?_⟩
+    -- Before Altair the attesters are filtered to the unslashed ones.
+    simp only [getUnslashedAttestingIndices, bind_ok_iff, unslashedAmong] at counted
+    obtain ⟨_, _, filtered⟩ := counted
+    have passes := passes_of_mem_filterM_ok filtered member
+    simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq] at passes
+    obtain ⟨v, found, fresh⟩ := passes
+    exact ⟨v, found, by simpa using fresh⟩
+
+/-- The keys counted for a link are recent at the state that counts them.
 
 Only the pending votes of the state and distinct keys are inputs. -/
 private theorem counted_recent {fork : Fork} {state : BeaconState preset fork}
-    {votes : Set (ValidatorIndex × AttestationData)} (pending : PendingVoted votes state)
+    {votes : Set (ValidatorIndex × AttestationData)} (pending : PendingVoted config votes state)
     (unique : PubkeysDistinct state)
     (later : GENESIS_EPOCH + 1 < getCurrentEpoch state) (current : Bool) (target : Checkpoint)
     (targetEpoch : target.epoch =
       if current then getCurrentEpoch state else getPreviousEpoch state)
-    {indices : List ValidatorIndex} (counted : targetIndices state target.epoch = .ok indices) :
+    {indices : List ValidatorIndex} (counted : targetIndices config state target.epoch =
+      .ok indices) :
     keysAt state indices ⊆ recentKeys state := by
   classical
-  have facts : ∀ i ∈ indices, i ∈ getActiveValidatorIndices state
-      (if current then getCurrentEpoch state else getPreviousEpoch state) ∧
-      ∃ v, getValidator state i = .ok v ∧ v.slashed = false := by
-    intro i member
-    rw [targetEpoch] at counted
-    rcases targetIndices_ok counted with ⟨_, counted⟩ | ⟨before, _, matching, counted⟩
-    · exact ⟨(mem_getUnslashedParticipatingIndices counted i member).1,
-        (mem_getUnslashedParticipatingIndices counted i member).2.1⟩
-    · -- A count is after the two epochs where equal justified fields are required.
-      have notEarly : JustifiedEarly state := by
-        intro small
-        have smallNat := UInt64.le_iff_toNat_le.mp small
-        have laterNat := UInt64.lt_iff_toNat_lt.mp later
-        omega
-      refine ⟨(PendingVoted.attester before pending notEarly current matching counted member).1,
-        ?_⟩
-      -- Before Altair the attesters are filtered to the unslashed ones.
-      simp only [getUnslashedAttestingIndices, bind_ok_iff, unslashedAmong] at counted
-      obtain ⟨_, _, filtered⟩ := counted
-      have passes := passes_of_mem_filterM_ok filtered member
-      simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq] at passes
-      obtain ⟨v, found, fresh⟩ := passes
-      exact ⟨v, found, by simpa using fresh⟩
+  have facts := counted_indices_recent pending later current target targetEpoch counted
   intro key member
   simp only [keysAt, List.mem_toFinset, List.mem_filterMap] at member
   obtain ⟨i, member, found⟩ := member
@@ -96,29 +109,34 @@ private theorem counted_recent {fork : Fork} {state : BeaconState preset fork}
 
 They are unslashed and active at its current or its previous epoch.
 
-The run starts at a genesis built from deposits, and the preset meets the parameters. -/
+The run starts at a genesis built from deposits, and the preset meets the parameters.
+
+No two keys of the run may derive one legacy key at the upgrade to PQ. -/
 theorem quorum_voters_recent {g a : ForkedBeaconState preset} (run : Run config checks g a)
     (parameters : Parameters preset) (genesis : Genesis config checks g)
-    (call : QuorumCall run) :
+    (call : QuorumCall run) (keys : ¬ LegacyKeyCollision run.legacyKeys) :
     call.voters ⊆ recentKeys call.cached :=
   counted_recent (cached_participation run parameters genesis call.toEpochCall).1
-    (call.toEpochCall.pubkeysDistinct genesis)
+    (call.toEpochCall.pubkeysDistinct_of_keys genesis keys)
     call.later call.current call.target call.targetEpoch call.counted
 
 /-- The keys that a quorum counts are recent at the state of its test.
 
 The quorum is a quorum call of the run, or the test of one justification step at its last state.
 
-The run starts at a genesis built from deposits, and the preset meets the parameters. -/
+The run starts at a genesis built from deposits, and the preset meets the parameters.
+
+No two keys of the run may derive one legacy key at the upgrade to PQ. -/
 theorem view_voters_recent {g a : ForkedBeaconState preset} (run : Run config checks g a)
     (parameters : Parameters preset) (genesis : Genesis config checks g)
-    {view : TerminalView a} (call : ViewQuorum run view) :
+    {view : TerminalView config a} (call : ViewQuorum run view)
+    (keys : ¬ LegacyKeyCollision run.legacyKeys) :
     call.voters ⊆ recentKeys call.state.state := by
   cases call with
-  | inl c => exact quorum_voters_recent run parameters genesis c
+  | inl c => exact quorum_voters_recent run parameters genesis c keys
   | inr c =>
     -- The step counts at the last state, whose pending votes are those of the whole run.
     exact counted_recent (inherited_participation run .nil parameters genesis).1
-      (run.pubkeysDistinct genesis) c.later c.current c.target c.targetEpoch c.counted
+      (run.pubkeysDistinct_of_keys genesis keys) c.later c.current c.target c.targetEpoch c.counted
 
 end EthLib.Consensus.DirectSafety

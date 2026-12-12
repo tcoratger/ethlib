@@ -585,8 +585,11 @@ private theorem moves_exit (rates : Rates preset config) {a b : BeaconState pres
     initiateValidatorExit_ok computed
   · exact Moves.refl _
   intro r u holds
+  have removed : Holds config start ceiling (removeValidatorPqRegistration a index) r u :=
+    ⟨holds.opens, holds.size, holds.exits, holds.exitQueue, holds.consolidationQueue, holds.churn,
+      holds.potential⟩
   obtain ⟨epochLe, validators, slot, exitLe, consolidation, churnLe⟩ :=
-    exitEpochAndUpdateChurnAtFork_bound rates holds queue
+    exitEpochAndUpdateChurnAtFork_bound rates removed queue
   rw [getValidator_eq_getValidatorAt, getValidatorAt_eq_ok_iff] at found
   rw [setValidator_eq_setValidatorAt] at set
   obtain ⟨inside, rfl⟩ := setValidatorAt_ok set
@@ -602,7 +605,7 @@ private theorem moves_exit (rates : Rates preset config) {a b : BeaconState pres
   refine ⟨_, Holds.exit holds slot (i := index.toNat) (w := v.effectiveBalance)
     (by rw [keys_getElem? found, far]) (by rw [keys_putValidator, keysQueued]) started epochLe
     exitLe (fun electra => ?_) churnLe⟩
-  have := holds.consolidationQueue electra
+  have := removed.consolidationQueue electra
   show (queued.earliestConsolidationEpoch electra).toNat ≤ _
   rw [consolidation]
   omega
@@ -753,6 +756,15 @@ private theorem moves_queueConsolidation (rates : Rates preset config)
   simp only [costK]
   omega
 
+/-- From PQ, a voluntary exit request keeps the bounds, and its validator pays for its move. -/
+private theorem moves_voluntaryExitRequest (rates : Rates preset config)
+    {a b : BeaconState preset fork} {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (ok : processVoluntaryExitRequest config a pq request = .ok b) :
+    Moves config start ceiling 0 a b := by
+  rcases voluntaryExitRequest_cases ok with rfl | ⟨_, _, _, exited⟩
+  · exact Moves.refl _
+  · exact moves_exit rates exited
+
 /-- A consolidation request keeps the bounds, whether it switches, consolidates or does nothing. -/
 private theorem moves_consolidationRequest (rates : Rates preset config)
     {a b : BeaconState preset fork} {electra : .pectra ≤ fork} {request : ConsolidationRequest}
@@ -782,7 +794,8 @@ private theorem Plain.add {a b : BeaconState preset fork} {key : Cryptography.Bl
     exact ⟨rfl, rfl, rfl, rfl⟩
   refine ⟨shape.1, ⟨[((getValidatorFromDeposit preset fork key credentials amount).exitEpoch,
     (getValidatorFromDeposit preset fork key credentials amount).effectiveBalance)],
-    by simp [keys, pushed], by simp [getValidatorFromDeposit]⟩, shape.2.1, shape.2.2.1,
+    by simp [keys, pushed], by simp [getValidatorFromDeposit, DepositExtras.none]⟩, shape.2.1,
+    shape.2.2.1,
     shape.2.2.2⟩
 
 private theorem Plain.deposit {a b : BeaconState preset fork} {before : fork < .hegota}
@@ -797,7 +810,8 @@ private theorem Plain.deposit {a b : BeaconState preset fork} {before : fork < .
   · rcases applyPendingDeposit_cases pending with rfl | ⟨_, raised⟩ | ⟨_, added⟩
     · exact Plain.refl _
     · exact Plain.increase raised
-    · exact Plain.add added
+    · rw [depositExtras_of_lt_pq (Nat.lt_trans before (by decide))] at added
+      exact Plain.add added
 
 private theorem Plain.depositRequest {a b : BeaconState preset fork} {electra : .pectra ≤ fork}
     {request : DepositRequest} (ok : processDepositRequest a electra request = .ok b) :
@@ -864,7 +878,7 @@ private theorem moves_slash (rates : Rates preset config) {a b : BeaconState pre
     ((Plain.of_setValidator run.validatorOk run.markedOk rfl rfl).trans tail).moves
 
 private theorem moves_proposerSlashing (rates : Rates preset config)
-    {a b : BeaconState preset fork} {slashing : ProposerSlashing}
+    {a b : BeaconState preset fork} {slashing : ProposerSlashing _}
     (ok : processProposerSlashing config checks a slashing = .ok b) :
     Moves config start ceiling 0 a b := by
   have slashed := slashValidator_of_processProposerSlashing ok
@@ -910,8 +924,9 @@ private theorem moves_parentPayload (rates : Rates preset config)
     (ok : processParentExecutionPayload config checks a gloas body = .ok b) :
     Moves config start ceiling (partialExitCost preset cap body) a b := by
   rcases processParentExecutionPayload_ok ok with ⟨-, -, rfl⟩ |
-    ⟨-, settled, _, _, _, _, exited, _, settledOk, depositsOk, withdrawalsOk, consolidationsOk,
-      buildersOk, exitsOk, -, recorded⟩
+    ⟨-, settled, _, _, _, _, exited, validatorRegistrations, builderRegistrations,
+      validatorRecords, builderRecords, requested, _, settledOk, depositsOk, withdrawalsOk,
+      consolidationsOk, buildersOk, exitsOk, -, -, requestedOk, -, recorded⟩
   · exact (Moves.refl _).mono (Nat.zero_le _)
   have cost : partialExitCost preset cap body =
       ((body.parentExecutionRequests gloas).withdrawals.data.toList.map fun request =>
@@ -925,12 +940,20 @@ private theorem moves_parentPayload (rates : Rates preset config)
     rw [settleParentPayment_eq settledOk]
     exact capped
   have builders := foldlM_ok_rel Plain Plain.refl Plain.trans (fun _ _ _ ok => by
-      obtain ⟨_, rfl⟩ := processBuilderDepositRequest_eq ok
+      obtain ⟨_, _, rfl⟩ := processBuilderDepositRequest_eq ok
       exact Plain.of_validators) buildersOk
   have exits := foldlM_ok_rel Plain Plain.refl Plain.trans (fun _ _ _ ok => by
-      obtain ⟨_, rfl⟩ := processBuilderExitRequest_eq ok
+      obtain ⟨_, _, rfl⟩ := processBuilderExitRequest_builders ok
       exact Plain.of_validators) exitsOk
-  have last : Plain exited b := by
+  -- From PQ the voluntary exits of validators follow the PQ registrations and preregistrations.
+  have registered : Plain exited { exited with
+      validatorPqRegistrations := validatorRegistrations
+      builderPqRegistrations := builderRegistrations
+      validatorPreregistrations := validatorRecords
+      builderPreregistrations := builderRecords } := Plain.of_validators
+  have voluntary := processParentVoluntaryExits_rel (Moves config start ceiling 0) Moves.refl
+    (fun one two => one.trans₀ two) (moves_voluntaryExitRequest rates) requestedOk
+  have last : Plain requested b := by
     rw [recorded]
     exact Plain.of_validators
   have whole := (settledPlain.moves (config := config) (start := start)
@@ -939,7 +962,8 @@ private theorem moves_parentPayload (rates : Rates preset config)
     (moves_withdrawalRequests rates
       ((depositRequests_balanceSum depositsOk).trans_le settledCapped) withdrawalsOk).trans <|
     (Moves.foldlM (fun _ _ _ ok => moves_consolidationRequest rates ok) consolidationsOk).trans <|
-    builders.moves.trans <| exits.moves.trans last.moves
+    builders.moves.trans <| exits.moves.trans <| registered.moves.trans <|
+    voluntary.trans last.moves
   exact whole.mono (by omega)
 
 /-- The proposer slashings of a body, then attester slashings, keep the bounds and spend nothing. -/
@@ -967,7 +991,7 @@ private theorem moves_operations (rates : Rates preset config)
         a = .ok b) : Moves config start ceiling 0 a b :=
     Moves.foldlM (fun _ _ _ ok => (Plain.attestation ok).moves) ok
   have exits {a b : BeaconState preset fork}
-      (ok : body.voluntaryExits.data.toList.foldlM (processVoluntaryExit config checks) a =
+      (ok : body.exits.toList.foldlM (processVoluntaryExit config checks) a =
         .ok b) : Moves config start ceiling 0 a b :=
     Moves.foldlM (fun _ _ _ ok => moves_exit rates (processVoluntaryExit_initiates ok)) ok
   have change {a b : BeaconState preset fork} {signed : SignedBLSToExecutionChange}

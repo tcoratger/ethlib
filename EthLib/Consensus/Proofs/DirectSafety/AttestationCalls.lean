@@ -32,17 +32,21 @@ def slashingCalls {fork : Fork} (config : Config) (state : BeaconState preset fo
 
 From Altair that is the state before the attestation.
 
-Before Altair it is the state that the attestation step returns. -/
+Before Altair it is the state that the attestation step returns.
+
+From PQ an attestation carries no signature, so it gives no call. -/
 def attestationCall {fork : Fork} (config : Config) (checks : SignatureChecks)
     (parentSlot : Slot) (state : BeaconState preset fork) (attestation : Attestation preset fork) :
     List (Array BLSPubkey × ByteArray × BLSSignature) :=
-  let checked : Option (BeaconState preset fork) :=
-    if .altair ≤ fork then some state
-    else (processAttestation config checks state parentSlot attestation).toOption
-  (do
-    let checked ← checked
-    let indexed ← (getIndexedAttestation checked attestation).toOption
-    indexedCall config checked indexed).toList
+  if before : fork < .pq then
+    let checked : Option (BeaconState preset fork) :=
+      if .altair ≤ fork then some state
+      else (processAttestation config checks state parentSlot attestation).toOption
+    (do
+      let checked ← checked
+      let indexed ← (getIndexedAttestation config checked attestation (.absent before)).toOption
+      indexedCall config checked indexed).toList
+  else []
 
 /-- The aggregate calls of a block, from the state before it.
 
@@ -110,10 +114,11 @@ theorem mem_blockAggregateCalls_of_site {fork : Fork} {engine : ExecutionEngine 
     simp only [proposers]
     refine List.mem_append_left _ (mem_foldlMCollect_of_visits ⟨_, _, split, earlier⟩ ?_)
     rcases which with rfl | rfl <;> simp [slashingCalls, called]
-  | attestation split proposers slashings earlier processed indexedOk =>
+  | attestation split proposers slashings earlier processed before indexedOk =>
     simp only [proposers, slashings]
     refine List.mem_append_right _ (mem_foldlMCollect_of_visits ⟨_, _, split, earlier⟩ ?_)
     unfold attestationCall
+    rw [dite_eq_left_of_eq_true (eq_true before)]
     by_cases altair : Fork.altair ≤ fork
     · simp only [altair, ↓reduceIte] at called indexedOk ⊢
       simp [indexedOk, called, Except.toOption]
@@ -153,12 +158,20 @@ theorem keys_size_le_of_indexedCall {fork : Fork} {state : BeaconState preset fo
     {indexed : IndexedAttestation preset fork} {call : Array BLSPubkey × ByteArray × BLSSignature}
     (called : indexedCall config state indexed = some call) :
     call.1.size ≤ preset.largestAttesters := by
+  -- There is a call only before PQ, where it is the call of the check.
+  unfold indexedCall at called
+  split at called
+  case isFalse => cases called
+  rename_i early
   have sized := size_of_checkCall_eq_some called
   have limit := indexed.attestingIndices.size_le_limit
   simp only [Array.length_toList] at sized
+  have committees : maxCommitteesPerSlot preset fork = preset.MAX_COMMITTEES_PER_SLOT := by
+    simp [maxCommitteesPerSlot, show ¬Fork.pq ≤ fork from Nat.not_le.mpr early]
   unfold Preset.largestAttesters
   by_cases electra : Fork.pectra ≤ fork
   · have bound := maxAttesters_of_le (preset := preset) electra
+    rw [committees] at bound
     omega
   · have bound := maxAttesters_of_lt (preset := preset) (Nat.lt_of_not_le electra)
     omega
@@ -183,6 +196,8 @@ theorem keys_size_le_of_mem_blockAggregateCalls {fork : Fork}
     · simp at attestation
     obtain ⟨state, attestation, -, inCall⟩ := exists_of_mem_foldlMCollect attestation
     unfold attestationCall at inCall
+    split at inCall
+    case isFalse => cases inCall
     simp only [Option.mem_toList, Option.bind_eq_some_iff, bind] at inCall
     obtain ⟨_, -, _, -, called⟩ := inCall
     exact keys_size_le_of_indexedCall called
@@ -193,25 +208,41 @@ theorem length_blockAggregateCalls_le {fork : Fork}
     (block : BeaconBlock preset fork) :
     (blockAggregateCalls config checks engine before block).length ≤
       preset.largestAggregateCallsPerBlock := by
-  -- Two calls for each attester slashing, and one for each attestation.
+  -- Before PQ, two calls for each attester slashing and one for each attestation.
+  --
+  -- From PQ there are none.
   have slashings := length_foldlMCollect_le
     (g := processAttesterSlashing (preset := preset) (fork := fork) config checks)
-    (c := slashingCalls config) (fun _ => 2) (fun state slashing => by
-      unfold slashingCalls
-      cases indexedCall config state slashing.attestation1 <;>
-        cases indexedCall config state slashing.attestation2 <;> simp)
+    (c := slashingCalls config) (fun _ => if fork < .pq then 2 else 0) (fun state slashing => by
+      unfold slashingCalls indexedCall
+      split <;> [skip; simp]
+      cases checkCall config state slashing.attestation1.attestingIndices.data.toList
+          DOMAIN_BEACON_ATTESTER slashing.attestation1.data.target.epoch
+          slashing.attestation1.data (slashing.attestation1.signature ‹_›) <;>
+        cases checkCall config state slashing.attestation2.attestingIndices.data.toList
+          DOMAIN_BEACON_ATTESTER slashing.attestation2.data.target.epoch
+          slashing.attestation2.data (slashing.attestation2.signature ‹_›) <;> simp)
   have attestations := length_foldlMCollect_le
     (g := (processAttestation config checks · before.latestBlockHeader.slot ·))
     (c := attestationCall (preset := preset) (fork := fork) config checks
-      before.latestBlockHeader.slot) (fun _ => 1)
-    (fun _ _ => by unfold attestationCall; split <;> simp [Option.length_toList_le])
+      before.latestBlockHeader.slot) (fun _ => if fork < .pq then 1 else 0)
+    (fun _ _ => by
+      unfold attestationCall
+      split
+      · rename_i early
+        split <;> simp [Option.length_toList_le]
+      · simp)
   -- The block limits of its fork give at most the bound.
-  have limit : 2 * block.body.attesterSlashings.data.size + block.body.attestations.data.size ≤
-      preset.largestAggregateCallsPerBlock := by
+  have limit : fork < .pq →
+      2 * block.body.attesterSlashings.data.size + block.body.attestations.data.size ≤
+        preset.largestAggregateCallsPerBlock := by
+    intro early
+    have notPq : ¬Fork.pq ≤ fork := Nat.not_le.mpr early
     have slashingCount := block.body.attesterSlashings.size_le_limit
     have attestationCount := block.body.attestations.size_le_limit
     unfold Preset.largestAggregateCallsPerBlock
-    simp only [parameters] at slashingCount attestationCount
+    simp only [parameters, ge_iff_le, notPq, ↓reduceIte]
+      at slashingCount attestationCount
     by_cases electra : Fork.pectra ≤ fork <;>
       simp only [electra, ↓reduceIte] at slashingCount attestationCount <;> omega
   simp only [List.map_const', List.sum_replicate_nat]
@@ -225,13 +256,24 @@ theorem length_blockAggregateCalls_le {fork : Fork}
   rw [List.length_append]
   have s := slashings proposersDone block.body.attesterSlashings.data.toList
   simp only [Array.length_toList] at s
-  split
-  · simp only [List.length_nil]
-    omega
-  · rename_i slashingsDone _
-    have a := attestations slashingsDone block.body.attestations.data.toList
-    simp only [Array.length_toList] at a
-    omega
+  by_cases early : fork < .pq
+  · have bound := limit early
+    simp only [early, ↓reduceIte] at s
+    split
+    · simp only [List.length_nil]
+      omega
+    · rename_i slashingsDone _
+      have a := attestations slashingsDone block.body.attestations.data.toList
+      simp only [Array.length_toList, early, ↓reduceIte] at a
+      omega
+  · simp only [early, ↓reduceIte, Nat.mul_zero] at s
+    split
+    · simp only [List.length_nil]
+      omega
+    · rename_i slashingsDone _
+      have a := attestations slashingsDone block.body.attestations.data.toList
+      simp only [Array.length_toList, early, ↓reduceIte, Nat.mul_zero] at a
+      omega
 
 /-- Each call of a run lists at most the bound on the validators of an attestation. -/
 theorem _root_.EthLib.Consensus.Run.keys_size_le_of_mem_aggregateCallList

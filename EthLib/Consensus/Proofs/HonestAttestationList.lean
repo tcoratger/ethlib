@@ -18,7 +18,7 @@ From Electra the same holds for a list of honest aggregates, each covering one s
 
 namespace EthLib.Consensus
 
-open Base Cryptography.Bls
+open Base Cryptography.Bls Cryptography.Xmss
 
 variable {preset : Preset} {fork : Base.Fork} {config : Config} {state : BeaconState preset fork}
 
@@ -172,14 +172,10 @@ private theorem processAttestation_raise {budget scoreBound : Nat} {checks : Sig
       updated.data.size = state.validators.data.size ∧
       reward.toNat ≤ state.validators.data.size * (64 * preset.baseRewardCeiling) / 448 := by
   rw [processAttestation_of_altair altair] at computed
+  -- The proposer reward comes last but for the payments.
   obtain ⟨run, rfl⟩ := processAttestationAltair_steps computed
-  obtain ⟨named, namedOk, indices⟩ := getAttestingIndices_of_getIndexedAttestation run.indexedOk
-  rw [run.attestersOk, Except.ok.injEq] at namedOk
-  subst namedOk
   -- The attesters are distinct validators of the registry, so there are at most that many.
-  have inside : ∀ attester ∈ run.attesters, attester.toNat < state.validators.data.size :=
-    fun attester member =>
-      isValidIndexedAttestation_lt_size run.validOk attester (by rw [indices]; simpa using member)
+  have inside := lt_size_of_getAttestingIndices run.attestersOk
   have counted := Nat.mul_le_mul_right (64 * preset.baseRewardCeiling)
     (length_le_of_toNat_nodup (getAttestingIndices_nodup run.attestersOk) inside)
   -- The total active balance is the one that the budget bounds, so each base reward is small.
@@ -335,12 +331,17 @@ From Gloas the index of each vote is its payload vote, 0 for a vote at its own s
 
 From Gloas each pending payment plus the budget fits, and the buffer of roots reaches two epochs.
 
+From PQ each vote also comes at least the least inclusion delay of PQ after its slot.
+
 Each honest member of each committee then holds the timely target flag of its target epoch.
 
 That needs the state to hold the target root for the first slot of that epoch. -/
 theorem foldlM_processAttestation_honestAttestation {budget scoreBound : Nat}
     (altair : .altair ≤ fork)
     {honest : Finset ValidatorIndex} {key : ValidatorIndex → Signatures.SecretKey}
+    {prover : XMSSProver}
+    {xmssKey : ValidatorIndex → Since .pq fork Bytes32}
+    {xmssLeaf : ValidatorIndex → Epoch → Since .pq fork UInt64}
     (parentSlot : Slot) (roots : preset.RootsReachPreviousEpoch)
     (gloasRoots : .glamsterdam ≤ fork →
       2 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat)
@@ -363,31 +364,35 @@ theorem foldlM_processAttestation_honestAttestation {budget scoreBound : Nat}
       vote.1.target.epoch = getCurrentEpoch state)
     (slotEpoch : ∀ vote ∈ votes, vote.1.target.epoch = computeEpochAtSlot preset vote.1.slot)
     (past : ∀ vote ∈ votes, vote.1.slot.toNat < state.slot.toNat)
-    (early : ∀ vote ∈ votes,
+    (early : ∀ vote ∈ votes, fork < .pq →
       vote.1.slot.toNat + preset.MIN_ATTESTATION_INCLUSION_DELAY.toNat ≤ state.slot.toNat)
+    (earlyPq : ∀ vote ∈ votes, .pq ≤ fork →
+      vote.1.slot.toNat + preset.MIN_ATTESTATION_INCLUSION_DELAY_PQ.toNat ≤ state.slot.toNat)
     (deadline : ∀ vote ∈ votes, fork < .dencun →
       state.slot.toNat ≤ vote.1.slot.toNat + preset.SLOTS_PER_EPOCH.toNat)
     (indexed : ∀ vote ∈ votes, if .glamsterdam ≤ fork then
         vote.1.index < 2 ∧ (isAttestationSameSlot state vote.1 = .ok true → vote.1.index = 0)
       else vote.1.index = if .pectra ≤ fork then 0 else vote.2)
-    (below : ∀ vote ∈ votes, vote.2 < getCommitteeCountPerSlot state vote.1.target.epoch)
+    (below : ∀ vote ∈ votes, vote.2 < getCommitteeCountPerSlot config state vote.1.target.epoch)
     (source : ∀ vote ∈ votes, vote.1.source =
       if vote.1.target.epoch = getCurrentEpoch state then state.currentJustifiedCheckpoint
       else state.previousJustifiedCheckpoint)
     (registered : ∀ index ∈ honest, ∃ validator,
-      getValidator state index = .ok validator ∧ validator.pubkey = Signatures.skToPk (key index))
+      getValidator state index = .ok validator ∧
+        (fork < .pq → validator.pubkey = Signatures.skToPk (key index)))
     (sum : ∀ vote ∈ votes, ∀ committee,
-      getBeaconCommittee state vote.1.slot vote.2 = .ok committee →
+      getBeaconCommittee config state vote.1.slot vote.2 = .ok committee → fork < .pq →
         (((honestSigners honest committee).map key).map (·.val)).sum ≠ 0)
     (proposer : ∃ index, getBeaconProposerIndex state = .ok index ∧
       index.toNat < state.validators.data.size)
     {attestations : List (Attestation preset fork)}
     (built : List.Forall₂ (fun vote attestation =>
-      honestAttestation config state honest key vote.1 vote.2 = .ok attestation)
+      honestAttestation config state honest key prover xmssKey xmssLeaf vote.1 vote.2
+        = .ok attestation)
         votes attestations) :
     ∃ after, attestations.foldlM (processAttestation config .bls · parentSlot ·) state = .ok after ∧
       ∀ vote ∈ votes, getBlockRoot state vote.1.target.epoch = .ok vote.1.target.root →
-        ∀ committee, getBeaconCommittee state vote.1.slot vote.2 = .ok committee →
+        ∀ committee, getBeaconCommittee config state vote.1.slot vote.2 = .ok committee →
           ∀ index ∈ committee, index ∈ honest → TargetFlagAt (recentParticipation after altair
             (vote.1.target.epoch == getCurrentEpoch state)) index.toNat := by
   -- The registry has a validator, so the ceiling of a base reward fits.
@@ -407,25 +412,29 @@ theorem foldlM_processAttestation_honestAttestation {budget scoreBound : Nat}
     increment scaled positive (by omega) (by omega)
     (fun (vote : AttestationData × CommitteeIndex) index =>
       getBlockRoot state vote.1.target.epoch = .ok vote.1.target.root ∧
-      ∃ committee, getBeaconCommittee state vote.1.slot vote.2 = .ok committee ∧
+      ∃ committee, getBeaconCommittee config state vote.1.slot vote.2 = .ok committee ∧
         index ∈ committee ∧ index ∈ honest)
     (fun vote => vote.1.target.epoch == getCurrentEpoch state)
     (((List.forall₂_and_left _ _).mpr
       ⟨fun vote member => And.intro (recent vote member) (And.intro (slotEpoch vote member)
         (And.intro (past vote member) (And.intro (early vote member)
+          (And.intro (earlyPq vote member)
           (And.intro (deadline vote member) (And.intro (indexed vote member) (And.intro
-            (below vote member) (And.intro (source vote member) (sum vote member)))))))),
+            (below vote member) (And.intro (source vote member) (sum vote member))))))))),
         built⟩).imp
-      fun vote attestation ⟨⟨recent, slotEpoch, past, early, deadline, indexed, below, source,
-        sum⟩, head⟩ funds first shaped holds participation paid room => by
+      fun vote attestation ⟨⟨recent, slotEpoch, past, early, earlyPq, deadline, indexed, below,
+        source, sum⟩, head⟩ funds first shaped holds participation paid room => by
       -- The committee of the vote has a value, since its honest attestation reads it.
       obtain ⟨committee, committeeOk⟩ :
-          ∃ committee, getBeaconCommittee state vote.1.slot vote.2 = .ok committee := by
+          ∃ committee, getBeaconCommittee config state vote.1.slot vote.2 = .ok committee := by
         have read := head
+        by_cases electra : .pectra ≤ fork
+        · rw [honestAttestation_of_pectra_le electra] at read
+          obtain ⟨committee, found, -⟩ := bind_ok_iff.mp read
+          exact ⟨committee, mapError_ok_iff.mp found⟩
         unfold honestAttestation at read
         split at read
-        · obtain ⟨committee, found, -⟩ := bind_ok_iff.mp read
-          exact ⟨committee, mapError_ok_iff.mp found⟩
+        · contradiction
         · rename_i electra
           obtain ⟨committee, found, -⟩ := bind_ok_iff.mp read
           have notGloas : ¬.glamsterdam ≤ fork := fun gloas =>
@@ -444,8 +453,9 @@ theorem foldlM_processAttestation_honestAttestation {budget scoreBound : Nat}
         (state := { state with
           balances := balances, previousEpochParticipation := previous,
           currentEpochParticipation := current, builderPendingPayments := payments }) altair
-        parentSlot roots gloasRoots slotRoom increment scaled holds participation paid room recent
-        slotEpoch past early deadline
+        parentSlot roots gloasRoots slotRoom increment scaled holds participation paid room
+        recent
+        slotEpoch past early earlyPq deadline
         indexed
         below committeeOk source
         (fun index signer => registered index (mem_honestSigners.mp signer).2)
@@ -476,12 +486,17 @@ From Gloas the index of each aggregate is its payload vote, 0 for a vote at its 
 
 From Gloas each pending payment plus the budget fits, and the buffer of roots reaches two epochs.
 
+From PQ each vote also comes at least the least inclusion delay of PQ after its slot.
+
 Each honest member of each committee of each slot then holds the timely target flag.
 
 That needs the state to hold the target root for the first slot of the target epoch. -/
 theorem foldlM_processAttestation_honestSlotAggregate {budget scoreBound : Nat}
     (electra : .pectra ≤ fork)
     {honest : Finset ValidatorIndex} {key : ValidatorIndex → Signatures.SecretKey}
+    {prover : XMSSProver}
+    {xmssKey : ValidatorIndex → Since .pq fork Bytes32}
+    {xmssLeaf : ValidatorIndex → Epoch → Since .pq fork UInt64}
     (parentSlot : Slot) (roots : preset.RootsReachPreviousEpoch)
     (gloasRoots : .glamsterdam ≤ fork →
       2 * preset.SLOTS_PER_EPOCH.toNat ≤ preset.SLOTS_PER_HISTORICAL_ROOT.toNat)
@@ -504,34 +519,39 @@ theorem foldlM_processAttestation_honestSlotAggregate {budget scoreBound : Nat}
       data.target.epoch = getCurrentEpoch state)
     (slotEpoch : ∀ data ∈ datas, data.target.epoch = computeEpochAtSlot preset data.slot)
     (past : ∀ data ∈ datas, data.slot.toNat < state.slot.toNat)
-    (early : ∀ data ∈ datas,
+    (early : ∀ data ∈ datas, fork < .pq →
       data.slot.toNat + preset.MIN_ATTESTATION_INCLUSION_DELAY.toNat ≤ state.slot.toNat)
+    (earlyPq : ∀ data ∈ datas, .pq ≤ fork →
+      data.slot.toNat + preset.MIN_ATTESTATION_INCLUSION_DELAY_PQ.toNat ≤ state.slot.toNat)
     (indexed : ∀ data ∈ datas, if .glamsterdam ≤ fork then
         data.index < 2 ∧ (isAttestationSameSlot state data = .ok true → data.index = 0)
       else data.index = 0)
     (shuffleRoom : ∀ data ∈ datas, (getActiveValidatorIndices state data.target.epoch).length *
-      ((getCommitteeCountPerSlot state data.target.epoch).toNat *
+      ((getCommitteeCountPerSlot config state data.target.epoch).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
     (source : ∀ data ∈ datas, data.source =
       if data.target.epoch = getCurrentEpoch state then state.currentJustifiedCheckpoint
       else state.previousJustifiedCheckpoint)
     (registered : ∀ index ∈ honest, ∃ validator,
-      getValidator state index = .ok validator ∧ validator.pubkey = Signatures.skToPk (key index))
+      getValidator state index = .ok validator ∧
+        (fork < .pq → validator.pubkey = Signatures.skToPk (key index)))
     (sum : ∀ data ∈ datas, ∀ committees, (List.range
-        (getCommitteeCountPerSlot state data.target.epoch).toNat).mapM
-      (fun position => getBeaconCommittee state data.slot position.toUInt64) = .ok committees →
+        (getCommitteeCountPerSlot config state data.target.epoch).toNat).mapM
+      (fun position => getBeaconCommittee config state data.slot position.toUInt64) =
+        .ok committees → fork < .pq →
         (((committees.flatMap (honestSigners honest)).map key).map (·.val)).sum ≠ 0)
     (proposer : ∃ index, getBeaconProposerIndex state = .ok index ∧
       index.toNat < state.validators.data.size)
     {attestations : List (Attestation preset fork)}
     (built : List.Forall₂ (fun data attestation =>
-      honestSlotAggregate electra config state honest key data = .ok attestation)
+      honestSlotAggregate electra config state honest key prover xmssKey xmssLeaf data
+        = .ok attestation)
         datas attestations) :
     ∃ after, attestations.foldlM (processAttestation config .bls · parentSlot ·) state = .ok after ∧
       ∀ data ∈ datas, getBlockRoot state data.target.epoch = .ok data.target.root →
         ∀ committeeIndex committee,
-          committeeIndex < getCommitteeCountPerSlot state data.target.epoch →
-          getBeaconCommittee state data.slot committeeIndex = .ok committee →
+          committeeIndex < getCommitteeCountPerSlot config state data.target.epoch →
+          getBeaconCommittee config state data.slot committeeIndex = .ok committee →
             ∀ index ∈ committee, index ∈ honest → TargetFlagAt (recentParticipation after
               (Nat.le_trans (by decide) electra) (data.target.epoch == getCurrentEpoch state))
                 index.toNat := by
@@ -550,16 +570,17 @@ theorem foldlM_processAttestation_honestSlotAggregate {budget scoreBound : Nat}
     (fun (data : AttestationData) index =>
       getBlockRoot state data.target.epoch = .ok data.target.root ∧
       ∃ committeeIndex committee,
-        committeeIndex < getCommitteeCountPerSlot state data.target.epoch ∧
-        getBeaconCommittee state data.slot committeeIndex = .ok committee ∧
+        committeeIndex < getCommitteeCountPerSlot config state data.target.epoch ∧
+        getBeaconCommittee config state data.slot committeeIndex = .ok committee ∧
         index ∈ committee ∧ index ∈ honest)
     (fun data => data.target.epoch == getCurrentEpoch state)
     (((List.forall₂_and_left _ _).mpr
       ⟨fun data member => And.intro (recent data member) (And.intro (slotEpoch data member)
         (And.intro (past data member) (And.intro (early data member)
+          (And.intro (earlyPq data member)
           (And.intro (indexed data member) (And.intro (shuffleRoom data member)
-            (And.intro (source data member) (sum data member))))))), built⟩).imp
-      fun data attestation ⟨⟨recent, slotEpoch, past, early, indexed, shuffleRoom, source,
+            (And.intro (source data member) (sum data member)))))))), built⟩).imp
+      fun data attestation ⟨⟨recent, slotEpoch, past, early, earlyPq, indexed, shuffleRoom, source,
         sum⟩, head⟩ funds first shaped holds participation paid room => by
       -- The committees of the slot have values, since the aggregate reads them.
       obtain ⟨committees, committeesOk⟩ := committees_of_honestSlotAggregate electra head
@@ -570,8 +591,9 @@ theorem foldlM_processAttestation_honestSlotAggregate {budget scoreBound : Nat}
         (state := { state with
           balances := balances, previousEpochParticipation := previous,
           currentEpochParticipation := current, builderPendingPayments := payments }) electra
-        parentSlot roots gloasRoots slotRoom increment scaled holds participation paid room recent
-        slotEpoch past early
+        parentSlot roots gloasRoots slotRoom increment scaled holds participation paid room
+        recent
+        slotEpoch past early earlyPq
         indexed
         (by rw [← slotEpoch]; exact committeesOk)
         (by rw [← slotEpoch]; exact shuffleRoom) source

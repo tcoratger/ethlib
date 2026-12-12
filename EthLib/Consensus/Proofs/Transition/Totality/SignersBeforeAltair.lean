@@ -20,6 +20,7 @@ namespace EthLib.Consensus
 open Base
 
 variable {preset : Preset} {fork : Base.Fork} {state : BeaconState preset fork}
+  {config : Config}
 
 /-- At every fork, the signers hold at most the total active balance under two conditions.
 
@@ -30,7 +31,7 @@ It assumes that the pending attestations are well formed.
 Every state from Altair meets that premise, since it reads only states before Altair. -/
 theorem NoExitAtBoundary.signersWithinActive_of_pendingWellFormed
     (noExit : NoExitAtBoundary state) (wellFormed : PendingWellFormed state) :
-    SignersWithinActive state := by
+    SignersWithinActive config state := by
   by_cases altair : .altair ≤ fork
   · exact noExit.signersWithinActive altair
   have before : fork < .altair := Nat.lt_of_not_le altair

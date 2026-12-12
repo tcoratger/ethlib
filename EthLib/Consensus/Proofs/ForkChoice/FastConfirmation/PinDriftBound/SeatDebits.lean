@@ -26,7 +26,7 @@ variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 /-- The participant reward at a state is at most the envelope of a total.
 
 The total of the state is within three halves of that total. -/
-private theorem syncReward_le_envelope {fork : Fork} {s : BeaconState preset fork}
+theorem syncReward_le_envelope {fork : Fork} {s : BeaconState preset fork}
     {reward T : Gwei} (rewardOk : syncParticipantReward s = .ok reward)
     (totalOk : getTotalActiveBalance s = .ok T) (total : ℕ) (band : 2 * T.toNat ≤ 3 * total) :
     reward.toNat ≤ PinTerms.syncEnvelope preset total := by
@@ -138,10 +138,13 @@ theorem blockReplay_sync_split {fork : Fork} {a t : BeaconState preset fork}
       events = rest ++ [⟨.sync, ⟨fork, c⟩, ⟨fork, t⟩, credit, debit⟩] ∧
       (∀ i, (rest.map (PinDrift.Internal.syncDebit i)).sum = 0) ∧
       (∀ i, (rest.map (PinDrift.Internal.syncCredit i)).sum = 0) ∧
-      processSyncAggregate config checks c altair aggregate = .ok t := by
+      processSyncAggregate config checks c ⟨altair, Nat.lt_trans early (by decide)⟩ aggregate =
+        .ok t := by
   have normalized := replay
   unfold blockBalanceReplay at normalized
-  simp only [altair, ↓reduceDIte] at normalized
+  -- Before Gloas the block holds its sync aggregate.
+  have during : .altair ≤ fork ∧ fork < .pq := ⟨altair, Nat.lt_trans early (by decide)⟩
+  simp only [during, and_self, ↓reduceDIte] at normalized
   simp only [← bind_assoc, DirectSafety.Apriori.Internal.except_dite_bind] at normalized
   simp only [bind_assoc] at normalized
   simp only [bind_ok_iff, ensure_ok_iff] at normalized
@@ -189,9 +192,11 @@ theorem blockReplay_sync_split {fork : Fork} {a t : BeaconState preset fork}
 
 /-- From Gloas, the replay of a block ends with its one sync pass, after events of other sources.
 
-The pass is the sync aggregate of the block, applied at the state that its other passes leave. -/
+The pass is the sync aggregate of the block, applied at the state that its other passes leave.
+
+The block is before PQ. -/
 theorem gloasBlockReplay_sync_split {fork : Fork} {a t : BeaconState preset fork}
-    (gloas : .glamsterdam ≤ fork) (altair : .altair ≤ fork)
+    (gloas : .glamsterdam ≤ fork) (altair : .altair ≤ fork) (beforePq : fork < .pq)
     {engine : ExecutionEngine preset fork} {block : BeaconBlock preset fork}
     {events : List (BalanceEvent preset)}
     (replay : gloasBlockBalanceReplay (config := config) (checks := checks) gloas engine a block =
@@ -201,7 +206,7 @@ theorem gloasBlockReplay_sync_split {fork : Fork} {a t : BeaconState preset fork
       events = rest ++ [⟨.sync, ⟨fork, c⟩, ⟨fork, t⟩, credit, debit⟩] ∧
       (∀ i, (rest.map (PinDrift.Internal.syncDebit i)).sum = 0) ∧
       (∀ i, (rest.map (PinDrift.Internal.syncCredit i)).sum = 0) ∧
-      processSyncAggregate config checks c altair aggregate = .ok t := by
+      processSyncAggregate config checks c ⟨altair, beforePq⟩ aggregate = .ok t := by
   have normalized := replay
   unfold gloasBlockBalanceReplay at normalized
   obtain ⟨paid, paidOk, rest⟩ := bind_ok_iff.mp normalized
@@ -239,6 +244,7 @@ theorem gloasBlockReplay_sync_split {fork : Fork} {a t : BeaconState preset fork
   have ten := nine.carry changedOk
   obtain ⟨present, presentOk, syncOk⟩ := bind_ok_iff.mp rest
   have eleven := ten.carry presentOk
+  rw [dite_eq_left beforePq] at syncOk
   obtain ⟨credit, debit, _, synced, events⟩ := recordBalance_single syncOk
   refine ⟨present.1, present.2, _, credit, debit, events,
     fun i => ?_, fun i => ?_, synced⟩
@@ -251,11 +257,14 @@ theorem gloasBlockReplay_sync_split {fork : Fork} {a t : BeaconState preset fork
 
 /-- From Altair, a block step's events end with its one sync pass, after events of other sources.
 
-This holds past Gloas too; the replay of the block's fork gives it. -/
+This holds past Gloas too; the replay of the block's fork gives it.
+
+The block is before PQ. -/
 theorem blockStep_sync_split {fork : Fork} {a t : BeaconState preset fork}
     {engine : ExecutionEngine preset fork} {signed : SignedBeaconBlock preset fork}
     {due : upgradeDue config ⟨fork, a⟩ = false}
     {ok : applySignedBlock config checks engine a signed true = .ok t} (altair : .altair ≤ fork)
+    (beforePq : fork < .pq)
     {events : List (BalanceEvent preset)}
     (replayed : (Step.block engine signed due ok).balanceEvents = .ok events) :
     ∃ (c : BeaconState preset fork) (rest : List (BalanceEvent preset))
@@ -263,10 +272,10 @@ theorem blockStep_sync_split {fork : Fork} {a t : BeaconState preset fork}
       events = rest ++ [⟨.sync, ⟨fork, c⟩, ⟨fork, t⟩, credit, debit⟩] ∧
       (∀ i, (rest.map (PinDrift.Internal.syncDebit i)).sum = 0) ∧
       (∀ i, (rest.map (PinDrift.Internal.syncCredit i)).sum = 0) ∧
-      processSyncAggregate config checks c altair aggregate = .ok t := by
+      processSyncAggregate config checks c ⟨altair, beforePq⟩ aggregate = .ok t := by
   by_cases early : fork < .glamsterdam
   · exact blockReplay_sync_split early altair (Step.balanceEvents_block early replayed)
-  · exact gloasBlockReplay_sync_split (Nat.le_of_not_lt early) altair
+  · exact gloasBlockReplay_sync_split (Nat.le_of_not_lt early) altair beforePq
       (Step.balanceEvents_block_gloas (Nat.le_of_not_lt early) replayed)
 
 /-- The movement of two sets of keys from one state to another.
@@ -323,7 +332,7 @@ private theorem applySyncReward_moved_le {fork : Fork} {s t : BeaconState preset
 
 The proposer must not be in the second set. -/
 private theorem processSyncAggregate_moved_le {fork : Fork} {s t : BeaconState preset fork}
-    (altair : .altair ≤ fork) (aggregate : SyncAggregate preset)
+    (altair : .altair ≤ fork ∧ fork < .pq) (aggregate : SyncAggregate preset)
     (ok : processSyncAggregate config checks s altair aggregate = .ok t)
     {debited moving : Finset ℕ} (apartSets : Disjoint debited moving)
     (apart : ∀ p, getBeaconProposerIndex s = .ok p → p.toNat ∉ moving) :
@@ -379,12 +388,14 @@ The sync pass is the last pass of the replay, and no other pass records a sync e
 
 It reads the total of the state after the block, since a sync aggregate changes only balances.
 
-If the block's proposer is not among the keys, they move at most one participant reward per seat. -/
+If the block's proposer is not among the keys, they move at most one participant reward per seat.
+
+The block is before PQ. -/
 private theorem block_syncDebits_le {fork : Fork} {a t : BeaconState preset fork}
     {engine : ExecutionEngine preset fork} {signed : SignedBeaconBlock preset fork}
     {due : upgradeDue config ⟨fork, a⟩ = false}
     {ok : applySignedBlock config checks engine a signed true = .ok t} (altair : .altair ≤ fork)
-    {events : List (BalanceEvent preset)}
+    (beforePq : fork < .pq) {events : List (BalanceEvent preset)}
     (replayed : (Step.block engine signed due ok).balanceEvents = .ok events)
     (total : ℕ) (band : ∀ T : Gwei, getTotalActiveBalance t = .ok T → 2 * T.toNat ≤ 3 * total)
     (keys : Finset ℕ) :
@@ -398,9 +409,9 @@ private theorem block_syncDebits_le {fork : Fork} {a t : BeaconState preset fork
       PinDrift.Internal.syncSeatMoves debited moving events ≤
         preset.SYNC_COMMITTEE_SIZE.toNat * PinTerms.syncEnvelope preset total) := by
   obtain ⟨c, rest, aggregate, credit, debit, rfl, silent, silentCredit, synced⟩ :=
-    PinDrift.Internal.blockStep_sync_split altair replayed
+    PinDrift.Internal.blockStep_sync_split altair beforePq replayed
   obtain ⟨reward, proposer, rewardOk, proposerOk, -, debits, moves⟩ :=
-    sync_bounds_combined altair _ synced
+    sync_bounds_combined ⟨altair, beforePq⟩ _ synced
   have bound := (DirectSafety.Apriori.Internal.keys_debits_le keys
     ⟨.sync, ⟨fork, c⟩, ⟨fork, t⟩, 0, 0⟩).trans debits
   have movesBound : ∑ i ∈ keys,
@@ -434,7 +445,8 @@ private theorem block_syncDebits_le {fork : Fork} {a t : BeaconState preset fork
     have same : getBeaconProposerIndex ({ c with balances } : BeaconState preset fork) =
         getBeaconProposerIndex c := by
       rfl
-    obtain ⟨reward', rewardOk', moves'⟩ := processSyncAggregate_moved_le altair _ synced
+    obtain ⟨reward', rewardOk', moves'⟩ :=
+      processSyncAggregate_moved_le ⟨altair, beforePq⟩ _ synced
       apartSets fun p found => apart p (same.trans found)
     obtain rfl : reward' = reward := Except.ok.inj (rewardOk'.symm.trans rewardOk)
     unfold PinDrift.Internal.syncSeatMoves
@@ -582,9 +594,11 @@ def stepApart (keys : Finset ℕ) :
 
 /-- The sync debits of a run fit the committee size times the envelope for each block of the run.
 
-The credits and debits together fit one envelope and proposer share for each seat and block. -/
+The credits and debits together fit one envelope and proposer share for each seat and block.
+
+The run ends before PQ. -/
 private theorem run_syncDebits_le {x y : ForkedBeaconState preset} (tail : Run config checks x y)
-    (altair : .altair ≤ x.fork) (high : ℕ)
+    (altair : .altair ≤ x.fork) (beforePq : y.fork < .pq) (high : ℕ)
     {events : List (BalanceEvent preset)} (replayed : tail.balanceEvents high = .ok events)
     (total : ℕ)
     (band : ∀ {u w : ForkedBeaconState preset} (step : Step config checks u w),
@@ -617,11 +631,12 @@ private theorem run_syncDebits_le {x y : ForkedBeaconState preset} (tail : Run c
     exact ⟨by simp [Run.blockCount], by simp [Run.blockCount],
       fun _ _ _ _ => by simp [Run.blockCount, PinDrift.Internal.syncSeatMoves]⟩
   | @snoc middle last pre step ih =>
+    have earlyMiddle : middle.fork < .pq := Nat.lt_of_le_of_lt step.chainStep.fork_le beforePq
     have altairMiddle : .altair ≤ middle.fork :=
       Nat.le_trans altair (fork_le_of_chainSteps pre.chainSteps)
     simp only [Run.balanceEvents, bind_ok_iff] at replayed
     obtain ⟨prior, priorOk, rest⟩ := replayed
-    obtain ⟨priorDebits, priorMoves, priorApart⟩ := ih priorOk
+    obtain ⟨priorDebits, priorMoves, priorApart⟩ := ih earlyMiddle priorOk
       (fun inner member selected => band inner (Run.Contains.earlier member step) selected)
     have priorApart' := fun (debited moving : Finset ℕ) (apartSets : Disjoint debited moving)
         (apart : ∀ {u w : ForkedBeaconState preset} (inner : Step config checks u w),
@@ -656,7 +671,8 @@ private theorem run_syncDebits_le {x y : ForkedBeaconState preset} (tail : Run c
           simp only [Run.blockCount, Nat.add_zero] at prior ⊢
           exact prior
       | @block fork before after engine signed due ok =>
-        obtain ⟨bound, boundMoves, boundApart⟩ := block_syncDebits_le altairMiddle addedOk
+        obtain ⟨bound, boundMoves, boundApart⟩ := block_syncDebits_le altairMiddle
+          earlyMiddle addedOk
           total (fun T hT => band _ (Run.Contains.last pre _) selected T hT) keys
         have count : (pre.snoc (Step.block engine signed due ok)).blockCount =
             pre.blockCount + 1 := rfl
@@ -709,11 +725,11 @@ A block is selected when the replay keeps it, and a slot step is never selected.
 
 The budgets count the slots of all epochs touched by the run.
 
-The run starts at or after Altair.
+The run starts at or after Altair and ends before PQ.
 
 Only selected blocks need the three-halves total bound at their post-state. -/
 theorem Run.syncDebits_le {x y : ForkedBeaconState preset} (tail : Run config checks x y)
-    (altair : .altair ≤ x.fork) (high : ℕ)
+    (altair : .altair ≤ x.fork) (beforePq : y.fork < .pq) (high : ℕ)
     {events : List (BalanceEvent preset)} (replayed : tail.balanceEvents high = .ok events)
     (total : ℕ)
     -- At each selected block's end, every successful total read is at most three halves of `total`.
@@ -753,7 +769,7 @@ theorem Run.syncDebits_le {x y : ForkedBeaconState preset} (tail : Run config ch
     unfold PinTerms.syncEnvelope
     rw [empty]
     simp
-  have bounds := run_syncDebits_le tail altair high replayed total band keys
+  have bounds := run_syncDebits_le tail altair beforePq high replayed total band keys
   exact ⟨bounds.1.trans (Run.blockCount_mul_le tail _ empty),
     bounds.2.1.trans (Run.blockCount_mul_le tail _ fun e => by
       unfold PinDrift.Internal.syncSeatEnvelope

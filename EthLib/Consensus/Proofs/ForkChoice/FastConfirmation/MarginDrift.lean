@@ -105,13 +105,14 @@ private theorem sum_activeBalanceAt_le (before after : BeaconState preset fork) 
 
 namespace Store
 
-variable {store : Store preset fork}
+variable {store : Store preset}
 
 /-- A range with a whole epoch weighs the active stake over the registry, at least one increment. -/
 private theorem weight_of_covered {head : Root} {state : BeaconState preset fork}
     {first finish : Slot} {weight : Gwei}
     (covered : isFullValidatorSetCovered preset first finish = .ok true)
-    (weightOk : store.computeCommitteeWeightBetweenSlots head state first finish = .ok weight) :
+    (weightOk : store.computeCommitteeWeightBetweenSlots config fork head state first finish =
+      .ok weight) :
     weight.toNat = max preset.EFFECTIVE_BALANCE_INCREMENT.toNat
       (∑ i ∈ Finset.range state.validators.data.size, activeBalanceAt state i) := by
   rw [EthLib.Consensus.Store.computeCommitteeWeightBetweenSlots_of_covered covered,
@@ -146,8 +147,10 @@ private theorem weight_of_covered {head : Root} {state : BeaconState preset fork
 private theorem weight_of_partial {head : Root} {state : BeaconState preset fork}
     {first finish : Slot} {weight : Gwei} (empty : ¬ finish < first)
     (whole : ¬ isFullValidatorSetCovered preset first finish = .ok true)
-    (weightOk : store.computeCommitteeWeightBetweenSlots head state first finish = .ok weight) :
-    ∃ participants, store.getCommitteesBetweenSlots head first finish = .ok participants ∧
+    (weightOk : store.computeCommitteeWeightBetweenSlots config fork head state first finish =
+      .ok weight) :
+    ∃ participants, store.getCommitteesBetweenSlots config fork head first finish =
+        .ok participants ∧
       weight.toNat = max preset.EFFECTIVE_BALANCE_INCREMENT.toNat
         (∑ i ∈ participants.toList.toFinset.image (·.toNat), activeBalanceAt state i) := by
   have notGt : ¬first > finish := empty
@@ -199,8 +202,9 @@ private theorem weight_of_partial {head : Root} {state : BeaconState preset fork
 Both weights read the same committees, from the head's chain. -/
 theorem computeCommitteeWeightBetweenSlots_le_add_activeRise {head : Root}
     {before after : BeaconState preset fork} {first finish : Slot} {weight beforeWeight : Gwei}
-    (afterOk : store.computeCommitteeWeightBetweenSlots head after first finish = .ok weight)
-    (beforeOk : store.computeCommitteeWeightBetweenSlots head before first finish =
+    (afterOk : store.computeCommitteeWeightBetweenSlots config fork head after first
+        finish = .ok weight)
+    (beforeOk : store.computeCommitteeWeightBetweenSlots config fork head before first finish =
       .ok beforeWeight) :
     weight.toNat ≤ beforeWeight.toNat + activeRise before after := by
   by_cases empty : finish < first
@@ -241,7 +245,7 @@ private theorem stake_le_add_fall (before after : ValidatorIndex → ℕ)
 /-- A reserve over the runs from a call's source gives the drift bound, or two stores collide.
 
 The horizon bounds every honest store's epoch through the deadline, and precedes the next fork. -/
-theorem Execution.windowMarginDriftNear_of_runDriftReserve {anchor : Store preset fork}
+theorem Execution.windowMarginDriftNear_of_runDriftReserve {anchor : Store preset}
     (anchored : getForkchoiceStore config anchorState anchorBlock = .ok anchor)
     (start : ∀ w ∈ J, e.start w = anchor) (anchorSlot : anchorBlock.slot = anchorState.slot)
     (sound : Invariant anchorState) (slots : 0 < config.SLOT_DURATION_MS)
@@ -254,9 +258,9 @@ theorem Execution.windowMarginDriftNear_of_runDriftReserve {anchor : Store prese
     {u : ValidatorIndex} (caller : u ∈ J) {n : ℕ} (callTime : (e.world n).time ≤ last)
     -- The call's source is a checkpoint on the parent's chain, recent for the parent.
     {checkpoint : Checkpoint} {source : BeaconState preset fork} {parentRoot : Root}
-    {parent : BeaconBlock preset fork}
-    (sourceOk : ((e.world n).state u).checkpointState checkpoint = .ok source)
-    (onChain : SourceOnParentChain ((e.world n).state u) checkpoint parentRoot parent)
+    {parent : ForkedBeaconBlock preset}
+    (sourceOk : ((e.world n).state u).checkpointState checkpoint = .ok ⟨fork, source⟩)
+    (onChain : SourceOnParentChain ((e.world n).state u) fork checkpoint parentRoot parent)
     {shift : ℕ}
     (reserve : RunDriftReserve (config := config) (checks := checks) (J := J) source shift) :
     WindowMarginDriftNear (e := e) parentRoot parent n last checkpoint source shift ∨
@@ -282,7 +286,7 @@ theorem Execution.windowMarginDriftNear_of_runDriftReserve {anchor : Store prese
   have clean : ∀ v ∈ J, (slashedFlagAt state v.toNat).getD false = false := by
     intro v hv
     obtain ⟨base, _, baseHeld, _, kept⟩ :=
-      (e.reachable (fun a ha => (start a ha) ▸ Store.Reachable.anchor anchored) k w
+      (e.reachable (fun a ha => (start a ha) ▸ Store.ReachableAt.anchor anchored) k w
         hw).checkpointStatesFromBlocks (Store.checkpointState_ok_iff.mp stateOk)
     have baseClean := unslashed w hw k base high ⟨_, base, baseHeld, .inl rfl⟩ v hv
     rcases kept with ⟨-, rfl⟩ | ⟨-, _, -, processed⟩
@@ -548,7 +552,7 @@ private theorem activeKept_four {source state : BeaconState preset fork}
         isActiveAt source (getCurrentEpoch state) position := by
   have steps := run.some.chainSteps
   refine ⟨currentEpoch_le_of_chainSteps steps, fun position => ?_⟩
-  refine activeKept_of_chainSteps steps _ ?_ position
+  refine activeKept_of_chainSteps steps (Nat.lt_or_ge _ _) _ ?_ position
   show getCurrentEpoch state ≤ activityFixedEpoch source
   rw [UInt64.le_iff_toNat_le, activityFixedEpoch_toNat]
   have := (getCurrentEpoch state).toNat_lt

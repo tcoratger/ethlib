@@ -150,9 +150,11 @@ private def slashBackAt (s : BeaconState preset fork) (v : ValidatorIndex) : ℕ
   if slashedAt s v then effectiveAt ⟨fork, s⟩ v.toNat /
     (parameters preset fork).MIN_SLASHING_PENALTY_QUOTIENT.toNat else 0
 
-/-- The sync amount of a validator for one block, its seats times a participant reward. -/
+/-- The sync amount of a validator for one block, its seats times a participant reward.
+
+From PQ no block holds a sync aggregate, and the amount is zero. -/
 private def syncAt (s : BeaconState preset fork) (reward : ℕ) (v : ValidatorIndex) : ℕ :=
-  if altair : .altair ≤ fork then syncSeats s altair v.toNat * reward else 0
+  if during : .altair ≤ fork ∧ fork < .pq then syncSeats s during v.toNat * reward else 0
 
 /-- A slashed validator stays slashed along a frame. -/
 private theorem slashedAt_of_frame {s t : BeaconState preset fork} (frame : Frame s t)
@@ -187,7 +189,7 @@ private theorem slashBackAt_le {s t : BeaconState preset fork} (frame : Frame s 
 
 /-- A frame that keeps the committee keeps the seats of every old validator. -/
 private theorem syncSeats_le {s t : BeaconState preset fork} (frame : Frame s t)
-    (altair : .altair ≤ fork)
+    (altair : .altair ≤ fork ∧ fork < .pq)
     (committee : t.currentSyncCommittee altair = s.currentSyncCommittee altair)
     (v : ValidatorIndex) : syncSeats s altair v.toNat ≤ syncSeats t altair v.toNat := by
   unfold syncSeats
@@ -211,14 +213,14 @@ private theorem syncSeats_le {s t : BeaconState preset fork} (frame : Frame s t)
 
 /-- A frame that keeps the committee keeps the sync amount of every old validator. -/
 private theorem syncAt_le {s t : BeaconState preset fork} (frame : Frame s t)
-    (committee : ∀ altair : .altair ≤ fork,
+    (committee : ∀ altair : .altair ≤ fork ∧ fork < .pq,
       t.currentSyncCommittee altair = s.currentSyncCommittee altair)
     (reward : ℕ) (v : ValidatorIndex) : syncAt s reward v ≤ syncAt t reward v := by
   unfold syncAt
-  by_cases altair : .altair ≤ fork
-  · rw [dite_eq_left altair, dite_eq_left altair]
-    exact Nat.mul_le_mul_right _ (syncSeats_le frame altair (committee altair) v)
-  · rw [dite_eq_right altair, dite_eq_right altair]
+  by_cases during : .altair ≤ fork ∧ fork < .pq
+  · rw [dite_eq_left during, dite_eq_left during]
+    exact Nat.mul_le_mul_right _ (syncSeats_le frame during (committee during) v)
+  · rw [dite_eq_right during, dite_eq_right during]
 
 /-- What the blocks of one epoch so far did to the balances.
 
@@ -259,7 +261,7 @@ private structure Tally (a s : BeaconState preset fork) (n : ℕ)
   propsCard : props.card ≤ n
   idle : n = 0 → credits = 0
   propsPos : props.Nonempty → 0 < credits ∨ 0 < shares ∨ sl.Nonempty
-  syncRead : .altair ≤ fork → 0 < n → SyncRewardRead a
+  syncRead : .altair ≤ fork ∧ fork < .pq → 0 < n → SyncRewardRead a
   lives : Lives a s
   life : RegistryLifecycle a s
   persists : SlashedPersistence a s
@@ -269,6 +271,8 @@ private structure Tally (a s : BeaconState preset fork) (n : ℕ)
   depCard : keys.card ≤ (if .pectra ≤ fork then 0 else preset.MAX_DEPOSITS.toNat) * n
   depIndex : fork < .pectra → keys.card + depositIndexAt a ≤ depositIndexAt s
   early : ¬.altair ≤ fork → credits = 0 ∧ shares = 0
+  quiet : .pq ≤ fork → shares = 0
+  totalRead : 0 < credits → ∃ total, getTotalActiveBalance a = .ok total
 
 /-- Before any block, the tally is empty. -/
 private theorem Tally.start (a : BeaconState preset fork) (matched : BalancesMatch a) :
@@ -299,6 +303,8 @@ private theorem Tally.start (a : BeaconState preset fork) (matched : BalancesMat
   depCard := by simp
   depIndex _ := by simp
   early _ := ⟨rfl, rfl⟩
+  quiet _ := rfl
+  totalRead h := absurd h (Nat.lt_irrefl 0)
 
 /-- A slot step inside the epoch keeps the tally. -/
 private theorem Tally.slot {a s cached : BeaconState preset fork} {next : Slot} {n : ℕ}
@@ -329,11 +335,12 @@ private theorem Tally.block {a s t : BeaconState preset fork} {engine : Executio
       Tally a t (n + 1) deb' conv' props' sl' pc' credits' shares' keys' dep' := by
   obtain ⟨paid, cv, slashed, blockKeys, sync, other, slash, blockDep, proposer, credit, share,
     ledger, paidCard, convCard, credited, depositedB, keysCard, indexB, penalized, newly, rewards,
-    earlyB, syncRead, potential, livesB, lifeB, eligibleB⟩ := block_balances tally.matched computed
+    earlyB, syncRead, quietB, totalB, potential, livesB, lifeB, eligibleB⟩ :=
+    block_balances tally.matched computed
   have frame := frame_processBlock computed
   have steady : Steady s t := ⟨stepKeeps_processBlock computed, effectiveKept_processBlock computed⟩
   have within := tally.within.steady steady
-  have committee : ∀ altair : .altair ≤ fork,
+  have committee : ∀ altair : .altair ≤ fork ∧ fork < .pq,
       t.currentSyncCommittee altair = s.currentSyncCommittee altair :=
     fun altair => processBlock_currentSyncCommittee altair computed
   have syncMono : ∀ v, syncAt s (syncRewardAt a) v ≤ syncAt t (syncRewardAt a) v :=
@@ -343,23 +350,29 @@ private theorem Tally.block {a s t : BeaconState preset fork} {engine : Executio
   have rewardEq : syncRewardAt s = syncRewardAt a := by
     unfold syncRewardAt
     rw [tally.within.activeBalanceTotal]
-  -- Before Altair no sync committee moves a balance.
+  -- Before Altair and from PQ no sync committee moves a balance.
   have syncLe : ∀ v, sync v ≤ syncAt t (syncRewardAt a) v := by
     intro v
-    by_cases altair : .altair ≤ fork
-    · obtain ⟨seats, -⟩ := rewards altair
+    by_cases during : .altair ≤ fork ∧ fork < .pq
+    · obtain ⟨seats, -⟩ := rewards during
       rw [rewardEq] at seats
       unfold syncAt
-      rw [dite_eq_left altair]
+      rw [dite_eq_left during]
       exact seats v
+    by_cases altair : .altair ≤ fork
+    · rw [(quietB (Nat.le_of_not_lt fun before => during ⟨altair, before⟩)).1]
+      exact Nat.zero_le _
     · rw [(earlyB altair).1]
       exact Nat.zero_le _
   have shareBound : share ≤ preset.SYNC_COMMITTEE_SIZE.toNat * (syncRewardAt a *
       PROPOSER_WEIGHT.toNat / (WEIGHT_DENOMINATOR.toNat - PROPOSER_WEIGHT.toNat)) := by
-    by_cases altair : .altair ≤ fork
-    · obtain ⟨-, bound⟩ := rewards altair
+    by_cases during : .altair ≤ fork ∧ fork < .pq
+    · obtain ⟨-, bound⟩ := rewards during
       rw [rewardEq] at bound
       exact bound
+    by_cases altair : .altair ≤ fork
+    · rw [(quietB (Nat.le_of_not_lt fun before => during ⟨altair, before⟩)).2]
+      exact Nat.zero_le _
     · rw [(earlyB altair).2.1]
       exact Nat.zero_le _
   -- The unslashed validators that the block slashes.
@@ -416,7 +429,9 @@ private theorem Tally.block {a s t : BeaconState preset fork} {engine : Executio
       depZero := ?_
       depCard := ?_
       depIndex := ?_
-      early := ?_ }⟩
+      early := ?_
+      quiet := fun pq => by rw [tally.quiet pq, (quietB pq).2]
+      totalRead := ?_ }⟩
   · have one := Finset.card_union_le deb (paid ∪ cv)
     have two := Finset.card_union_le paid cv
     have three := tally.debCard
@@ -567,6 +582,12 @@ private theorem Tally.block {a s t : BeaconState preset fork} {engine : Executio
     obtain ⟨creditsZero, sharesZero⟩ := tally.early notAltair
     obtain ⟨-, shareZero, creditZero⟩ := earlyB notAltair
     omega
+  · -- The block reads the total of its start, which is that of the start of the epoch.
+    intro positive
+    by_cases earlier : 0 < credits
+    · exact tally.totalRead earlier
+    · obtain ⟨total, totalOk⟩ := totalB (by omega)
+      exact ⟨total, tally.within.total.symm.trans totalOk⟩
 
 /-- The flag potential is at most `108` times the sum of the weights it reads. -/
 private theorem recentFlagSum_le (s : BeaconState preset fork) (altair : .altair ≤ fork)
@@ -660,7 +681,8 @@ theorem Run.balanceCorrections_of_same_epoch {x y : ForkedBeaconState preset}
     let base (i : ℕ) := ((getBaseReward state totalGwei (UInt64.ofNat i)).toOption.getD 0).toNat
     let seatReward := if .altair ≤ y.fork then ((syncParticipantReward state).toOption.getD 0).toNat
       else 0
-    let seats (i : ℕ) := if altair : .altair ≤ y.fork then syncSeats state altair i else 0
+    let seats (i : ℕ) := if altair : .altair ≤ y.fork ∧ y.fork < .pq then syncSeats state altair i
+      else 0
     let sync (i : ℕ) := seats i * seatReward
     let syncProposer := if .altair ≤ y.fork then
         slots * preset.SYNC_COMMITTEE_SIZE.toNat *
@@ -740,10 +762,10 @@ theorem Run.balanceCorrections_of_same_epoch {x y : ForkedBeaconState preset}
   intro state slots p positions validator effective current before recent slashed totalGwei
     base seatReward seats sync syncProposer proposerCredit whistleblowerP slashBack
     blocks debited blockDeposits creditedP
-  -- From Altair, with a block, the sync step read the participant reward, total and share.
+  -- From Altair to Heze, with a block, the sync step read the participant reward, total and share.
   --
   -- So the last state reads them too.
-  have read : .altair ≤ F → 0 < blocks → ∃ (reward total share : Gwei),
+  have read : .altair ≤ F ∧ F < .pq → 0 < blocks → ∃ (reward total share : Gwei),
       syncParticipantReward b = .ok reward ∧ reward.toNat = syncRewardAt a ∧
       getTotalActiveBalance b = .ok total ∧ total.toNat = activeBalanceTotal b ∧
       syncProposerReward reward = .ok share ∧ share.toNat = reward.toNat *
@@ -758,30 +780,34 @@ theorem Run.balanceCorrections_of_same_epoch {x y : ForkedBeaconState preset}
     unfold syncRewardAt
     rw [tally.within.activeBalanceTotal]
   -- The participant reward read at the start is the reward read at the end.
-  have rewardEq : .altair ≤ F → 0 < blocks → syncRewardAt a = seatReward := by
-    intro altair positive
-    obtain ⟨reward, -, -, rewardOk, rewardValue, -⟩ := read altair positive
-    simp only [seatReward, state, ite_eq_left altair, rewardOk, Except.toOption, Option.getD_some,
-      rewardValue]
-  have syncEq : ∀ v, blocks * syncAt b (syncRewardAt a) v = blocks * sync v.toNat := by
+  have rewardEq : .altair ≤ F ∧ F < .pq → 0 < blocks → syncRewardAt a = seatReward := by
+    intro during positive
+    obtain ⟨reward, -, -, rewardOk, rewardValue, -⟩ := read during positive
+    simp only [seatReward, state, ite_eq_left during.1, rewardOk, Except.toOption,
+      Option.getD_some, rewardValue]
+  -- From PQ the blocks hold no sync aggregate, and their sync amount is zero.
+  have syncLe : ∀ v, blocks * syncAt b (syncRewardAt a) v ≤ blocks * sync v.toNat := by
     intro v
-    by_cases altair : .altair ≤ F
+    by_cases during : .altair ≤ F ∧ F < .pq
     swap
-    · simp only [syncAt, dite_eq_right altair, sync, seats]
+    · simp only [syncAt, dite_eq_right during]
       simp
     rcases Nat.eq_zero_or_pos blocks with zero | positive
     · rw [zero, Nat.zero_mul, Nat.zero_mul]
-    · rw [rewardEq altair positive]
-      simp only [syncAt, dite_eq_left altair, sync, seats]
-      rfl
+    · rw [rewardEq during positive]
+      simp only [syncAt, dite_eq_left during, sync, seats]
+      exact le_rfl
   -- The proposer credits of attestations are at most the base rewards of the recent validators.
   have creditsLe : credits ≤ ∑ i ∈ positions with recent i, base i := by
     by_cases altair : .altair ≤ F
     swap
     · rw [(tally.early altair).1]; exact Nat.zero_le _
-    rcases Nat.eq_zero_or_pos blocks with zero | positive
-    · rw [tally.idle zero]; exact Nat.zero_le _
-    obtain ⟨-, total, -, -, -, totalOk, totalValue, -⟩ := read altair positive
+    rcases Nat.eq_zero_or_pos credits with zero | positive
+    · rw [zero]; exact Nat.zero_le _
+    -- A credit read the total of the start, which the last state reads too.
+    obtain ⟨total, totalOk⟩ := tally.totalRead positive
+    have totalOk : getTotalActiveBalance b = .ok total := tally.within.total.trans totalOk
+    have totalValue := getTotalActiveBalance_toNat totalOk
     let weight (i : ℕ) := if recent i then base i else 0
     have readsB : Reads b weight := by
       intro index tot reward recentB totValue rewardOk
@@ -837,13 +863,16 @@ theorem Run.balanceCorrections_of_same_epoch {x y : ForkedBeaconState preset}
     by_cases altair : .altair ≤ F
     swap
     · rw [(tally.early altair).2]; exact Nat.zero_le _
+    by_cases before : F < .pq
+    swap
+    · rw [tally.quiet (Nat.le_of_not_lt before)]; exact Nat.zero_le _
     have bound := tally.share
     change shares ≤ blocks * _ at bound
     rcases Nat.eq_zero_or_pos blocks with zero | positive
     · rw [zero, Nat.zero_mul] at bound
       omega
     obtain ⟨reward, -, share, rewardOk, rewardValue, -, -, shareOk, shareValue⟩ :=
-      read altair positive
+      read ⟨altair, before⟩ positive
     have proposerEq : syncProposer = slots * preset.SYNC_COMMITTEE_SIZE.toNat * share.toNat := by
       simp only [syncProposer, ite_eq_left altair, seatReward, state, rewardOk, Except.toOption,
         Option.getD_some, UInt64.ofNat_toNat, shareOk]
@@ -928,13 +957,10 @@ theorem Run.balanceCorrections_of_same_epoch {x y : ForkedBeaconState preset}
     have := propsCard
     omega
   · intro v notIn
-    have := tally.down v notIn
-    rw [syncEq v] at this
-    exact this
+    exact Nat.le_trans (tally.down v notIn) (Nat.add_le_add_left (syncLe v) _)
   · intro v
-    have := tally.up v
-    rw [syncEq v] at this
-    exact this
+    exact Nat.le_trans (tally.up v)
+      (Nat.add_le_add_right (Nat.add_le_add_right (Nat.add_le_add_left (syncLe v) _) _) _)
   · simp only [Finset.mem_union, not_or] at notIn
     exact ⟨tally.pcZero v notIn.1, tally.depZero v notIn.2⟩
   · -- From Electra the tally counts no recipient of a deposit.
@@ -958,9 +984,8 @@ theorem Run.balanceCorrections_of_same_epoch {x y : ForkedBeaconState preset}
       cases this
       apply differ
       simp only [maxEffectiveBalanceAtFork, getMaxEffectiveBalance, same]
-    have := tally.converted v member
-    rw [syncEq v] at this
-    exact this
+    exact Nat.le_trans (tally.converted v member)
+      (Nat.add_le_add_right (Nat.add_le_add_right (Nat.add_le_add_left (syncLe v) _) _) _)
   · intro v validator notIn found
     obtain ⟨later, foundB, same⟩ := tally.kept v validator (fun h => notIn (tally.convSub h)) found
     exact ⟨later, foundB,

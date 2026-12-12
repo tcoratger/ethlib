@@ -10,7 +10,7 @@ import EthLib.Consensus.Proofs.Transition.Committees
 /-!
 # Proofs: the drift bounds the change of the weights of a checkpoint along a chain
 
-Along a chain, the drift of direct safety bounds the change of the sets and weights, at every fork.
+Along a chain, the drift of direct safety bounds the change of the sets and weights, before PQ.
 
 The change is that of the slack links of the FFG refinement, outside the slack itself.
 
@@ -43,13 +43,14 @@ section Bridge
 variable {x y : ForkedBeaconState preset}
   (steps : Relation.ReflTransGen (ChainStep config checks) x y)
   (unique : PubkeysDistinct y.state) (indexable : y.state.RegistryIndexable)
-include steps unique indexable
+  (within : PqUncrossed x.fork y.fork)
+include steps unique indexable within
 
 /-- The keys of `x` are a prefix of those of `y`, distinct, and each position fits 64 bits. -/
 private theorem prefix_distinct_indexable :
     validatorKeys x.state <+: validatorKeys y.state ∧ PubkeysDistinct x.state ∧
       x.state.RegistryIndexable := by
-  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps steps).1
+  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps steps within).1
   exact ⟨kept, unique.sublist kept.sublist,
     Nat.le_trans (by simpa [validatorKeys] using kept.length_le) indexable⟩
 
@@ -59,7 +60,7 @@ private theorem supported_unslashedSetAt {i : ValidatorIndex} {vy : Validator}
     supported (unslashedSetAt x.state) (fun i => balanceAt x.state i.toNat) i =
       supported (unslashedKeys x.state) (effectiveWeight x.state) vy.pubkey := by
   classical
-  obtain ⟨kept, uniqueX, indexableX⟩ := prefix_distinct_indexable steps unique indexable
+  obtain ⟨kept, uniqueX, indexableX⟩ := prefix_distinct_indexable steps unique indexable within
   by_cases member : i ∈ unslashedSetAt x.state
   · obtain ⟨active, unslashed⟩ := Finset.mem_filter.mp member
     obtain ⟨vx, atX, activeX⟩ :=
@@ -83,7 +84,7 @@ private theorem supported_unslashedSetAt {i : ValidatorIndex} {vy : Validator}
       obtain ⟨j, u, atX, key, activeX⟩ :=
         (mem_keysAt_epoch_of_indexable indexableX _ _).mp active
       have same := index_eq_of_validatorKeys_prefix
-        (validatorKeys_prefix_and_distinct_of_chainSteps steps).1 unique atX atY key
+        (validatorKeys_prefix_and_distinct_of_chainSteps steps within).1 unique atX atY key
       subst same
       have flag : u.slashed = false := by
         cases h : u.slashed with
@@ -126,7 +127,7 @@ private theorem gain_le {epoch : Epoch}
     intro i member
     obtain ⟨vy, atY, -⟩ := named i (Finset.mem_filter.mp member).1
     have keyEq : key i = vy.pubkey := by simp [key, keyAt, atY]
-    rw [keyEq, supported_unslashedSetAt steps unique indexable atY,
+    rw [keyEq, supported_unslashedSetAt steps unique indexable within atY,
       effectiveWeight_of_member unique (by simpa using Array.mem_of_getElem? atY)]
     simp [balanceAt, atY]
   rw [Finset.sum_congr rfl point,
@@ -166,7 +167,7 @@ private theorem loss_le {epoch : Epoch}
         stake (fun i => balanceAt x.state i.toNat)
           (slashedIn y.state (unslashedSetAt x.state)) := by
   classical
-  obtain ⟨kept, uniqueX, indexableX⟩ := prefix_distinct_indexable steps unique indexable
+  obtain ⟨kept, uniqueX, indexableX⟩ := prefix_distinct_indexable steps unique indexable within
   let V₀ := unslashedSetAt x.state
   let key : ValidatorIndex → BLSPubkey := fun i => keyAt y.state i.toNat
   -- Each index of the reference names a validator of `x`, unslashed and active there.
@@ -181,6 +182,7 @@ private theorem loss_le {epoch : Epoch}
       (mem_getActiveValidatorIndices_of_indexable indexableX).mp (List.mem_toFinset.mp active)
     obtain ⟨vy, atY, same⟩ := validators_getElem?_of_validatorKeys_prefix kept atX
     have fixed := getActiveValidatorIndices_eq_of_chainSteps .refl steps
+      (.refl x.fork) within
       (getCurrentEpoch_le_activityFixedEpoch x.state)
     rw [fixed] at active
     obtain ⟨u, atYu, activeY⟩ :=
@@ -294,21 +296,24 @@ theorem change_le_stateDrift {epoch : Epoch}
         stake (fun i => balanceAt y.state i.toNat)
           (slashedIn y.state (getActiveValidatorIndices y.state epoch).toFinset) := by
   rw [stake_add_weightChange_supported]
-  have gain := gain_le steps unique indexable recent
-  have loss := loss_le steps unique indexable recent after
+  have gain := gain_le steps unique indexable within recent
+  have loss := loss_le steps unique indexable within recent after
   unfold stateDrift
   omega
 
 end Bridge
 
-/-- At every fork, a state's weight changes from that of `x` by at most the drift and slashed terms.
+/-- Before PQ, a state's weight changes from that of `x` by at most the drift and slashed terms.
 
 The change starts from the unslashed set of `x`, and is read on the set of an epoch of the state.
 
-That epoch is the current or the previous epoch of the state, and a step leads on toward `last`. -/
+That epoch is the current or the previous epoch of the state, and a step leads on toward `last`.
+
+The chain ends before PQ, whose upgrade rewrites the key of every validator. -/
 theorem change_le_forkDrift_of_chainSteps {forked after last : ForkedBeaconState preset}
     (step : ChainStep config checks forked after)
-    (toLast : Relation.ReflTransGen (ChainStep config checks) after last) {epoch : Epoch}
+    (toLast : Relation.ReflTransGen (ChainStep config checks) after last)
+    (beforePq : last.fork < .pq) {epoch : Epoch}
     (recent : epoch = getCurrentEpoch forked.state ∨ epoch = getPreviousEpoch forked.state)
     -- A run from genesis reaches `x`, and a branch continues it to the state.
     --
@@ -349,15 +354,21 @@ theorem change_le_forkDrift_of_chainSteps {forked after last : ForkedBeaconState
     · rw [h]
     · rw [h]
       omega
+  -- The state and `x` come before `last`, so before PQ.
+  have forkedPq : forked.fork < .pq :=
+    Nat.lt_of_le_of_lt (fork_le_of_chainSteps (.head step toLast)) beforePq
+  have xPq : x.fork < .pq := Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) forkedPq
   have same : activeSetAt last.state epoch.toNat = activeSetAt forked.state epoch.toNat :=
-    (activeSetAt_eq_of_chainSteps .refl (.head step toLast)
+    (activeSetAt_eq_of_chainSteps .refl (.head step toLast) (.inl forkedPq) (.inl beforePq)
       (UInt64.le_trans atMost (getCurrentEpoch_le_activityFixedEpoch forked.state))).symm
-  have unique := (shared.append tail).pubkeysDistinct genesis
+  have unique := (shared.append tail).pubkeysDistinct genesis forkedPq
   have indexable :=
     (Run.invariant (Genesis.invariant genesis) (shared.append tail)).registryIndexable
-  have bound := change_le_stateDrift tail.chainSteps unique indexable recent
+  have bound := change_le_stateDrift tail.chainSteps unique indexable (.inl forkedPq) recent
     (UInt64.le_iff_toNat_le.mpr later)
   have drift := stateDrift_le_forkDrift shared tail genesis parameters caps aligned twoSlots room
+    (.inl forkedPq) (shared.not_legacyKeyCollision_of_lt_pq xPq)
+    (fun late => absurd late (Nat.not_le.mpr xPq)) (fun late => absurd late (Nat.not_le.mpr xPq))
     window guard
   change _ + 2 * _ + _ ≤ _ at bound
   rw [same, activeSetAt_toNat]
@@ -365,10 +376,12 @@ theorem change_le_forkDrift_of_chainSteps {forked after last : ForkedBeaconState
 
 /-- The set and each weight of a checkpoint along a chain change from `x` by at most the drift.
 
-The drift is the a priori one of the window, at every fork, and two slashed terms stay open. -/
+The drift is the a priori one of the window, and two slashed terms stay open.
+
+The chain ends before PQ. -/
 theorem change_le_forkDrift_of_mem_justifyingBalances {β : Type*} {block : Root → β}
     {first last : ForkedBeaconState preset} {c : Models.Ffg.Checkpoint β}
-    {weights : ValidatorIndex → ℕ}
+    {weights : ValidatorIndex → ℕ} (beforePq : last.fork < .pq)
     -- The weight is the effective balances of a state whose epoch step may justify the checkpoint.
     (member : weights ∈ justifyingBalances config checks block first last c) :
     ∃ forked, Relation.ReflTransGen (ChainStep config checks) first forked ∧
@@ -411,7 +424,7 @@ theorem change_le_forkDrift_of_mem_justifyingBalances {β : Type*} {block : Root
   refine ⟨forked, toForked, rfl, epoch, recent, epochEq, ?_⟩
   intro g x shared tail genesis parameters caps aligned twoSlots room high window guard later
   rw [epochEq] at later ⊢
-  exact change_le_forkDrift_of_chainSteps step toLast recent shared tail genesis parameters caps
-    aligned twoSlots room window guard later
+  exact change_le_forkDrift_of_chainSteps step toLast beforePq recent shared tail genesis
+    parameters caps aligned twoSlots room window guard later
 
 end EthLib.Consensus.DirectSafety

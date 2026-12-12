@@ -75,7 +75,8 @@ def quorumReserve (config : Config) (state ancestor : BeaconState preset fork) :
   let flagWeight := (PARTICIPATION_FLAG_WEIGHTS.map (·.toNat)).sum
   let seatReward := if .altair ≤ fork then ((syncParticipantReward state).toOption.getD 0).toNat
     else 0
-  let seats (i : ℕ) := if altair : .altair ≤ fork then
+  -- From PQ there is no sync committee, so no seat.
+  let seats (i : ℕ) := if altair : .altair ≤ fork ∧ fork < .pq then
       ((state.currentSyncCommittee altair).value.pubkeys.toList.filter fun key =>
         (validator i).any (·.pubkey == key)).length
     else 0
@@ -1063,13 +1064,13 @@ def QuorumDriftWithin (horizon : Epoch) (last : ℕ) : Prop :=
   ∀ u ∈ J, ∀ n (head : Root) (pulled anc : BeaconState preset fork) (target : Checkpoint),
     (e.world n).time ≤ last →
     -- The call reads the pulled-up head state and the current target of an honest store.
-    ((e.world n).state u).getPulledUpHeadState config head = .ok pulled →
-    ((e.world n).state u).getCurrentTarget config head = .ok target →
-    ((e.world n).state u).blockStates[target.root]? = some anc →
+    ((e.world n).state u).getPulledUpHeadState config head = .ok ⟨fork, pulled⟩ →
+    ((e.world n).state u).getCurrentTarget config fork head = .ok target →
+    ((e.world n).state u).blockStates[target.root]? = some ⟨fork, anc⟩ →
     ∀ w ∈ J, ∀ k (root : Root) (rootState state : BeaconState preset fork),
-    (e.world k).time ≤ last → ((e.world k).state w).blockStates[root]? = some rootState →
+    (e.world k).time ≤ last → ((e.world k).state w).blockStates[root]? = some ⟨fork, rootState⟩ →
     -- The counting state belongs to an honest store whose chain reads that target.
-    ((e.world k).state w).getCheckpointBlock root target.epoch = .ok target.root →
+    ((e.world k).state w).getCheckpointBlock fork root target.epoch = .ok target.root →
     -- It is the state of that chain's block or a later slot of it.
     --
     -- Its epoch is the target's epoch or the next.

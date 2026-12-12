@@ -84,11 +84,13 @@ private theorem block_proposer_credit_zero {g : ForkedBeaconState preset}
 
 The key is inactive on the whole run from that state, so it proposes no block.
 
-Its slashings and rewards credit only the proposer. -/
+Its slashings and rewards credit only the proposer.
+
+The run ends before PQ. -/
 private theorem exited_proposer_credits_zero
     (h : Setting config checks g split fin pulled anc counted V)
     {u : ForkedBeaconState preset}
-    (run : Run config checks ⟨fork, fin⟩ u) (high i : ℕ)
+    (run : Run config checks ⟨fork, fin⟩ u) (uPq : u.fork < .pq) (high i : ℕ)
     {w : Validator} (foundPulled : pulled.validators.data[i]? = some w)
     (exited : w.exitEpoch.toNat ≤ (getCurrentEpoch fin).toNat) :
     Internal.propN run high i = 0 ∧ Internal.whistC run high i = 0 := by
@@ -100,11 +102,14 @@ private theorem exited_proposer_credits_zero
       cases step with
       | slot ok => simp [Internal.stepCredit]
       | @block f s t engine signed due ok =>
-        obtain ⟨pre, -, -, -⟩ := DirectSafety.Apriori.Internal.Run.contains_step_split_epoch member
+        obtain ⟨pre, post, -, -⟩ :=
+          DirectSafety.Apriori.Internal.Run.contains_step_split_epoch member
+        have mPq : f < .pq := Nat.lt_of_le_of_lt
+          (fork_le_of_chainSteps ((Run.nil.snoc (Step.block engine signed due ok)).append
+            post).chainSteps) uPq
         exact block_proposer_credit_zero h.genesis h.parameters.lookahead (toFin.append pre)
-          (Nat.le_trans h.altair (fork_le_of_chainSteps pre.chainSteps))
-          i
-          (fun p read => Internal.exited_not_proposer h foundPulled exited _ pre p read)
+          (Nat.le_trans h.altair (fork_le_of_chainSteps pre.chainSteps)) i
+          (fun p read => Internal.exited_not_proposer h foundPulled exited _ pre p mPq read)
             blockP _
           sources
   exact ⟨zero _ fun x hx => .inl (by simpa using hx),
@@ -169,12 +174,12 @@ private theorem exited_credit_ceiling
     exact (Except.ok.inj replayedF').symm
   subst sameF
   have wholeR := balanceEvents_append fromFin pre highC replayedF' replayedP
-  have cred := Internal.credits_le_sources shared h.genesis (fromFin.append pre) i highC
-    wholeR
+  have cred := Internal.credits_le_sources shared h.genesis (fromFin.append pre)
+    (.of_lt_pq (h.beforePq)) i highC wholeR
   rw [Internal.topUpScan_of_electra _ electra, Nat.add_zero] at cred
   -- the key has no proposer, whistleblower or deposit credit on the run
   obtain ⟨propZero, whistZero⟩ := exited_proposer_credits_zero h (fromFin.append pre)
-      highC
+      (h.beforePq) highC
     i foundPulled (by omega)
   have insideFin : i < fin.validators.data.size := (Array.getElem?_eq_some_iff.mp foundFin).1
   have inA : i < as.validators.data.size :=
@@ -193,17 +198,18 @@ private theorem exited_credit_ceiling
     have := congrArg UInt64.toNat far
     omega
   have kept := Run.registryKept (shared.invariant h.genesis.invariant)
-    (fromFin.append pre)
+    (fromFin.append pre) (Nat.lt_or_ge _ _)
   obtain ⟨vA', foundA', -⟩ := kept.life.validators i u foundFin
   obtain rfl := Option.some.inj (foundA'.symm.trans foundA)
   have constant : vA'.withdrawableEpoch = u.withdrawableEpoch :=
     (kept.withdrawable i u vA' foundFin foundA unset).2.resolve_left (by simp [cleanA])
   have lateA : (getCurrentEpoch as).toNat < vA'.withdrawableEpoch.toNat :=
     Internal.newly_slashed_unwithdrawable h.genesis h.caps (shared.append (fromFin.append pre))
-      step foundA foundB cleanA slashedB
+      step
+      foundA foundB cleanA slashedB
   have exitLt := Internal.exitEpoch_toNat_lt_of_ne_far unset
   have deposits := Internal.Run.exiting_deposit_credit_zero (shared.invariant h.genesis.invariant)
-    (fromFin.append pre)
+    (fromFin.append pre) (h.beforePq)
     electra highC wholeR i u foundFin exitLt
     (by rw [← constant]; exact lateA.le)
   have index : i.toUInt64.toNat = i := toNat_toUInt64_of_indexable
@@ -1092,6 +1098,9 @@ private theorem prefix_prologue (h : Setting config checks g split fin pulled an
   rw [Run.snoc_append_eq] at replayedC
   obtain ⟨e1, replayed1, t, rfl⟩ := Run.balanceEvents_prefix pre _ highC _ replayedC
   exact ⟨v, rfl, e1, t, replayed1, rfl, fun electra => Internal.prefix_deposits_clean h electra pre
+    (Nat.lt_of_le_of_lt
+      (Nat.le_trans step.chainStep.fork_le (fork_le_of_chainSteps post.chainSteps))
+      (h.beforePq))
     highC replayed1 v (by simpa using (Bool.and_eq_true_iff.mp flag).1)⟩
 
 /-- The credits of a key over the run before a step are at most those over the whole run. -/
@@ -1287,13 +1296,15 @@ private theorem voter_not_withdrawn (h : Setting config checks g split fin pulle
   have beyond : (getCurrentEpoch pulled).toNat + 1 < wP.withdrawableEpoch.toNat := by
     by_cases slashedP : wP.slashed = true
     · have newly := (tail.newly_slashed_withdrawableEpoch h.caps
-        (Internal.Setting.delay h) v.toNat uS wP foundS foundP cleanS slashedP).2
+        (Internal.Setting.delay h) v.toNat uS wP foundS foundP
+        cleanS slashedP).2
       have newly' : (getCurrentEpoch split).toNat + preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat ≤
           wP.withdrawableEpoch.toNat := newly
       omega
     · have cleanP : wP.slashed = false := by simpa using slashedP
       have late := late wP foundP cleanP
       rcases Run.withdrawable_eq_exit_delay (shared.append (fromFin.append tail)) h.genesis
+          (h.beforePq)
         v.toNat wP foundP cleanP with ⟨-, withdrawFar⟩ | eq
       · have := congrArg UInt64.toNat withdrawFar
         omega
@@ -1954,7 +1965,7 @@ private theorem key_core_frozen_from (h : Setting config checks g split fin pull
         (getTotalActiveBalance pulled).toOption.getD 0 / 4
       else preset.EFFECTIVE_BALANCE_INCREMENT / 5)).toOption.getD 0).toNat := ⟨_, rfl⟩
   obtain ⟨credits, netLe, -⟩ := Internal.credits_le_sources (toFin.append fromFin) h.genesis tailC
-    v.toNat highC replayedC
+    (.of_lt_pq (h.beforePq)) v.toNat highC replayedC
   rcases Internal.topUpC_eq_or_pre tailC highC v.toNat with fits | ⟨before, capped⟩
   swap
   · -- the cut is active only before Electra, where the cap bounds the effective balance

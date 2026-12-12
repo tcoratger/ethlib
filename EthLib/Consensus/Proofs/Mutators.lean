@@ -274,18 +274,210 @@ theorem exitEpochAndUpdateChurnAtFork_eq {config : Config} {state after : Beacon
     obtain ⟨_, _, rfl, _⟩ := computed
     exact ⟨_, _, rfl⟩
 
+/-- Removing the first element that passes permutes the list that drops only that element. -/
+theorem swapRemoveFirst_perm {α : Type} (xs : Array α) (test : α → Bool) :
+    (swapRemoveFirst xs test).toList.Perm (xs.toList.eraseP test) := by
+  unfold swapRemoveFirst
+  split
+  · rename_i found hfound
+    obtain ⟨hit, before⟩ := Array.findFinIdx?_eq_some_iff.mp hfound
+    have inside : found.val < xs.toList.length := by simp
+    have key : ∀ k (hk : k < xs.size), xs[k] = xs.toList[k]'(by simpa using hk) :=
+      fun k hk => (Array.getElem_toList hk).symm
+    -- Split the list at the found place.
+    obtain ⟨l1, a, l2, split, hl1⟩ :
+        ∃ l1 a l2, xs.toList = l1 ++ a :: l2 ∧ l1.length = found.val := by
+      refine ⟨xs.toList.take found, xs.toList[found.val], xs.toList.drop (found + 1), ?_, ?_⟩
+      · rw [← List.drop_eq_getElem_cons inside, List.take_append_drop]
+      · simp [Nat.min_eq_left (Nat.le_of_lt found.isLt)]
+    have hl1' : ∀ x ∈ l1, test x = false := by
+      intro x mem
+      obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem mem
+      have := before ⟨j, by omega⟩ (by show j < found.val; omega)
+      simp only [Fin.getElem_fin] at this
+      rw [key] at this
+      simp only [split, List.getElem_append_left hj] at this
+      simpa using this
+    have ha : test a = true := by
+      simp only [Fin.getElem_fin] at hit
+      rw [key] at hit
+      simpa [split, ← hl1] using hit
+    have erased : xs.toList.eraseP test = l1 ++ l2 := by
+      rw [split, List.eraseP_append_right _ (fun x mem => by simp [hl1' x mem]),
+        List.eraseP_cons_of_pos ha]
+    rw [erased]
+    simp only [Array.toList_pop, Array.toList_set]
+    rcases List.eq_nil_or_concat l2 with rfl | ⟨l2', z, rfl⟩
+    · simp [split, ← hl1, List.set_append_right]
+    · have last : xs[xs.size - 1]'(by have := found.isLt; omega) = z := by
+        have sz : xs.size - 1 = (l1 ++ a :: l2').length := by
+          rw [← Array.length_toList, split]; simp
+        rw [key]
+        simp only [split, List.concat_eq_append, ← List.cons_append, ← List.append_assoc]
+        rw [List.getElem_append_right (by omega)]
+        simp [sz]
+      rw [last, split, ← hl1]
+      simp [List.set_append_right]
+      rw [← List.cons_append, List.dropLast_concat]
+      simpa using List.Perm.append_left l1 (List.perm_append_singleton z l2').symm
+  · rename_i hnone
+    have : ∀ x ∈ xs.toList, test x = false := by
+      intro x mem
+      have := Array.findFinIdx?_eq_none_iff.mp hnone x (by simpa using mem)
+      simpa using this
+    rw [List.eraseP_of_forall_not (fun x mem => by simp [this x mem])]
+
+/-- A list in which no element passes stays the same. -/
+theorem swapRemoveFirst_of_forall {α : Type} {xs : Array α} {test : α → Bool}
+    (none : ∀ x ∈ xs, test x = false) : swapRemoveFirst xs test = xs := by
+  unfold swapRemoveFirst
+  split
+  · rename_i found hfound
+    have hit := (Array.findFinIdx?_eq_some_iff.mp hfound).1
+    simp only [Fin.getElem_fin] at hit
+    rw [none _ (Array.getElem_mem found.isLt)] at hit
+    cases hit
+  · rfl
+
+/-- Removing the only element that passes, at the end of a list, gives back the list before it. -/
+theorem swapRemoveFirst_push {α : Type} {xs : Array α} {test : α → Bool} {last : α}
+    (none : ∀ x ∈ xs, test x = false) (hit : test last = true) :
+    swapRemoveFirst (xs.push last) test = xs := by
+  apply Array.ext'
+  -- The found place is the last one.
+  unfold swapRemoveFirst
+  split
+  · rename_i found hfound
+    have at_end : found.val = xs.size := by
+      apply Classical.byContradiction
+      intro other
+      have inside : found.val < xs.size := by have := found.isLt; simp at this; omega
+      have := (Array.findFinIdx?_eq_some_iff.mp hfound).1
+      simp only [Fin.getElem_fin, Array.getElem_push_lt inside] at this
+      rw [none _ (Array.getElem_mem inside)] at this
+      cases this
+    simp only [Array.toList_pop, Array.toList_set, at_end]
+    simp
+  · rename_i hnone
+    have := Array.findFinIdx?_eq_none_iff.mp hnone last (by simp)
+    exact absurd hit this
+
+/-- Under distinct keys, removing the first element of a key drops every element of that key. -/
+private theorem eraseP_eq_filter_of_nodup {α β : Type} [BEq β] [LawfulBEq β] {key : α → β} {k : β} :
+    ∀ {l : List α}, (l.map key).Nodup →
+      l.eraseP (fun x => key x == k) = l.filter (fun x => key x != k)
+  | [], _ => rfl
+  | x :: l, distinct => by
+    rw [List.map_cons, List.nodup_cons] at distinct
+    by_cases same : key x = k
+    · -- No later element has the key of `x`.
+      have rest : l.filter (fun y => key y != k) = l := by
+        rw [List.filter_eq_self]
+        intro y mem
+        have := distinct.1
+        simp only [bne_iff_ne, ne_eq]
+        intro eq
+        exact this (same ▸ eq ▸ List.mem_map_of_mem mem)
+      simp [same, rest]
+    · simp [same, eraseP_eq_filter_of_nodup distinct.2]
+
+/-- Under distinct keys, removing the first element of a key permutes the list without the key. -/
+theorem swapRemoveFirst_perm_filter {α β : Type} [BEq β] [LawfulBEq β] {xs : Array α}
+    {key : α → β} {k : β} (distinct : (xs.toList.map key).Nodup) :
+    (swapRemoveFirst xs (key · == k)).toList.Perm (xs.toList.filter (key · != k)) :=
+  eraseP_eq_filter_of_nodup distinct ▸ swapRemoveFirst_perm xs (key · == k)
+
+/-- Under distinct keys, no element of the key is left. -/
+theorem ne_of_mem_swapRemoveFirst {α β : Type} [BEq β] [LawfulBEq β] {xs : Array α}
+    {key : α → β} {k : β} (distinct : (xs.toList.map key).Nodup) {x : α}
+    (member : x ∈ swapRemoveFirst xs (key · == k)) : key x ≠ k := by
+  have := (swapRemoveFirst_perm_filter distinct).mem_iff.mp (Array.mem_def.mp member)
+  exact bne_iff_ne.mp (List.mem_filter.mp this).2
+
+/-- Removing an element keeps distinct values distinct. -/
+theorem nodup_map_swapRemoveFirst {α β : Type} {xs : Array α} {test : α → Bool}
+    {keys : α → β} (distinct : (xs.toList.map keys).Nodup) :
+    ((swapRemoveFirst xs test).toList.map keys).Nodup :=
+  ((swapRemoveFirst_perm xs test).map keys).nodup_iff.mpr
+    (distinct.sublist ((List.eraseP_sublist).map keys))
+
+/-- Removing a PQ registration of a validator keeps the registry. -/
+@[simp] theorem validators_removeValidatorPqRegistration (state : BeaconState preset fork)
+    (index : ValidatorIndex) :
+    (removeValidatorPqRegistration state index).validators = state.validators := rfl
+
+/-- Removing a PQ registration of a validator keeps the balances. -/
+@[simp] theorem balances_removeValidatorPqRegistration (state : BeaconState preset fork)
+    (index : ValidatorIndex) :
+    (removeValidatorPqRegistration state index).balances = state.balances := rfl
+
+/-- Removing a PQ registration of a validator keeps the slot. -/
+@[simp] theorem slot_removeValidatorPqRegistration (state : BeaconState preset fork)
+    (index : ValidatorIndex) : (removeValidatorPqRegistration state index).slot = state.slot :=
+  rfl
+
+/-- Removing a PQ registration of a validator keeps the current epoch. -/
+@[simp] theorem getCurrentEpoch_removeValidatorPqRegistration (state : BeaconState preset fork)
+    (index : ValidatorIndex) :
+    getCurrentEpoch (removeValidatorPqRegistration state index) = getCurrentEpoch state := rfl
+
+/-- Removing a PQ registration of a validator keeps the exit queue epoch. -/
+@[simp] theorem exitQueueEpoch_removeValidatorPqRegistration {config : Config}
+    (state : BeaconState preset fork) (index : ValidatorIndex) :
+    exitQueueEpoch config (removeValidatorPqRegistration state index) =
+      exitQueueEpoch config state := rfl
+
+/-- The exit queue neither reads nor writes the PQ registrations of validators.
+
+So removing a registration before the queue gives the state of the queue with it removed. -/
+theorem exitEpochAndUpdateChurnAtFork_removeValidatorPqRegistration {config : Config}
+    (state : BeaconState preset fork) (index : ValidatorIndex) (exitBalance : Gwei) :
+    exitEpochAndUpdateChurnAtFork config (removeValidatorPqRegistration state index)
+        exitBalance =
+      (exitEpochAndUpdateChurnAtFork config state exitBalance).map
+        fun queued => (removeValidatorPqRegistration queued.1 index, queued.2) := by
+  have epoch : getCurrentEpoch (removeValidatorPqRegistration state index) =
+      getCurrentEpoch state := rfl
+  unfold exitEpochAndUpdateChurnAtFork
+  split
+  · rename_i electra
+    have churn : exitChurnLimitAtFork config (removeValidatorPqRegistration state index) =
+        exitChurnLimitAtFork config state := rfl
+    unfold computeExitEpochAndUpdateChurn
+    simp only [epoch, churn]
+    cases liftArith (computeActivationExitEpoch preset (getCurrentEpoch state)) <;> try rfl
+    cases exitChurnLimitAtFork config state <;> try rfl
+    simp only [bind, Except.bind, pure, Except.pure, Except.map]
+    split <;> rfl
+  · have queue : exitQueueEpoch config (removeValidatorPqRegistration state index) =
+        exitQueueEpoch config state := rfl
+    rw [queue]
+    cases exitQueueEpoch config state <;> rfl
+
+/-- The exit queue after the removal of a PQ registration keeps the registry and the balances. -/
+theorem exitEpochAndUpdateChurnAtFork_validators_removed {config : Config}
+    {state after : BeaconState preset fork}
+    {index : ValidatorIndex} {exitBalance : Gwei} {exitEpoch : Epoch}
+    (computed : exitEpochAndUpdateChurnAtFork config (removeValidatorPqRegistration state index)
+      exitBalance = .ok (after, exitEpoch)) :
+    after.validators = state.validators ∧ after.balances = state.balances :=
+  exitEpochAndUpdateChurnAtFork_validators (state := removeValidatorPqRegistration state index)
+    computed
+
 /-- The steps of an exit.
 
 A validator that has started to exit stays the same.
 
-Otherwise the exit queue gives its exit epoch, and its withdrawable epoch follows a delay later. -/
+Otherwise the exit queue gives its exit epoch, and its withdrawable epoch follows a delay later.
+
+From Heze its PQ registration goes first, which the queue neither reads nor writes. -/
 theorem initiateValidatorExit_ok {config : Config} {state after : BeaconState preset fork}
     {index : ValidatorIndex} (computed : initiateValidatorExit config state index = .ok after) :
     ∃ validator, getValidator state index = .ok validator ∧
       ((validator.exitEpoch ≠ FAR_FUTURE_EPOCH ∧ after = state) ∨
         (validator.exitEpoch = FAR_FUTURE_EPOCH ∧ ∃ queued exitEpoch withdrawableEpoch,
-          exitEpochAndUpdateChurnAtFork config state validator.effectiveBalance = .ok
-            (queued, exitEpoch) ∧
+          exitEpochAndUpdateChurnAtFork config (removeValidatorPqRegistration state index)
+            validator.effectiveBalance = .ok (queued, exitEpoch) ∧
           addChecked exitEpoch config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY = .ok withdrawableEpoch ∧
           queued.setValidator index { validator with exitEpoch, withdrawableEpoch } =
             .ok after)) := by
@@ -309,7 +501,7 @@ theorem sameSizes_initiateValidatorExit {config : Config} {state after : BeaconS
   obtain ⟨validator, _, ⟨_, rfl⟩ | ⟨_, queued, _, _, queue, _, set⟩⟩ :=
     initiateValidatorExit_ok computed
   · exact SameSizes.refl _
-  · obtain ⟨validators, balances⟩ := exitEpochAndUpdateChurnAtFork_validators queue
+  · obtain ⟨validators, balances⟩ := exitEpochAndUpdateChurnAtFork_validators_removed queue
     refine (?_ : SameSizes state queued).trans (sameSizes_setValidator set)
     exact ⟨by rw [validators], by rw [balances]⟩
 
@@ -654,7 +846,8 @@ theorem initiateValidatorExit_withdrawableEpoch {config : Config}
     cases readOk
     have sum := (addChecked_ok_iff.mp summed).2
     refine ⟨{ validator with exitEpoch, withdrawableEpoch }, ?_, sum⟩
-    rw [← getValidator_of_validators_eq (exitEpochAndUpdateChurnAtFork_validators queue).1] at found
+    rw [← getValidator_of_validators_eq
+      (exitEpochAndUpdateChurnAtFork_validators_removed queue).1] at found
     exact getValidator_setValidator_self set
 
 /-- Raising a balance changes only the balances. -/
@@ -867,7 +1060,7 @@ theorem slashedFlagAt_initiateValidatorExit {config : Config}
   obtain ⟨validator, found, ⟨_, rfl⟩ | ⟨_, queued, _, _, queue, _, set⟩⟩ :=
     initiateValidatorExit_ok computed
   · rfl
-  have same := (exitEpochAndUpdateChurnAtFork_validators queue).1
+  have same := (exitEpochAndUpdateChurnAtFork_validators_removed queue).1
   rw [← getValidator_of_validators_eq same, getValidator_eq_getValidatorAt] at found
   rw [setValidator_eq_setValidatorAt] at set
   rw [slashedFlagAt_setValidatorAt found set rfl, slashedFlagAt, same]
@@ -912,6 +1105,8 @@ theorem getValidator_slashValidator_of_ne {config : Config} {state after : Beaco
   · rw [exited]
   · rw [getValidator_setValidator_of_ne set distinct,
       getValidator_of_validators_eq (exitEpochAndUpdateChurnAtFork_validators queue).1]
+    -- Removing the PQ registration of the validator keeps the registry.
+    exact getValidator_of_validators_eq (validators_removeValidatorPqRegistration state index) other
 
 /-! ## The builder payments of a slashing -/
 
@@ -1041,7 +1236,7 @@ structure QueueExcessActiveBalanceRun (state : BeaconState preset fork)
   pendingOk : preset.MIN_ACTIVATION_BALANCE < balance →
     appendWithinLimit (state.pendingDeposits electra) ⟨validator.pubkey,
       validator.withdrawalCredentials, balance - preset.MIN_ACTIVATION_BALANCE,
-      Cryptography.Bls.Signatures.G2_POINT_AT_INFINITY, GENESIS_SLOT⟩ = .ok pending
+      internalDepositSignature fork, GENESIS_SLOT⟩ = .ok pending
   /-- The state with the lowered balance, whose other fields the result takes with an excess.
 
   Nothing constrains it without an excess. -/
@@ -1084,7 +1279,7 @@ theorem queueExcessActiveBalance_steps {state after : BeaconState preset fork}
     simp only [pure, Except.pure, Except.ok.injEq] at computed
     subst computed
     -- Without an excess nothing else is read, so any record, queue and state stand for them.
-    exact ⟨⟨balance, balanceOk, ⟨default, default, 0, false, 0, 0, 0, 0⟩,
+    exact ⟨⟨balance, balanceOk, ⟨default, default, 0, false, 0, 0, 0, 0, default, default⟩,
       fun above => absurd above notAbove, state.pendingDeposits electra,
       fun above => absurd above notAbove, state, fun above => absurd above notAbove⟩,
       by simp only [QueueExcessActiveBalanceRun.result, notAbove, ↓reduceIte]⟩

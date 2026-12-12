@@ -229,11 +229,12 @@ theorem blobKzgCommitmentGindex_depth (named : preset = .mainnet ∨ preset = .m
 
 Its other fields are those of the block. -/
 theorem signedHeader_eq_ok_iff {signed : SignedBeaconBlock preset fork}
-    {header : SignedBeaconBlockHeader} :
+    {header : SignedBeaconBlockHeader fork} :
     signed.signedHeader = .ok header ↔
       SszType.hashTreeRoot signed.message.body = .ok header.message.bodyRoot ∧
         header = ⟨⟨signed.message.slot, signed.message.proposerIndex, signed.message.parentRoot,
-          signed.message.stateRoot, header.message.bodyRoot⟩, signed.signature⟩ := by
+          signed.message.stateRoot, header.message.bodyRoot⟩, signed.signature,
+          signed.xmssSignature⟩ := by
   unfold SignedBeaconBlock.signedHeader
   cases rooted : SszType.hashTreeRoot signed.message.body with
   | error e => simp [bind, Except.bind]
@@ -247,7 +248,7 @@ theorem signedHeader_eq_ok_iff {signed : SignedBeaconBlock preset fork}
 
 variable [NeZero preset.BYTES_PER_LOGS_BLOOM.toNat] [NeZero preset.SYNC_COMMITTEE_SIZE.toNat]
   [NeZero preset.MAX_COMMITTEES_PER_SLOT.toNat] [NeZero preset.PTC_SIZE.toNat]
-  [NeZero preset.INCLUSION_LIST_COMMITTEE_SIZE.toNat]
+  [NeZero preset.MAX_COMMITTEES_PER_SLOT_PQ.toNat]
 
 /-- The generic branch of commitment `index` of a body climbs from its root to that of the body. -/
 private theorem inclusion_branch (deneb : .dencun ≤ fork ∧ fork < .glamsterdam)
@@ -416,7 +417,8 @@ theorem getBlobSidecars_ok (named : preset = .mainnet ∨ preset = .minimal)
   obtain ⟨root, rooted⟩ :=
     SszType.hashTreeRoot_total (BeaconBlockBody.sized_of_lt deneb.2 signed.message.body)
   have headed : signed.signedHeader = .ok ⟨⟨signed.message.slot, signed.message.proposerIndex,
-      signed.message.parentRoot, signed.message.stateRoot, root⟩, signed.signature⟩ := by
+      signed.message.parentRoot, signed.message.stateRoot, root⟩, signed.signature,
+      signed.xmssSignature⟩ := by
     simp [SignedBeaconBlock.signedHeader, rooted, bind, Except.bind, pure, Except.pure]
   have mapped : ∀ {f : Blob × Nat → Except Err (BlobSidecar preset)},
       (∀ x ∈ blobs.zipIdx, ∃ y, f x = .ok y) →

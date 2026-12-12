@@ -18,14 +18,18 @@ open Base Apriori Apriori.Internal
 
 variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 
-/-- Under the guard, the first ceiling of the window holds one increment, at any fork. -/
+/-- Under the guard, the first ceiling of the window holds one increment, at every fork.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes. -/
 theorem increment_le_ceiling_of_guard {g x : ForkedBeaconState preset} {high : Nat}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
     (caps : CapOrder preset) (aligned : MaxEffectiveBalancesAligned preset)
-    (guard : aprioriGuardAt config x high) :
+    (guard : aprioriGuardAt config x high) (keys : ¬ LegacyKeyCollision shared.legacyKeys) :
     preset.EFFECTIVE_BALANCE_INCREMENT.toNat ≤ stakeCeilingAt config x high 0 := by
   by_cases electra : .pectra ≤ x.fork
-  · exact ceiling_unit_of_guard shared genesis aligned electra guard
+  · exact ceiling_unit_of_guardWith shared genesis keys aligned electra guard
   -- Before Electra, the window has an epoch before the fork.
   have before : x.fork < .pectra := Nat.lt_of_not_le electra
   have positive : 0 < preElectraEpochs config x high := by
@@ -43,7 +47,7 @@ theorem increment_le_ceiling_of_guard {g x : ForkedBeaconState preset} {high : N
   have scheduled := Nat.mul_le_mul_left preset.MIN_ACTIVATION_BALANCE.toNat
     (Nat.le_add_right (referenceCount x) (scheduledActivationCount x))
   rw [first]
-  exact (increment_le_reference shared genesis aligned guard).trans
+  exact (increment_le_referenceWith shared genesis keys aligned guard).trans
     (reference.trans (cap.trans scheduled))
 
 /-- The previous-only stake at `x` is the sum over the registry positions of `x`. -/
@@ -85,7 +89,7 @@ theorem pre_previous_ceiling {g x y : ForkedBeaconState preset}
   have genesis := supported.1
   have yIndexable := (run_justified_separated (shared.append tail) genesis).1.registryIndexable
   have endpoint := supported.2.2.2.2.2.1
-  have life := tail.registryLifecycle
+  have life := tail.registryLifecycle (.inl (Nat.lt_trans early (by decide)))
   have later := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps tail.chainSteps)
   have far : FAR_FUTURE_EPOCH.toNat = 2 ^ 64 - 1 := rfl
   -- The keys not yet activated at `x`, or not yet exited at `x`.

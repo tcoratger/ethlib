@@ -30,6 +30,8 @@ open Base Cryptography.Bls Models DirectSafety DirectSafety.Apriori
 
 variable {preset : Preset} {config : Config} {checks : SignatureChecks}
 
+variable {signing : XmssSigning}
+
 /-! ## The latest block header -/
 
 /-- A block step leaves the latest block header at the slot of the state it reaches. -/
@@ -140,10 +142,13 @@ theorem Run.slotStep_of_blockCount {first last : ForkedBeaconState preset}
 theorem Run.honest_of_blockCount {first last : ForkedBeaconState preset}
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
+    {vrfSeed : ValidatorIndex → Bytes32}
     (run : Run config checks first last) (none : run.blockCount = 0) :
-    run.Honest config honest payloadVote key :=
-  fun _ member => run.slotStep_of_blockCount (fun step => step.Honest config honest payloadVote key)
-    (fun _ => by simp only [Step.Honest]) none member
+    run.Honest config honest payloadVote key vrfSeed signing :=
+  fun _ member =>
+    run.slotStep_of_blockCount (fun step => step.Honest config honest payloadVote key vrfSeed
+        signing)
+      (fun _ => by simp only [Step.Honest]) none member
 
 /-- A run without blocks applies blocks only at the proposals. -/
 theorem Run.blocksAt_of_blockCount {first last : ForkedBeaconState preset} {proposals : Set Slot}
@@ -177,13 +182,48 @@ theorem Run.mem_votes_of_append {first middle last : ForkedBeaconState preset}
 
 /-! ## Activity and slashing along a run -/
 
+/-- Along a run from `x`, the epochs up to a horizon after that of `x` keep their activity.
+
+Take an honest validator active at `x` in each epoch from that of `x` to that of a later state.
+
+It is active at the later state in each of them.
+
+The epoch of the later state is at most the horizon after that of `x`.
+
+The seed lookahead must reach the horizon.
+
+The run must not cross into PQ, whose upgrade exits each unregistered validator at the fork epoch.
+-/
+theorem active_of_runWith {x w : ForkedBeaconState preset} {honest : Finset ValidatorIndex}
+    {horizon : Nat} (lookahead : horizon ≤ preset.MAX_SEED_LOOKAHEAD.toNat)
+    (run : Run config checks x w) (within : PqUncrossed x.fork w.fork)
+    (high : (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + horizon)
+    (active : ∀ i ∈ honest, ∀ epoch : Epoch, epoch ≤ getCurrentEpoch w.state →
+      (getCurrentEpoch x.state).toNat ≤ epoch.toNat →
+        i ∈ getActiveValidatorIndices x.state epoch) :
+    getCurrentEpoch w.state ≤ activityFixedEpoch x.state ∧
+      ∀ i ∈ honest, ∀ epoch : Epoch, (getCurrentEpoch x.state).toNat ≤ epoch.toNat →
+        epoch ≤ getCurrentEpoch w.state → i ∈ getActiveValidatorIndices w.state epoch := by
+  have fixed : getCurrentEpoch w.state ≤ activityFixedEpoch x.state := by
+    rw [UInt64.le_iff_toNat_le, activityFixedEpoch_toNat]
+    have := (getCurrentEpoch w.state).toNat_lt
+    omega
+  refine ⟨fixed, fun i member epoch low below => ?_⟩
+  rw [(activeKept_of_chainSteps run.chainSteps within).getActiveValidatorIndices_eq
+    (UInt64.le_trans below fixed)]
+  exact active i member epoch below low
+
 /-- Along a run from `x`, the epochs up to two after that of `x` keep their activity.
 
 So an honest validator active at `x` in each such epoch is active in the epoch of a later state.
 
-That epoch must be at most two after that of `x`, and the seed lookahead must reach two epochs. -/
+That epoch must be at most two after that of `x`, and the seed lookahead must reach two epochs.
+
+The run must not cross into PQ, whose upgrade exits each unregistered validator at the fork epoch.
+-/
 theorem active_of_run {x w : ForkedBeaconState preset} {honest : Finset ValidatorIndex}
     (lookahead : 2 ≤ preset.MAX_SEED_LOOKAHEAD.toNat) (run : Run config checks x w)
+    (within : PqUncrossed x.fork w.fork)
     (high : (getCurrentEpoch w.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2)
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
@@ -191,20 +231,26 @@ theorem active_of_run {x w : ForkedBeaconState preset} {honest : Finset Validato
         i ∈ getActiveValidatorIndices x.state epoch) :
     getCurrentEpoch w.state ≤ activityFixedEpoch x.state ∧
       ∀ i ∈ honest, i ∈ getActiveValidatorIndices w.state (getCurrentEpoch w.state) := by
-  have fixed : getCurrentEpoch w.state ≤ activityFixedEpoch x.state := by
-    rw [UInt64.le_iff_toNat_le, activityFixedEpoch_toNat]
-    have := (getCurrentEpoch w.state).toNat_lt
-    omega
-  refine ⟨fixed, fun i member => ?_⟩
-  rw [(activeKept_of_chainSteps run.chainSteps).getActiveValidatorIndices_eq fixed]
-  exact active i member _ high
-    (UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps run.chainSteps))
+  obtain ⟨fixed, each⟩ := active_of_runWith lookahead run within high
+    fun i member epoch below low =>
+      active i member epoch (by have := UInt64.le_iff_toNat_le.mp below; omega) low
+  exact ⟨fixed, fun i member => each i member _
+    (UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps run.chainSteps)) (UInt64.le_refl _)⟩
 
-/-- After an honest run, a validator active at its end and unslashed at its start is unslashed. -/
-theorem unslashed_of_honestRun {x w : ForkedBeaconState preset} {honest : Finset ValidatorIndex}
-    {payloadVote : Slot → UInt64}
-    {key : ValidatorIndex → Signatures.SecretKey} {run : Run config checks x w}
-    (honestRun : run.Honest config honest payloadVote key) {i : ValidatorIndex} {epoch : Epoch}
+/-- The seed lookahead of mainnet reaches four epochs. -/
+theorem Preset.seedLookaheadAtLeastFour_mainnet :
+    4 ≤ Preset.mainnet.MAX_SEED_LOOKAHEAD.toNat := by
+  decide
+
+/-- The seed lookahead of minimal reaches four epochs. -/
+theorem Preset.seedLookaheadAtLeastFour_minimal :
+    4 ≤ Preset.minimal.MAX_SEED_LOOKAHEAD.toNat := by
+  decide
+
+/-- A run whose blocks an honest proposer may build slashes no validator active at its end. -/
+theorem unslashed_of_builtRun {x w : ForkedBeaconState preset} {run : Run config checks x w}
+    (built : run.Meets (·.HonestlyBuilt config))
+    {i : ValidatorIndex} {epoch : Epoch}
     (active : i ∈ getActiveValidatorIndices w.state epoch)
     (unslashed : (x.state.validators.data[i.toNat]?).map (·.slashed) = some false) :
     (w.state.validators.data[i.toNat]?).map (·.slashed) = some false := by
@@ -213,10 +259,22 @@ theorem unslashed_of_honestRun {x w : ForkedBeaconState preset} {honest : Finset
   cases flag : w.state.validators.data[i.toNat].slashed with
   | false => simp [flag]
   | true =>
-    have back := honestRun.slashed_of_slashed i.toNat
+    have back := Run.slashed_of_slashed_of_built built i.toNat
       (by rw [Array.getElem?_eq_getElem inside]; simp [flag])
     rw [unslashed] at back
     cases back
+
+/-- After an honest run, a validator active at its end and unslashed at its start is unslashed. -/
+theorem unslashed_of_honestRun {x w : ForkedBeaconState preset} {honest : Finset ValidatorIndex}
+    {payloadVote : Slot → UInt64}
+    {key : ValidatorIndex → Signatures.SecretKey} {vrfSeed : ValidatorIndex → Bytes32}
+    {run : Run config checks x w}
+    (honestRun : run.Honest config honest payloadVote key vrfSeed signing)
+    {i : ValidatorIndex} {epoch : Epoch}
+    (active : i ∈ getActiveValidatorIndices w.state epoch)
+    (unslashed : (x.state.validators.data[i.toNat]?).map (·.slashed) = some false) :
+    (w.state.validators.data[i.toNat]?).map (·.slashed) = some false :=
+  unslashed_of_builtRun honestRun.built active unslashed
 
 /-! ## The justification test at the end of an epoch -/
 
@@ -226,8 +284,15 @@ They also hold two thirds of the active stake.
 
 An honest run from `x` reaches the state, at most two epochs after that of `x`.
 
-The margin and the guard take the Gloas flag; with the flag off, the state must be before Gloas. -/
-theorem exists_counted_quorumWith {g x z : ForkedBeaconState preset}
+The margin and the guard take the Gloas flag; with the flag off, the state must be before Gloas.
+
+The state is before PQ.
+
+The committee counts of the configuration must be valid.
+
+No state-transition rule before PQ reads them. -/
+theorem exists_counted_quorumWith (valid : config.CommitteeCountsValid preset)
+    {g x z : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x z)
     (genesis : Genesis (config := config) (checks := checks) g)
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
@@ -235,6 +300,8 @@ theorem exists_counted_quorumWith {g x z : ForkedBeaconState preset}
     (lookahead : 2 ≤ preset.MAX_SEED_LOOKAHEAD.toNat)
     -- With the Gloas flag off, the state is before Gloas.
     (gloas : Bool) (flag : gloas = false → z.fork < .glamsterdam)
+    -- The state is before PQ.
+    (beforePq : z.fork < .pq)
     -- Assume that from Gloas the registry at the state has at most `2^40` keys.
     --
     -- Then no index carries the flag of a builder index.
@@ -242,7 +309,8 @@ theorem exists_counted_quorumWith {g x z : ForkedBeaconState preset}
     (guard : aprioriGuardAtWith config gloas x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
-    (honestTail : tail.Honest config honest payloadVote key)
+    {vrfSeed : ValidatorIndex → Bytes32}
+    (honestTail : tail.Honest config honest payloadVote key vrfSeed signing)
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
       (getCurrentEpoch x.state).toNat ≤ epoch.toNat →
@@ -265,17 +333,17 @@ theorem exists_counted_quorumWith {g x z : ForkedBeaconState preset}
     (last : (z.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0)
     -- The active validators times the committees of its epoch fit in 64 bits.
     (shuffleRoom : (getActiveValidatorIndices z.state (getCurrentEpoch z.state)).length *
-      ((getCommitteeCountPerSlot z.state (getCurrentEpoch z.state)).toNat *
+      ((getCommitteeCountPerSlot config z.state (getCurrentEpoch z.state)).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
     -- The committees of its slot have values.
     (committees : ∃ committees : List (Array ValidatorIndex), (List.range
-        (getCommitteeCountPerSlot z.state (getCurrentEpoch z.state)).toNat).mapM
-      (fun position => getBeaconCommittee z.state z.state.slot position.toUInt64) =
+        (getCommitteeCountPerSlot config z.state (getCurrentEpoch z.state)).toNat).mapM
+      (fun position => getBeaconCommittee config z.state z.state.slot position.toUInt64) =
         .ok committees)
     -- The votes of the other slots of its epoch are gathered.
-    (gathered : VotesGathered honest z.state) :
+    (gathered : VotesGathered config honest z.state) :
     ∃ counted : Finset ValidatorIndex,
-      (∀ indices, targetIndices z.state (getCurrentEpoch z.state) = .ok indices →
+      (∀ indices, targetIndices config z.state (getCurrentEpoch z.state) = .ok indices →
         counted ⊆ indices.toFinset) ∧
       2 * stake (fun index => balanceAt z.state index.toNat)
           (getActiveValidatorIndices z.state (getCurrentEpoch z.state)).toFinset ≤
@@ -284,15 +352,19 @@ theorem exists_counted_quorumWith {g x z : ForkedBeaconState preset}
   have positive : 0 < preset.SLOTS_PER_EPOCH.toNat := by
     have := roots.twoSlots
     omega
-  obtain ⟨fixed, activeZ⟩ := active_of_run lookahead tail high active
+  obtain ⟨fixed, activeZ⟩ := active_of_run lookahead tail (.inl beforePq) high active
   have unslashedZ : ∀ i ∈ honest,
       (z.state.validators.data[i.toNat]?).map (·.slashed) = some false :=
     fun i member => unslashed_of_honestRun honestTail (activeZ i member) (unslashed i member)
   refine ⟨honest \ (list.flatMap Array.toList).toFinset,
-    targetIndices_of_votesGathered altair last shuffleRoom gathered activeZ unslashedZ
+    targetIndices_of_votesGathered valid altair last shuffleRoom gathered activeZ unslashedZ
       listOk, ?_⟩
+  have xEarly : x.fork < .pq :=
+    Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) beforePq
   exact quorum_without_slot_of_stakeMarginWith shared tail genesis parameters caps aligned
-    roots.twoSlots gloas flag room (by omega) guard activeZ unslashedZ
+    roots.twoSlots gloas flag (.of_lt_pq beforePq) (shared.not_legacyKeyCollision_of_lt_pq xEarly)
+    (fun late => absurd xEarly (Nat.not_lt_of_le late))
+    (fun late => absurd xEarly (Nat.not_lt_of_le late)) room (by omega) guard activeZ unslashedZ
     (fun i member => active i member _ (by omega) (Nat.le_refl _))
     (fun i _ slashed => honestTail.slashed_of_slashed i.toNat slashed) fixed listOk
     (margin _ low high)
@@ -305,8 +377,13 @@ An honest run from `x` reaches the state, at most two epochs after that of `x`, 
 
 The votes of the other slots of its epoch are gathered, and the committees of its slot have values.
 
-The margin of the honest stake without one slot holds at `x` for the epoch of the state. -/
-theorem exists_counted_quorum {g x z : ForkedBeaconState preset}
+The margin of the honest stake without one slot holds at `x` for the epoch of the state.
+
+The committee counts of the configuration must be valid.
+
+No state-transition rule before PQ reads them. -/
+theorem exists_counted_quorum (valid : config.CommitteeCountsValid preset)
+    {g x z : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x z)
     (genesis : Genesis (config := config) (checks := checks) g)
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
@@ -315,7 +392,8 @@ theorem exists_counted_quorum {g x z : ForkedBeaconState preset}
     (guard : aprioriGuardAt config x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
-    (honestTail : tail.Honest config honest payloadVote key)
+    {vrfSeed : ValidatorIndex → Bytes32}
+    (honestTail : tail.Honest config honest payloadVote key vrfSeed signing)
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
       (getCurrentEpoch x.state).toNat ≤ epoch.toNat →
@@ -336,22 +414,23 @@ theorem exists_counted_quorum {g x z : ForkedBeaconState preset}
     (high : (getCurrentEpoch z.state).toNat ≤ (getCurrentEpoch x.state).toNat + 2)
     (last : (z.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0)
     (shuffleRoom : (getActiveValidatorIndices z.state (getCurrentEpoch z.state)).length *
-      ((getCommitteeCountPerSlot z.state (getCurrentEpoch z.state)).toNat *
+      ((getCommitteeCountPerSlot config z.state (getCurrentEpoch z.state)).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
     (committees : ∃ committees : List (Array ValidatorIndex), (List.range
-        (getCommitteeCountPerSlot z.state (getCurrentEpoch z.state)).toNat).mapM
-      (fun position => getBeaconCommittee z.state z.state.slot position.toUInt64) =
+        (getCommitteeCountPerSlot config z.state (getCurrentEpoch z.state)).toNat).mapM
+      (fun position => getBeaconCommittee config z.state z.state.slot position.toUInt64) =
         .ok committees)
-    (gathered : VotesGathered honest z.state) :
+    (gathered : VotesGathered config honest z.state) :
     ∃ counted : Finset ValidatorIndex,
-      (∀ indices, targetIndices z.state (getCurrentEpoch z.state) = .ok indices →
+      (∀ indices, targetIndices config z.state (getCurrentEpoch z.state) = .ok indices →
         counted ⊆ indices.toFinset) ∧
       2 * stake (fun index => balanceAt z.state index.toNat)
           (getActiveValidatorIndices z.state (getCurrentEpoch z.state)).toFinset ≤
         3 * stake (fun index => balanceAt z.state index.toNat) counted :=
-  exists_counted_quorumWith shared tail genesis parameters caps aligned roots lookahead false
-    (fun _ => beforeGloas) (fun gloas => absurd gloas (Nat.not_le_of_lt beforeGloas)) guard
-    honestTail active unslashed margin altair low high last shuffleRoom committees gathered
+  exists_counted_quorumWith valid shared tail genesis parameters caps aligned roots lookahead false
+    (fun _ => beforeGloas) (Nat.lt_trans beforeGloas (by decide))
+    (fun gloas => absurd gloas (Nat.not_le_of_lt beforeGloas)) guard honestTail active unslashed
+    margin altair low high last shuffleRoom committees gathered
 
 /-- At the last slot of a later epoch, the honest validators outside that slot count.
 
@@ -359,13 +438,20 @@ They also hold two thirds of the active stake.
 
 An honest run from `x` reaches the state, at most two epochs after that of `x`.
 
-This holds at every fork; the window sets the Gloas flag of the margin and the guard. -/
-theorem exists_counted_quorum_fork {g x z : ForkedBeaconState preset}
+This holds at every fork before PQ; the window sets the Gloas flag of the margin and the guard.
+
+The committee counts of the configuration must be valid.
+
+No state-transition rule before PQ reads them. -/
+theorem exists_counted_quorum_fork (valid : config.CommitteeCountsValid preset)
+    {g x z : ForkedBeaconState preset}
     (shared : Run config checks g x) (tail : Run config checks x z)
     (genesis : Genesis (config := config) (checks := checks) g)
     (parameters : DirectSafety.Parameters preset) (caps : CapOrder preset)
     (aligned : MaxEffectiveBalancesAligned preset) (roots : preset.RootsReachPreviousEpoch)
     (lookahead : 2 ≤ preset.MAX_SEED_LOOKAHEAD.toNat)
+    -- The state is before PQ.
+    (beforePq : z.fork < .pq)
     -- Assume that from Gloas the registry at the state has at most `2^40` keys.
     --
     -- Then no index carries the flag of a builder index.
@@ -373,7 +459,8 @@ theorem exists_counted_quorum_fork {g x z : ForkedBeaconState preset}
     (guard : forkGuardAt config x ((getCurrentEpoch x.state).toNat + 1))
     {honest : Finset ValidatorIndex} {payloadVote : Slot → UInt64}
     {key : ValidatorIndex → Signatures.SecretKey}
-    (honestTail : tail.Honest config honest payloadVote key)
+    {vrfSeed : ValidatorIndex → Bytes32}
+    (honestTail : tail.Honest config honest payloadVote key vrfSeed signing)
     (active : ∀ i ∈ honest, ∀ epoch : Epoch,
       epoch.toNat ≤ (getCurrentEpoch x.state).toNat + 2 →
       (getCurrentEpoch x.state).toNat ≤ epoch.toNat →
@@ -396,23 +483,23 @@ theorem exists_counted_quorum_fork {g x z : ForkedBeaconState preset}
     (last : (z.state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0)
     -- The active validators times the committees of its epoch fit in 64 bits.
     (shuffleRoom : (getActiveValidatorIndices z.state (getCurrentEpoch z.state)).length *
-      ((getCommitteeCountPerSlot z.state (getCurrentEpoch z.state)).toNat *
+      ((getCommitteeCountPerSlot config z.state (getCurrentEpoch z.state)).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
     -- The committees of its slot have values.
     (committees : ∃ committees : List (Array ValidatorIndex), (List.range
-        (getCommitteeCountPerSlot z.state (getCurrentEpoch z.state)).toNat).mapM
-      (fun position => getBeaconCommittee z.state z.state.slot position.toUInt64) =
+        (getCommitteeCountPerSlot config z.state (getCurrentEpoch z.state)).toNat).mapM
+      (fun position => getBeaconCommittee config z.state z.state.slot position.toUInt64) =
         .ok committees)
     -- The votes of the other slots of its epoch are gathered.
-    (gathered : VotesGathered honest z.state) :
+    (gathered : VotesGathered config honest z.state) :
     ∃ counted : Finset ValidatorIndex,
-      (∀ indices, targetIndices z.state (getCurrentEpoch z.state) = .ok indices →
+      (∀ indices, targetIndices config z.state (getCurrentEpoch z.state) = .ok indices →
         counted ⊆ indices.toFinset) ∧
       2 * stake (fun index => balanceAt z.state index.toNat)
           (getActiveValidatorIndices z.state (getCurrentEpoch z.state)).toFinset ≤
         3 * stake (fun index => balanceAt z.state index.toNat) counted :=
-  exists_counted_quorumWith shared tail genesis parameters caps aligned roots lookahead _
-    (fork_lt_glamsterdam_of_not_reachesGloas tail high) room guard honestTail active unslashed
-    margin altair low high last shuffleRoom committees gathered
+  exists_counted_quorumWith valid shared tail genesis parameters caps aligned roots lookahead _
+    (fork_lt_glamsterdam_of_not_reachesGloas tail high) beforePq room guard honestTail active
+    unslashed margin altair low high last shuffleRoom committees gathered
 
 end EthLib.Consensus

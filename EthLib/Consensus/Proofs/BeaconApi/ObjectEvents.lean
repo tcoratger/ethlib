@@ -92,7 +92,7 @@ The messages seen after it are those that the endpoint keeps. -/
 theorem publish_receiveGossip {context : SubmitContext preset fork} {seen : Seen}
     {level : BroadcastValidation} {message : GossipMessage preset fork}
     {consensus : Unit → Option String} {rival : Unit → Bool}
-    {integrate : Unit → Except ForkChoiceError (Store preset fork)}
+    {integrate : Unit → Except ForkChoiceError (Store preset)}
     (notRefused : ∀ reason,
       (publish context seen level message consensus rival integrate).1 ≠ .refused reason) :
     receiveGossip context seen message =
@@ -104,7 +104,7 @@ theorem publish_receiveGossip {context : SubmitContext preset fork} {seen : Seen
 /-! ## Imports -/
 
 variable {config : Config} {checks : SignatureChecks} {sources : BlockSources preset fork}
-  {store after : Store preset fork} {optimistic : OptimisticStore preset fork}
+  {store after : Store preset} {optimistic : OptimisticStore preset fork}
 
 /-- An imported block has a root, and the store after it is the one that the block handler gives.
 
@@ -116,7 +116,8 @@ theorem eventsOfBlockImport_ok {signed : SignedBeaconBlock preset fork}
     ∃ root, SszType.hashTreeRoot signed.message = .ok root ∧
       store.onBlock config checks sources signed = .ok after ∧
       events = if store.blocks.contains root then [] else
-        [.block ⟨signed.message.slot, root, optimistic.isPendingOptimistic root signed.message,
+        [.block ⟨signed.message.slot, root,
+          optimistic.isPendingOptimistic root ⟨fork, signed.message⟩,
           blockBid signed.message⟩] := by
   unfold eventsOfBlockImport blockEvent? at imported
   rcases rooted : SszType.hashTreeRoot signed.message with error | root
@@ -135,7 +136,8 @@ theorem eventsOfBlockImport_block {signed : SignedBeaconBlock preset fork}
       .ok (after, events))
     (emitted : .block event ∈ events) :
     SszType.hashTreeRoot signed.message = .ok event.block ∧ event.slot = signed.message.slot ∧
-      store.blocks[event.block]? = none ∧ after.blocks[event.block]? = some signed.message := by
+      store.blocks[event.block]? = none ∧
+        after.blocks[event.block]? = some ⟨fork, signed.message⟩ := by
   obtain ⟨root, rooted, handled, rfl⟩ := eventsOfBlockImport_ok imported
   cases known : store.blocks.contains root
   · simp only [known, Bool.false_eq_true, ↓reduceIte, List.mem_singleton,
@@ -152,7 +154,8 @@ theorem eventsOfBlockImport_new {signed : SignedBeaconBlock preset fork} {root :
     (handled : store.onBlock config checks sources signed = .ok after) :
     eventsOfBlockImport config checks sources store optimistic signed =
       .ok (after,
-        [.block ⟨signed.message.slot, root, optimistic.isPendingOptimistic root signed.message,
+        [.block ⟨signed.message.slot, root,
+          optimistic.isPendingOptimistic root ⟨fork, signed.message⟩,
           blockBid signed.message⟩]) := by
   simp [eventsOfBlockImport, blockEvent?, rooted, handled, new, bind, Except.bind, Except.mapError,
     pure, Except.pure]
@@ -165,8 +168,9 @@ From Gloas both read a payload that no known block names as verified. -/
 theorem isPendingOptimistic_eq_isExecutionOptimistic {root : Root}
     {block : BeaconBlock preset fork} (bellatrix : .bellatrix ≤ fork)
     (known : optimistic.blocks[root]? = some block) :
-    optimistic.isPendingOptimistic root block = isExecutionOptimistic optimistic root := by
-  unfold OptimisticStore.isPendingOptimistic isExecutionOptimistic isNodeExecutionOptimistic
+    optimistic.isPendingOptimistic root ⟨fork, block⟩ = isExecutionOptimistic optimistic root := by
+  unfold OptimisticStore.isPendingOptimistic ForkedBeaconBlock.bidParentBlockHash
+    isExecutionOptimistic isNodeExecutionOptimistic
   by_cases gloas : .glamsterdam ≤ fork
   · simp only [gloas, ↓reduceDIte, OptimisticStore.isNodeOptimistic, known]
     cases knows : optimistic.knowsPayload gloas
@@ -223,7 +227,7 @@ theorem eventsOfEnvelopeImport_ok {gloas : .glamsterdam ≤ fork}
       .ok (after, events)) :
     store.onExecutionPayloadEnvelope config checks sources gloas signed = .ok after ∧
       events = (envelopeEvent? store optimistic gloas signed.message).toList ∧
-      after.isPayloadVerified gloas signed.message.beaconBlockRoot = true := by
+      after.isPayloadVerified signed.message.beaconBlockRoot = true := by
   unfold eventsOfEnvelopeImport at imported
   rcases handled : store.onExecutionPayloadEnvelope config checks sources gloas signed with
     error | stored
@@ -249,11 +253,11 @@ The event names the payload of the envelope and the optimistic flag of the full 
 theorem envelopeEvent?_eq_some {gloas : .glamsterdam ≤ fork}
     {envelope : ExecutionPayloadEnvelope preset fork} {event : ObjectEvent preset fork} :
     envelopeEvent? store optimistic gloas envelope = some event ↔
-      (store.payloads gloas).contains envelope.beaconBlockRoot = false ∧
+      store.payloads.contains envelope.beaconBlockRoot = false ∧
         event = .executionPayload gloas (payloadEvent gloas envelope)
           (isNodeExecutionOptimistic optimistic ⟨envelope.beaconBlockRoot, .full⟩) := by
   unfold envelopeEvent?
-  cases h : (store.payloads gloas).contains envelope.beaconBlockRoot
+  cases h : store.payloads.contains envelope.beaconBlockRoot
   · simp only [h, Bool.false_eq_true, ↓reduceIte, Option.some.injEq, true_and]
     exact ⟨Eq.symm, Eq.symm⟩
   · simp [h]
@@ -282,7 +286,7 @@ theorem itemEvents_singleton_of_fail {context : SubmitContext preset fork} {seen
 theorem publish_of_fail {context : SubmitContext preset fork} {seen : Seen}
     {level : BroadcastValidation} {message : GossipMessage preset fork}
     {consensus : Unit → Option String} {rival : Unit → Bool}
-    {integrate : Unit → Except ForkChoiceError (Store preset fork)} {reason : String}
+    {integrate : Unit → Except ForkChoiceError (Store preset)} {reason : String}
     (fails : (messageFailure context seen message).1 = some reason) :
     (publish context seen level message consensus rival integrate).1 = .refused reason := by
   unfold publish

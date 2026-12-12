@@ -159,7 +159,8 @@ theorem RunBounded.of_processEpoch {config : Config} {checks : SignatureChecks}
     -- The state before it must keep the invariant of the state transition.
     --
     -- The largest effective balances of the preset must be whole numbers of increments.
-    (invariant : Invariant state) (aligned : MaxEffectiveBalancesAligned preset)
+    (invariant : Invariant state)
+    (aligned : MaxEffectiveBalancesAligned preset)
     (within : state.RegistryWithinLimit)
     (increment : 0 < preset.EFFECTIVE_BALANCE_INCREMENT.toNat)
     (perIncrement :
@@ -167,11 +168,11 @@ theorem RunBounded.of_processEpoch {config : Config} {checks : SignatureChecks}
     (summed : effectiveBalanceSum state < 2 ^ 64)
     -- The budget must cover one increment and the sum of the effective balances.
     (budgeted : max preset.EFFECTIVE_BALANCE_INCREMENT.toNat (effectiveBalanceSum state) ≤ budget)
-    (sized : ParticipationMatches state) (resolved : PendingResolved state)
+    (sized : ParticipationMatches state) (resolved : PendingResolved config state)
     -- The signers of the previous epoch must hold at most the total active balance.
     --
     -- No theorem derives that condition, which a run takes as an assumption.
-    (signers : SignersWithinActive state)
+    (signers : SignersWithinActive config state)
     -- The current epoch plus one plus the seed lookahead must be at most the exit ceiling.
     (first : (getCurrentEpoch state).toNat + 1 + preset.MAX_SEED_LOOKAHEAD.toNat ≤
       start.ceilingAt preset budget elapsed)
@@ -231,8 +232,9 @@ theorem RunBounded.of_processEpoch {config : Config} {checks : SignatureChecks}
         unfold exitChurnCeiling exitChurnBound
         omega
       have carriedLe := holds.exitChurn electra
-      obtain ⟨bounded, churned⟩ := processEpoch_exits_of_electra electra computed within summed
-        increment minimum maximum (ceiling := start.ceilingAt preset budget elapsed + 1)
+      obtain ⟨bounded, churned⟩ := processEpoch_exits_of_electra electra
+        computed within summed increment minimum maximum
+        (ceiling := start.ceilingAt preset budget elapsed + 1)
         (by omega)
         ⟨holds.queue electra, fun validator member set => (holds.exits validator member set).trans
           (Nat.le_succ _)⟩ (by omega) (by omega)

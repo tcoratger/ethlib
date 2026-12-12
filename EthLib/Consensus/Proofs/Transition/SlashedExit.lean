@@ -1,5 +1,6 @@
 module
 
+public import EthLib.Consensus.Proofs.Transition.ExitStep
 public import EthLib.Consensus.Proofs.Transition.ValidatorStep
 
 import EthLib.Consensus.Proofs.Churn
@@ -59,7 +60,7 @@ theorem Internal.CapStep.slashed_exit_assigned {f h : Fork} {s : BeaconState pre
 /-- Proposer and attester slashings keep the exit of every slashed validator assigned. -/
 theorem processSlashing_slashed_exit_assigned
     {f : Fork} {s t : BeaconState preset f}
-    (step : (∃ sl : ProposerSlashing,
+    (step : (∃ sl : ProposerSlashing _,
       processProposerSlashing config checks s sl = .ok t) ∨
       (∃ sl : AttesterSlashing preset f,
         processAttesterSlashing config checks s sl = .ok t))
@@ -161,7 +162,7 @@ theorem run_slashed_exit_assigned {g x : ForkedBeaconState preset}
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (i : Nat) (w : Validator) (found : x.state.validators.data[i]? = some w)
     (slashed : w.slashed = true) : w.exitEpoch ≠ FAR_FUTURE_EPOCH := by
-  have kept := (CapStep.run run caps).1
+  have kept := run.exitStep caps
   obtain ⟨_, _, _, _, initialized⟩ := genesis
   have clean := initializeBeaconStateFromEth1_unslashed initialized
   by_cases inside : i < g.state.validators.data.size
@@ -171,7 +172,7 @@ theorem run_slashed_exit_assigned {g x : ForkedBeaconState preset}
       (clean _ (Array.mem_of_getElem? before)) slashed).1
   · exact kept.appended delay i w (by omega) found slashed
 
-/-- From genesis, a slashed validator has an assigned activation epoch. -/
+/-- From genesis, at every fork, a slashed validator has an assigned activation epoch. -/
 theorem Run.slashed_activation_assigned {g x : ForkedBeaconState preset}
     (run : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
     (i : Nat) (v : Validator) (found : x.state.validators.data[i]? = some v)
@@ -190,7 +191,7 @@ theorem Run.newly_slashed_initial_exited_unwithdrawable {x y : ForkedBeaconState
     getCurrentEpoch x.state < v.withdrawableEpoch := by
   apply UInt64.not_le.mp
   intro withdrawn
-  have flag := ((CapStep.run run caps).1.retired
+  have flag := ((run.exitStep caps).retired
     i v w before after exited unslashed withdrawn).1
   simp [slashed] at flag
 
@@ -208,7 +209,7 @@ theorem Run.newly_slashed_withdrawableEpoch {x y : ForkedBeaconState preset}
     w.exitEpoch ≠ FAR_FUTURE_EPOCH ∧
       (getCurrentEpoch x.state).toNat + preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat ≤
         w.withdrawableEpoch.toNat :=
-  ((CapStep.run run caps).1.withdrawal i v w before after).2
+  ((run.exitStep caps).withdrawal i v w before after).2
     delay unslashed slashed
 
 /-- Before the slashings stage, a slashed validator with an assigned exit keeps that exit.
@@ -249,7 +250,8 @@ theorem EpochTrace.slashed_withdrawableEpoch_mono
 
 Its withdrawable epoch cannot decrease.
 
-This holds along a run, then the cache step of the next slot, then any stages of the next epoch. -/
+This holds along a run, then the cache step of the next slot, then any stages of the next epoch.
+-/
 theorem Run.slashed_withdrawableEpoch_mono_epoch
     {x outer : ForkedBeaconState preset} {s t : BeaconState preset outer.fork}
     {stages : List EpochStage}
@@ -262,12 +264,12 @@ theorem Run.slashed_withdrawableEpoch_mono_epoch
     (slashed : v.slashed = true) (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH) :
     w.slashed = true ∧ w.exitEpoch ≠ FAR_FUTURE_EPOCH ∧
       v.withdrawableEpoch ≤ w.withdrawableEpoch := by
-  have runStep := (CapStep.run run caps).1
+  have runStep := run.exitStep caps
   -- The cache step keeps the registry, the slot and the proposer lookahead.
   have cacheStep : CapStep config outer.state s := by
     obtain ⟨_, rfl⟩ := processSlot_ok cached
     exact CapStep.data
-  have span := (runStep.trans cacheStep).trans (CapStep.epochTrace trace)
+  have span := (runStep.trans cacheStep.toExitStep).trans (CapStep.epochTrace trace).toExitStep
   obtain ⟨flag, exit, same⟩ := (span.withdrawal i v w before after).1 slashed assigned
   exact ⟨flag, exit, by rw [same]; exact UInt64.le_refl _⟩
 
@@ -275,7 +277,8 @@ theorem Run.slashed_withdrawableEpoch_mono_epoch
 
 It stays slashed.
 
-A slashing sets the withdrawable epoch once, so a validator that is already slashed keeps it. -/
+A slashing sets the withdrawable epoch once, so a validator that is already slashed keeps it.
+-/
 theorem Run.slashed_withdrawable_eq {x y : ForkedBeaconState preset}
     (run : Run config checks x y)
     (caps : CapOrder preset)
@@ -284,7 +287,7 @@ theorem Run.slashed_withdrawable_eq {x y : ForkedBeaconState preset}
     (after : y.state.validators.data[i]? = some w)
     (slashed : v.slashed = true) (assigned : v.exitEpoch ≠ FAR_FUTURE_EPOCH) :
     w.slashed = true ∧ w.withdrawableEpoch = v.withdrawableEpoch := by
-  obtain ⟨flag, -, same⟩ := ((CapStep.run run caps).1.withdrawal i v w
+  obtain ⟨flag, -, same⟩ := ((run.exitStep caps).withdrawal i v w
     before after).1 slashed assigned
   exact ⟨flag, same⟩
 
@@ -309,7 +312,8 @@ theorem Step.slashed_activated {a b : ForkedBeaconState preset} (step : Step con
   have assignedActivated : ∀ {v w : Validator}, a.state.validators.data[i]? = some v →
       b.state.validators.data[i]? = some w → v.exitEpoch = FAR_FUTURE_EPOCH →
       w.exitEpoch ≠ FAR_FUTURE_EPOCH → v.activationEpoch ≤ getCurrentEpoch a.state :=
-    fun found later unset set => chain.exit_assigned_activated altair found later unset set
+    fun found later unset set => chain.exit_assigned_activated altair
+      (.inl (Nat.lt_trans early (by decide))) found later unset set
   clear altair
   obtain ⟨before, after⟩ : (a.state.validators.data[i]?.map (·.slashed)).getD false = false ∧
       (b.state.validators.data[i]?.map (·.slashed)).getD false = true := by

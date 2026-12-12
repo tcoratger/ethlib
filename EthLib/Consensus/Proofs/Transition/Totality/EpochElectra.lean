@@ -1,5 +1,6 @@
 module
 
+public import EthLib.Consensus.Proofs.Transition.Totality.AggregationWindow
 public import EthLib.Consensus.Proofs.Transition.Totality.BuilderPayments
 public import EthLib.Consensus.Proofs.Transition.Totality.EpochAltair
 public import EthLib.Consensus.Proofs.Transition.Totality.ProposerLookahead
@@ -17,6 +18,10 @@ From Fulu it moves the lookahead of proposers.
 From Gloas it pays builders and moves the window of payload timeliness committees.
 
 From Heze it skips the reset of the deposit votes.
+
+From PQ it skips the update of the sync committees.
+
+It also moves the window of aggregation committees and removes the expired preregistrations.
 
 The supply and the size of the registry stay bounded from the start, so the draws can succeed.
 -/
@@ -93,8 +98,13 @@ private theorem maxEffectiveBalanceAtFork_le_drawCap (electra : .pectra ≤ fork
 
 /-- From Electra, the epoch transition succeeds under bounds on the state.
 
-The vectors of slashed balances and of mixes are not empty. -/
+The vectors of slashed balances and of mixes are not empty.
+
+The committee counts of the configuration must be valid, which the generic window step reads.
+
+From PQ the draws of the aggregation committees must end, as those of the other committees. -/
 theorem processEpoch_total_of_electra {config : Config} {checks : SignatureChecks}
+    (valid : config.CommitteeCountsValid preset)
     {budget scoreBound ceiling : Nat}
     [NeZero preset.EPOCHS_PER_SLASHINGS_VECTOR.toNat]
     [NeZero preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat]
@@ -107,9 +117,10 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
     (fit : RewardsFit preset config budget (scoreBound + config.INACTIVITY_SCORE_BIAS.toNat))
     -- The ceiling on the balances after the rewards is below `2^63`.
     (half : preset.rewardsCeiling budget < 2 ^ 63)
-    -- The seed lookahead is shorter than the history of mixes, and a sync committee is not empty.
+    -- The seed lookahead is shorter than the history of mixes.
     (lookahead : preset.MIN_SEED_LOOKAHEAD.toNat < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
-    (members : preset.SYNC_COMMITTEE_SIZE ≠ 0)
+    -- Before PQ, a sync committee is not empty; PQ has no sync committee.
+    (members : fork < .pq → preset.SYNC_COMMITTEE_SIZE ≠ 0)
     -- The step runs at the last slot of an epoch.
     (last : (state.slot.toNat + 1) % preset.SLOTS_PER_EPOCH.toNat = 0)
     -- The slot plus the slots of the history of roots fits in 64 bits.
@@ -117,9 +128,9 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
     -- The current epoch plus the seed lookahead, one and the length of the mixes fits in 64 bits.
     (seedRoom : (getCurrentEpoch state).toNat + preset.MIN_SEED_LOOKAHEAD.toNat + 1 +
       preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64)
-    -- The first slot of the epoch two past the seed lookahead is at most `2^64`.
+    -- The first slot of the epoch two past the seed lookahead is below `2^64`.
     (slotRoom : ((getCurrentEpoch state).toNat + preset.MIN_SEED_LOOKAHEAD.toNat + 2) *
-      preset.SLOTS_PER_EPOCH.toNat ≤ 2 ^ 64)
+      preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
     -- The validators plus the pending deposits are within the limit of the registry.
     (loaded : registryLoad state ≤ preset.VALIDATOR_REGISTRY_LIMIT.toNat)
     -- There is one balance, one flag set and one score per validator.
@@ -196,18 +207,23 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
     (activationCap : preset.MIN_ACTIVATION_BALANCE ≤ preset.MAX_EFFECTIVE_BALANCE_ELECTRA)
     -- The validators plus the pending deposits number at most `2^40`.
     (few : registryLoad state ≤ 2 ^ 40)
-    -- That number times the size of a sync committee fits in 64 bits.
-    (syncRoom : preset.SYNC_COMMITTEE_SIZE.toNat * registryLoad state < 2 ^ 64)
+    -- Before PQ, that number times the size of a sync committee fits in 64 bits.
+    (syncRoom : fork < .pq → preset.SYNC_COMMITTEE_SIZE.toNat * registryLoad state < 2 ^ 64)
     -- From Gloas, so does that number times the size of a payload committee.
     --
-    -- From Gloas, so does it times the committees per slot plus one, times the slots of an epoch.
-    (ptcRoom : .glamsterdam ≤ fork → preset.PTC_SIZE.toNat * registryLoad state < 2 ^ 64 ∧
-      registryLoad state * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) *
+    -- From Gloas, so does `(n + 1) * (c + 1) * SLOTS_PER_EPOCH`, for that number `n`.
+    --
+    -- Here `c` is the most committees of a slot.
+    (ptcRoom : .glamsterdam ≤ fork → (ptcSize preset fork).toNat * registryLoad state < 2 ^ 64 ∧
+      (registryLoad state + 1) * ((maxCommitteesPerSlot preset fork).toNat + 1) *
         preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
-    -- When the next epoch starts a sync committee period, take the state reached before that draw.
+    -- Before PQ, when the next epoch starts a sync committee period, take the state of the draw.
     --
     -- Every key of that state must pass validation.
-    (keys : (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD = 0 →
+    --
+    -- From PQ there is no sync committee, and the keys are leanXMSS keys.
+    (keys : fork < .pq →
+      (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD = 0 →
       ∀ ready, run (action config checks) readyStages state = .ok ready →
         ∀ validator ∈ ready.validators.data,
           ∃ point, Cryptography.Bls.G1.keyValidatePoint validator.pubkey.bytes = .ok point)
@@ -216,7 +232,8 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
     -- No bound on the state makes a draw end, so that is assumed.
     --
     -- Each draw also needs a validator at its cap, which the steps take as an assumption.
-    (syncEnds : (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD = 0 →
+    (syncEnds : fork < .pq →
+      (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD = 0 →
       ∀ ready, run (action config checks) readyStages state = .ok ready →
         (∀ validator ∈ ready.validators.data,
           validator.effectiveBalance.toNat ≤ drawCap preset fork) →
@@ -236,8 +253,17 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
         (∀ validator ∈ moved.validators.data,
           validator.effectiveBalance.toNat ≤ drawCap preset fork) →
         moved.validators.data.size ≤ 2 ^ 40 →
-        preset.PTC_SIZE.toNat * moved.validators.data.size < 2 ^ 64 →
-        PtcDrawsEnd moved (getCurrentEpoch state + preset.MIN_SEED_LOOKAHEAD + 1)) :
+        (ptcSize preset fork).toNat * moved.validators.data.size < 2 ^ 64 →
+        PtcDrawsEnd config moved (getCurrentEpoch state + preset.MIN_SEED_LOOKAHEAD + 1))
+    -- From PQ the draws of the aggregation committees of that epoch end too.
+    (aggregationEnd : .pq ≤ fork → ∀ windowed,
+      run (action config checks)
+          (readyStages ++ [.syncCommittees, .proposerLookahead, .ptcWindow]) state = .ok windowed →
+        (∀ validator ∈ windowed.validators.data,
+          validator.effectiveBalance.toNat ≤ drawCap preset fork) →
+        windowed.validators.data.size ≤ 2 ^ 40 →
+        AggregationDrawsEnd config windowed
+          (getCurrentEpoch state + preset.MIN_SEED_LOOKAHEAD + 1)) :
     ∃ after, processEpoch config checks state = .ok after := by
   have altair : .altair ≤ fork := Nat.le_trans (by decide) electra
   have capella : .shapella ≤ fork := Nat.le_trans (by decide) electra
@@ -409,14 +435,15 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
           omega
       _ ≤ ((getCurrentEpoch state).toNat + preset.MIN_SEED_LOOKAHEAD.toNat + 2) *
           preset.SLOTS_PER_EPOCH.toNat := Nat.mul_le_mul_right _ (by omega)
-      _ ≤ 2 ^ 64 := slotRoom
+      _ ≤ 2 ^ 64 := slotRoom.le
   -- The pending deposits move amounts from the queue to the balances or drop them.
   have load6 : registryLoad reset = registryLoad state := by
     rw [frame6, frame5]
     exact load4.registryLoad_eq.trans (by rw [frame3, frame2, frame1]; rfl)
   obtain ⟨deposited, depositedOk, loaded7, matched7, supply7, size7, consolidations7, epoch7,
     -, -, -, capped7⟩ := processPendingDeposits_total config checks reset electra
-    configPositive.exitQuotient
+    -- The withdrawal delay of a legacy deposit fits below the ceiling's room.
+    (fun _ => by rw [currentEpoch6]; omega) configPositive.exitQuotient
     (by rw [load6]; exact loaded)
     (by rw [frame6]; exact matched5)
     (fun altair => by
@@ -587,33 +614,44 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
         .nil)))))))))))))
   -- The sync committee is drawn at the end of a period, from the state the steps reach.
   have validatorsFlagged : flagged.validators = updated.validators := validators13
-  obtain ⟨synced, syncedOk⟩ := processSyncCommitteeUpdates_ok altair
-    (by rw [currentEpochFlagged]; omega) lookahead members
-    (fun boundary => by
-      have boundary : (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD = 0 :=
-        by rw [← currentEpochFlagged]; exact boundary
-      have ran := run_ok_iff.mpr readyTrace
-      have fewFlagged : flagged.validators.data.size ≤ 2 ^ 40 := by
-        rw [validatorsFlagged]
-        omega
-      refine ⟨keys boundary flagged ran, fewFlagged, ?_⟩
-      rw [currentEpochFlagged]
-      exact syncEnds boundary flagged ran (by rw [validatorsFlagged]; exact capped10) fewFlagged
-        (by
-          rw [validatorsFlagged]
-          exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ size10) syncRoom))
-  have validatorsSynced : synced.validators = updated.validators := by
-    rw [← validatorsFlagged]
-    unfold processSyncCommitteeUpdates at syncedOk
-    simp only [bind, Except.bind, pure, Except.pure] at syncedOk
-    repeat' (split at syncedOk <;> try cases syncedOk)
-    all_goals rfl
+  -- From PQ there is no sync committee, so the stage keeps the state.
+  obtain ⟨synced, syncedAction, validatorsSynced, slotSynced⟩ : ∃ synced,
+      action config checks .syncCommittees flagged = .ok synced ∧
+        synced.validators = updated.validators ∧ synced.slot = flagged.slot := by
+    by_cases during : .altair ≤ fork ∧ fork < .pq
+    · obtain ⟨synced, syncedOk⟩ := processSyncCommitteeUpdates_ok during
+        (by rw [currentEpochFlagged]; omega) lookahead (members during.2)
+        (fun boundary => by
+          have boundary :
+              (getCurrentEpoch state + 1) % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD = 0 :=
+            by rw [← currentEpochFlagged]; exact boundary
+          have ran := run_ok_iff.mpr readyTrace
+          have fewFlagged : flagged.validators.data.size ≤ 2 ^ 40 := by
+            rw [validatorsFlagged]
+            omega
+          refine ⟨keys during.2 boundary flagged ran, fewFlagged, ?_⟩
+          rw [currentEpochFlagged]
+          exact syncEnds during.2 boundary flagged ran
+            (by rw [validatorsFlagged]; exact capped10)
+            fewFlagged
+            (by
+              rw [validatorsFlagged]
+              exact Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ size10) (syncRoom during.2)))
+      have validatorsSynced : synced.validators = updated.validators := by
+        rw [← validatorsFlagged]
+        unfold processSyncCommitteeUpdates at syncedOk
+        simp only [bind, Except.bind, pure, Except.pure] at syncedOk
+        repeat' (split at syncedOk <;> try cases syncedOk)
+        all_goals rfl
+      exact ⟨synced, action_cases.mpr (by simp only [Edge, during]; exact syncedOk),
+        validatorsSynced, (frame_processSyncCommitteeUpdates syncedOk).slot⟩
+    · exact ⟨flagged, action_cases.mpr (by simp only [Edge, during, ↓reduceDIte]),
+        validatorsFlagged, rfl⟩
   have syncedTrace : EpochTrace (action config checks) (readyStages ++ [.syncCommittees])
       state synced :=
-    append_iff.mpr ⟨flagged, readyTrace,
-      .cons (action_cases.mpr (by simp only [Edge, altair, ↓reduceDIte]; exact syncedOk)) .nil⟩
+    append_iff.mpr ⟨flagged, readyTrace, .cons syncedAction .nil⟩
   have currentEpochSynced : getCurrentEpoch synced = getCurrentEpoch state := by
-    simp only [getCurrentEpoch, (frame_processSyncCommitteeUpdates syncedOk).slot]
+    simp only [getCurrentEpoch, slotSynced]
     exact currentEpochFlagged
   -- From Fulu the lookahead of the proposers moves by one epoch.
   obtain ⟨moved, movedOk, slotMoved, validatorsMoved⟩ : ∃ moved,
@@ -625,7 +663,7 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
         omega
       obtain ⟨moved, ok, same⟩ := processProposerLookahead_ok fulu
         (by rw [currentEpochSynced]; exact seedRoom) lookahead
-        (by rw [currentEpochSynced]; exact slotRoom)
+        (by rw [currentEpochSynced]; exact slotRoom.le)
         (by
           rw [currentEpochSynced]
           exact ⟨fewSynced, proposersEnd fulu synced (run_ok_iff.mpr syncedTrace)
@@ -644,10 +682,11 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
     simp only [getCurrentEpoch, slotMoved]
     exact currentEpochSynced
   -- From Gloas the window of the payload committees moves by one epoch.
-  obtain ⟨windowed, windowedOk⟩ : ∃ windowed,
-      action config checks .ptcWindow moved = .ok windowed := by
+  obtain ⟨windowed, windowedOk, validatorsWindowed, slotWindowed⟩ : ∃ windowed,
+      action config checks .ptcWindow moved = .ok windowed ∧
+        windowed.validators = moved.validators ∧ windowed.slot = moved.slot := by
     by_cases gloas : Fork.glamsterdam ≤ fork
-    · obtain ⟨windowed, ok, -⟩ := processPtcWindow_ok gloas
+    · obtain ⟨windowed, ok, same⟩ := processPtcWindow_ok gloas
         (by rw [currentEpochMoved]; exact seedRoom) lookahead
         (by rw [currentEpochMoved]; exact slotRoom) positive.slotsPerEpoch
         (by
@@ -659,14 +698,57 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
           have fewMoved : moved.validators.data.size ≤ 2 ^ 40 := by omega
           refine ⟨ptcEnd gloas moved (run_ok_iff.mpr movedTrace) ?_ fewMoved
             (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ size) ptcFits), fewMoved,
-            Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ size))
-              committeeFits⟩
+            Nat.lt_of_le_of_lt
+              (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (Nat.succ_le_succ size)))
+              committeeFits, valid⟩
           rw [validatorsMoved, validatorsSynced]
           exact capped10)
-      exact ⟨windowed, action_cases.mpr (by simp only [Edge, gloas, ↓reduceDIte]; exact ok)⟩
-    · exact ⟨moved, action_cases.mpr (by simp only [Edge, gloas, ↓reduceDIte])⟩
-  refine ⟨windowed, ?_⟩
-  have whole : epochStages = readyStages ++ [.syncCommittees, .proposerLookahead, .ptcWindow] :=
+      exact ⟨windowed, action_cases.mpr (by simp only [Edge, gloas, ↓reduceDIte]; exact ok),
+        by rw [same], by rw [same]⟩
+    · exact ⟨moved, action_cases.mpr (by simp only [Edge, gloas, ↓reduceDIte]), rfl, rfl⟩
+  have windowedTrace : EpochTrace (action config checks)
+      (readyStages ++ [.syncCommittees, .proposerLookahead, .ptcWindow]) state windowed := by
+    obtain ⟨middle, ready, last⟩ := append_iff.mp movedTrace
+    exact append_iff.mpr ⟨middle, ready, by
+      obtain _ | ⟨first, rest⟩ := last
+      obtain _ | ⟨second, rest⟩ := rest
+      cases rest
+      exact .cons first (.cons second (.cons windowedOk .nil))⟩
+  have currentEpochWindowed : getCurrentEpoch windowed = getCurrentEpoch state := by
+    simp only [getCurrentEpoch, slotWindowed]
+    exact currentEpochMoved
+  -- From PQ the window of the aggregation committees moves by one epoch.
+  obtain ⟨aggregatedState, aggregated⟩ : ∃ aggregatedState,
+      action config checks .aggregationWindow windowed = .ok aggregatedState := by
+    by_cases pq : Fork.pq ≤ fork
+    · have size : windowed.validators.data.size ≤ registryLoad state := by
+        rw [validatorsWindowed, validatorsMoved, validatorsSynced]
+        exact size10
+      have fewWindowed : windowed.validators.data.size ≤ 2 ^ 40 := by omega
+      obtain ⟨-, committeeFits⟩ := ptcRoom (Nat.le_trans (by decide) pq)
+      obtain ⟨aggregatedState, ok, -⟩ := processAggregationCommitteeWindow_ok valid pq
+        (by rw [currentEpochWindowed]; exact seedRoom) lookahead
+        (by rw [currentEpochWindowed]; exact slotRoom) positive.slotsPerEpoch
+        (by
+          rw [currentEpochWindowed]
+          refine aggregationEnd pq windowed (run_ok_iff.mpr windowedTrace) ?_ fewWindowed
+          rw [validatorsWindowed, validatorsMoved, validatorsSynced]
+          exact capped10)
+        fewWindowed
+        (Nat.lt_of_le_of_lt
+          (Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (Nat.succ_le_succ size))) committeeFits)
+      exact ⟨aggregatedState,
+        action_cases.mpr (by simp only [Edge, pq, ↓reduceDIte]; exact ok)⟩
+    · exact ⟨windowed, action_cases.mpr (by simp only [Edge, pq, ↓reduceDIte])⟩
+  -- From PQ the expired preregistrations leave, which cannot fail.
+  obtain ⟨expiredState, expired⟩ : ∃ expiredState,
+      action config checks .preregistrationExpiry aggregatedState = .ok expiredState := by
+    simp only [action]
+    split <;> exact ⟨_, rfl⟩
+  refine ⟨expiredState, ?_⟩
+  have whole : epochStages =
+      readyStages ++ [.syncCommittees, .proposerLookahead, .ptcWindow, .aggregationWindow,
+        .preregistrationExpiry] :=
     rfl
   rw [processEpoch_eq_run, whole]
   obtain ⟨middle, ready, last⟩ := append_iff.mp movedTrace
@@ -674,6 +756,6 @@ theorem processEpoch_total_of_electra {config : Config} {checks : SignatureCheck
   obtain _ | ⟨second, rest⟩ := rest
   cases rest
   exact run_ok_iff.mpr (append_iff.mpr ⟨middle, ready,
-    .cons first (.cons second (.cons windowedOk .nil))⟩)
+    .cons first (.cons second (.cons windowedOk (.cons aggregated (.cons expired .nil))))⟩)
 
 end EthLib.Consensus

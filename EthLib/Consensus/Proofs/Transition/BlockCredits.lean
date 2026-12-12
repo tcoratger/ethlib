@@ -174,6 +174,8 @@ private theorem growsLaws : EpochFrameLaws (@FlagKeeps preset fork) where
   syncCommittees _ _ _ := FlagKeeps.of_flags (Nat.le_refl _) ⟨rfl, rfl⟩
   proposerLookahead _ _ := FlagKeeps.of_flags (Nat.le_refl _) ⟨rfl, rfl⟩
   ptcWindow _ _ := FlagKeeps.of_flags (Nat.le_refl _) ⟨rfl, rfl⟩
+  aggregationWindow _ _ := FlagKeeps.of_flags (Nat.le_refl _) ⟨rfl, rfl⟩
+  preregistrations _ _ _ := FlagKeeps.of_flags (Nat.le_refl _) ⟨rfl, rfl⟩
 
 /-- From Altair an attestation credits the proposer of the slot its reward, and nothing else.
 
@@ -186,6 +188,7 @@ private theorem attestation_credit {attestation : Attestation preset fork}
     {parent : Slot} (altair : .altair ≤ fork)
     (computed : processAttestation config checks s parent attestation = .ok t) :
     ∃ (proposer : ValidatorIndex) (credit : ℕ), getBeaconProposerIndex s = .ok proposer ∧
+      (∃ total, getTotalActiveBalance s = .ok total) ∧
       Ledger s t ∅ ∅ 0 (fun v => if v = proposer then credit else 0) 0 ∧
       ∀ (base : ℕ → ℕ) {count : ℕ}, 2 ^ 64 ≤ count →
         (∀ (index : ValidatorIndex) (total reward : Gwei),
@@ -207,7 +210,7 @@ private theorem attestation_credit {attestation : Attestation preset fork}
       WEIGHT_DENOMINATOR.toNat / PROPOSER_WEIGHT.toNat = 448 := by decide
   refine ⟨run.proposer, (run.numerator /
       ((WEIGHT_DENOMINATOR - PROPOSER_WEIGHT) * WEIGHT_DENOMINATOR / PROPOSER_WEIGHT)).toNat,
-    run.proposerOk, ?_, fun base count big reads => ?_⟩
+    run.proposerOk, ⟨run.total, run.totalOk⟩, ?_, fun base count big reads => ?_⟩
   · have kept : (setEpochParticipation s (attestation.data.target.epoch == getCurrentEpoch s)
         run.updated).balances = s.balances := by
       rw [setEpochParticipation_eq]
@@ -370,7 +373,7 @@ section KeptSteps
 
 variable {fork : Fork} {s t : BeaconState preset fork}
 
-private theorem kept_processProposerSlashing {slashing : ProposerSlashing}
+private theorem kept_processProposerSlashing {slashing : ProposerSlashing _}
     (computed : processProposerSlashing config checks s slashing = .ok t) : Kept s t :=
   ⟨(frame_processProposerSlashing computed).toFrame, payloadInputs_processProposerSlashing computed,
     stepKeeps_processProposerSlashing computed, effectiveKept_proposerSlashing computed,
@@ -474,6 +477,8 @@ structure Credited {fork : Fork} (o t : BeaconState preset fork)
   indexed : fork < .pectra → keys.card + depositIndexAt o ≤ depositIndexAt t
   -- Before Altair the attestations credit no proposer.
   early : ¬.altair ≤ fork → credit = 0
+  -- A credit comes from an attestation, which reads the total active balance.
+  totalRead : 0 < credit → ∃ total, getTotalActiveBalance o = .ok total
 
 section Credited
 
@@ -502,6 +507,7 @@ private theorem Credited.of_ledger (ledger : Ledger o t ∅ ∅ 0 0 0) (kept : K
   queued _ := rfl
   indexed _ := by rw [index.depositIndexAt]; simp
   early _ := rfl
+  totalRead hyp := absurd hyp (Nat.lt_irrefl 0)
 
 /-- An effective balance at a later kept state is the one before, for an existing validator. -/
 private theorem effectiveAt_of_kept (kept : Kept u t) {v : ValidatorIndex} {validator : Validator}
@@ -539,7 +545,7 @@ private theorem Credited.trans {proposer proposer' : ValidatorIndex} {credit cre
   have ledger := one.ledger.trans two.ledger
   rw [Finset.union_empty, add_zero, add_add_add_comm] at ledger
   refine ⟨ledger, one.kept.trans two.kept, one.grow.trans two.grow, ?_, ?_, ?_, ?_, ?_, ?_,
-    fun v notIn => ?_, fun electra => ?_, fun early => ?_, fun early => ?_⟩
+    fun v notIn => ?_, fun electra => ?_, fun early => ?_, fun early => ?_, fun positive => ?_⟩
   · intro positive
     split
     · rename_i later
@@ -647,6 +653,11 @@ private theorem Credited.trans {proposer proposer' : ValidatorIndex} {credit cre
     have := two.indexed early
     omega
   · rw [one.early early, two.early early]
+  · -- The second part reads the total of its start, which is that of the first.
+    by_cases first : 0 < credit
+    · exact one.totalRead first
+    · obtain ⟨total, totalOk⟩ := two.totalRead (by omega)
+      exact ⟨total, one.kept.steady.total.symm.trans totalOk⟩
 
 /-- A fold of steps that each credit like operations, and convert nothing, does so too. -/
 private theorem Credited.foldlM {α ε : Type} {step : BeaconState preset fork → α → Except ε _}
@@ -675,7 +686,7 @@ private theorem effectiveAt_eq_of_found {validator : Validator}
     effectiveAt ⟨fork, s⟩ i = validator.effectiveBalance.toNat := by
   simp [effectiveAt, found]
 
-private theorem credited_processProposerSlashing {slashing : ProposerSlashing}
+private theorem credited_processProposerSlashing {slashing : ProposerSlashing _}
     (computed : processProposerSlashing config checks s slashing = .ok t) :
     ∃ p c sl o sh, Credited s t p c sl ∅ o sh ∅ 0 := by
   obtain ⟨proposer, slashed, validator, read, found, unslashed, ⟨later, laterFound, marked⟩,
@@ -687,7 +698,8 @@ private theorem credited_processProposerSlashing {slashing : ProposerSlashing}
   have index := (indexKept_processProposerSlashing computed).depositIndexAt
   refine ⟨proposer, 0, {slashed}, _, _, (Ledger.addZero ledger), kept, grow, fun _ => read,
     fun v => ?_, fun v => ?_, fun v member => ?_, fun altair base count _ _ support => ?_,
-    fun v member => ?_, fun _ _ => rfl, fun _ => rfl, fun _ => by simp [index], fun _ => rfl⟩
+    fun v member => ?_, fun _ _ => rfl, fun _ => rfl, fun _ => by simp [index], fun _ => rfl,
+    fun hyp => absurd hyp (Nat.lt_irrefl 0)⟩
   · simp only [Finset.sum_singleton, effective, zero_add]; exact le_rfl
   · by_cases same : v = slashed
     · subst same; simp [effective]
@@ -714,7 +726,7 @@ private theorem credited_processAttesterSlashing {slashing : AttesterSlashing pr
   refine ⟨proposer, 0, slashed, _, _, (Ledger.addZero ledger), kept, grow,
     fun hyp => read (by simpa using hyp), fun v => ?_, fun v => ?_, fun v member => ?_,
     fun altair base count _ _ support => ?_, eligibles, fun _ _ => rfl, fun _ => rfl,
-    fun _ => by simp [index], fun _ => rfl⟩
+    fun _ => by simp [index], fun _ => rfl, fun hyp => absurd hyp (Nat.lt_irrefl 0)⟩
   · have same : ∑ x ∈ slashed, effectiveAt ⟨fork, s⟩ x.toNat /
         (parameters preset fork).WHISTLEBLOWER_REWARD_QUOTIENT.toNat =
         ∑ x ∈ slashed, effectiveAt ⟨fork, t⟩ x.toNat /
@@ -737,13 +749,14 @@ private theorem credited_processAttestation {attestation : Attestation preset fo
     ∃ p c sl o sh, Credited s t p c sl ∅ o sh ∅ 0 := by
   have index := (indexKept_processAttestation computed).depositIndexAt
   by_cases altair : .altair ≤ fork
-  · obtain ⟨proposer, credit, read, ledger, potential⟩ := attestation_credit altair computed
+  · obtain ⟨proposer, credit, read, totalRead, ledger, potential⟩ :=
+      attestation_credit altair computed
     exact ⟨proposer, credit, ∅, _, _, (Ledger.addZero ledger), kept_processAttestation computed,
       flagKeeps_processAttestation computed, fun _ => read,
       fun v => by simp, fun v => by simp, fun v member => absurd member (Finset.notMem_empty v),
       fun _ base count big reads _ => potential base big reads,
       fun v member => absurd member (Finset.notMem_empty v), fun _ _ => rfl, fun _ => rfl,
-      fun _ => by simp [index], fun early => absurd altair early⟩
+      fun _ => by simp [index], fun early => absurd altair early, fun _ => totalRead⟩
   · obtain ⟨_, _, _, _, _, recorded, _⟩ :=
       processAttestation_records (Nat.lt_of_not_le altair) computed
     have kept := recordPendingAttestation_ok recorded
@@ -774,7 +787,8 @@ private theorem credited_processDeposit {before : fork < .hegota} {deposit : Dep
       fun altair base count _ _ support => by
         simpa using recentFlagSum_mono_below grow altair base count support,
       fun v member => absurd member (Finset.notMem_empty v), fun v notIn => ?_,
-      fun electra => by simp [electra], fun early => ?_, fun _ => rfl⟩, ?_⟩
+      fun electra => by simp [electra], fun early => ?_, fun _ => rfl,
+      fun hyp => absurd hyp (Nat.lt_irrefl 0)⟩, ?_⟩
   · by_cases electra : .pectra ≤ fork
     · simp [queued electra]
     · simp only [electra, ↓reduceIte, Finset.mem_singleton] at notIn
@@ -818,7 +832,8 @@ private theorem credited_processExecutionRequests {body : BeaconBlockBody preset
     fun altair base count _ _ support => by
       simpa using recentFlagSum_mono_below grow altair base count support,
     fun v member => absurd member (Finset.notMem_empty v), fun _ _ => rfl, fun _ => rfl,
-    fun early => absurd electra.1 (Nat.not_le_of_lt early), fun _ => rfl⟩, count⟩
+    fun early => absurd electra.1 (Nat.not_le_of_lt early), fun _ => rfl,
+    fun hyp => absurd hyp (Nat.lt_irrefl 0)⟩, count⟩
 
 /-- Credits that join: the first part converts no validator.
 
@@ -867,7 +882,7 @@ private theorem credited_operationsPrefix {body : BeaconBlockBody preset fork} {
       (processAttestation config checks · parent ·) attested = .ok voted)
     (depositsOk : (body.deposits before).data.toList.foldlM
       (processDeposit config checks before) voted = .ok deposited)
-    (exitsOk : body.voluntaryExits.data.toList.foldlM
+    (exitsOk : body.exits.toList.foldlM
       (processVoluntaryExit config checks) deposited = .ok exited)
     (changesOk : processBlsToExecutionChanges config checks exited body = .ok changed) :
     ∃ p c sl o sh keys deposit, Credited s changed p c sl ∅ o sh keys deposit ∧
@@ -918,7 +933,6 @@ private theorem credited_processOperations {body : BeaconBlockBody preset fork} 
   unfold processOperations at computed
   split at computed
   · rename_i gloas
-    have capella : .shapella ≤ fork := Nat.le_trans (by decide) gloas
     have electra : .pectra ≤ fork := Nat.le_trans (by decide) gloas
     obtain ⟨run, rfl⟩ := processOperationsGloas_steps computed
     rw [run.result_eq_changed]
@@ -937,8 +951,7 @@ private theorem credited_processOperations {body : BeaconBlockBody preset fork} 
     -- The changes of credentials run as in a block before Gloas.
     have changes :
         processBlsToExecutionChanges config checks run.exited body = .ok run.changed := by
-      unfold processBlsToExecutionChanges
-      simp only [capella, ↓reduceDIte, ← Array.foldlM_toList]
+      rw [processBlsToExecutionChanges, ← Array.foldlM_toList]
       exact run.changedOk
     obtain ⟨_, _, _, _, _, five⟩ := credited_processBlsToExecutionChanges changes
     obtain ⟨_, _, _, _, _, _, _, upFive, -⟩ := credited_join upFour five
@@ -981,7 +994,7 @@ theorem compoundingKept_beforeConsolidations {body : BeaconBlockBody preset fork
       (processAttestation config checks · parent ·) attested = .ok voted)
     (depositedOk : (body.deposits before).data.toList.foldlM
       (processDeposit config checks before) voted = .ok deposited)
-    (exitedOk : body.voluntaryExits.data.toList.foldlM
+    (exitedOk : body.exits.toList.foldlM
       (processVoluntaryExit config checks) deposited = .ok exited)
     (changedOk : processBlsToExecutionChanges config checks exited body = .ok changed)
     (requestedOk : (body.executionRequests ⟨electra, early⟩).deposits.data.toList.foldlM
@@ -1082,7 +1095,7 @@ private theorem steady_processBlockExecution {engine : ExecutionEngine preset fo
   refine ⟨stepKeeps_processBlockExecution computed, ?_⟩
   exact effectiveKept_data (congrArg (·.data) (processBlockExecution_validators computed))
 
-private theorem kept_processSyncAggregate {altair : .altair ≤ fork}
+private theorem kept_processSyncAggregate {altair : .altair ≤ fork ∧ fork < .pq}
     {aggregate : SyncAggregate preset}
     (computed : processSyncAggregate config checks s altair aggregate = .ok t) : Kept s t :=
   ⟨(frame_processSyncAggregate computed).toFrame, payloadInputsLaws.processSyncAggregate computed,
@@ -1097,6 +1110,8 @@ private theorem kept_processSyncAggregate {altair : .altair ≤ fork}
 - From Electra, consolidation requests convert at most the preset's per-payload count.
 - From Altair, the sync committee pays or charges a member at most its seats times the reward.
 - Before Altair, no sync committee moves a balance and attestations credit no proposer.
+- From PQ, no sync committee moves a balance.
+- A credit to the proposer from attestations reads the total active balance.
 - The other credits go to the proposer of the slot.
 - Before Electra, deposits credit at most `MAX_DEPOSITS` recipients, each with its own index.
 - From Electra, deposits credit no balance in the block.
@@ -1145,12 +1160,18 @@ theorem block_balances {engine : ExecutionEngine preset fork}
       -- The sync committee pays and charges each member a bounded amount.
       --
       -- That amount is at most its seats times the participant reward.
-      (∀ altair : .altair ≤ fork, (∀ v, sync v ≤ syncSeats t altair v.toNat * syncRewardAt s) ∧
+      (∀ altair : .altair ≤ fork ∧ fork < .pq,
+        (∀ v, sync v ≤ syncSeats t altair v.toNat * syncRewardAt s) ∧
         share ≤ preset.SYNC_COMMITTEE_SIZE.toNat * (syncRewardAt s * PROPOSER_WEIGHT.toNat /
           (WEIGHT_DENOMINATOR.toNat - PROPOSER_WEIGHT.toNat))) ∧
       -- Before Altair no sync committee moves a balance, and no attestation credits the proposer.
       (¬.altair ≤ fork → sync = 0 ∧ share = 0 ∧ credit = 0) ∧
-      (.altair ≤ fork → SyncRewardRead s) ∧
+      -- From Altair to Heze the sync aggregate reads the participant reward of the state before.
+      (.altair ≤ fork ∧ fork < .pq → SyncRewardRead s) ∧
+      -- From PQ no sync aggregate moves a balance.
+      (.pq ≤ fork → sync = 0 ∧ share = 0) ∧
+      -- An attestation that credits the proposer reads the total active balance.
+      (0 < credit → ∃ total, getTotalActiveBalance s = .ok total) ∧
       (∀ (altair : .altair ≤ fork) (base : ℕ → ℕ) (count : ℕ), 2 ^ 64 ≤ count → Reads s base →
         (∀ i, s.validators.data.size ≤ i → base i = 0) →
         credit * proposerDenominator + recentFlagSum s altair base count ≤
@@ -1182,7 +1203,8 @@ theorem block_balances {engine : ExecutionEngine preset fork}
       · exact processParentExecutionPayload_step_of ActiveStep ActiveStep.refl ActiveStep.trans
           (fun frame validators =>
             ActiveStep.of_validators (congrArg (·.data) validators) frame.slot)
-          activeStep_processWithdrawalRequest activeStep_processConsolidationRequest paidOk
+          activeStep_processWithdrawalRequest activeStep_processConsolidationRequest
+          activeStep_processVoluntaryExitRequest paidOk
       · exact registryLifecycle_processParentExecutionPayload paidOk
     · rw [run.input.parentedBefore (Nat.lt_of_not_le gloas)]
       exact ⟨∅, Ledger.refl s, Nat.zero_le _, steady_of_validators rfl rfl, Lives.refl s,
@@ -1245,21 +1267,22 @@ theorem block_balances {engine : ExecutionEngine preset fork}
   -- The operations.
   obtain ⟨proposer, credit, slashed, conv, other, slash, keys, deposit, ops, convCount,
     keysCount⟩ := credited_processOperations (frameVoted.balancesMatch matched) run.operatedOk
-  -- From Altair the sync aggregate pays its members and its proposer share.
+  -- From Altair to Heze the sync aggregate pays its members and its proposer share.
   obtain ⟨proposer', share, sync, read', syncLedger, syncKept, syncGrow, syncIndex, syncBound,
       syncEarly⟩ : ∃ (proposer' : ValidatorIndex) (share : ℕ) (sync : ValidatorIndex → ℕ),
       (0 < share → getBeaconProposerIndex run.operated = .ok proposer') ∧
       Ledger run.operated t ∅ ∅ sync (fun v => if v = proposer' then share else 0) 0 ∧
       Kept run.operated t ∧ FlagKeeps run.operated t ∧ IndexKept run.operated t ∧
-      (∀ altair : .altair ≤ fork,
+      (∀ altair : .altair ≤ fork ∧ fork < .pq,
         (∀ v, sync v ≤ syncSeats t altair v.toNat * syncRewardAt s) ∧
         share ≤ preset.SYNC_COMMITTEE_SIZE.toNat * (syncRewardAt s * PROPOSER_WEIGHT.toNat /
-          (WEIGHT_DENOMINATOR.toNat - PROPOSER_WEIGHT.toNat)) ∧ SyncRewardRead s) ∧
-      (¬.altair ≤ fork → sync = 0 ∧ share = 0) := by
-    by_cases altair : .altair ≤ fork
-    · -- From Altair the sync aggregate runs, and gives the state after the block.
-      have synced : processSyncAggregate config checks run.operated altair
-          (block.body.syncAggregate altair) = .ok t := processed ▸ run.syncedOk altair
+          (WEIGHT_DENOMINATOR.toNat - PROPOSER_WEIGHT.toNat)) ∧
+        (fork < .pq → SyncRewardRead s)) ∧
+      (¬(.altair ≤ fork ∧ fork < .pq) → sync = 0 ∧ share = 0) := by
+    by_cases during : .altair ≤ fork ∧ fork < .pq
+    · -- From Altair to Heze the sync aggregate runs, and gives the state after the block.
+      have synced : processSyncAggregate config checks run.operated during
+          (block.body.syncAggregate during) = .ok t := processed ▸ run.syncedOk during
       obtain ⟨proposer', reward, share, sync, rewardOk, read', shareBound, seats, syncLedger⟩ :=
         ledger_processSyncAggregate synced
       have totalSame : activeBalanceTotal run.operated = activeBalanceTotal s :=
@@ -1268,18 +1291,20 @@ theorem block_balances {engine : ExecutionEngine preset fork}
       rw [syncRewardAt, totalSame, ← syncRewardAt] at rewardValue
       refine ⟨proposer', share, sync, read', syncLedger, kept_processSyncAggregate synced,
         growsLaws.processSyncAggregate synced, indexKeptLaws.processSyncAggregate synced,
-        fun _ => ?_, fun early => absurd altair early⟩
+        fun _ => ?_, fun outside => absurd during outside⟩
       rw [← rewardValue]
-      refine ⟨fun v => by simpa using seats v, shareBound, ?_⟩
+      refine ⟨fun v => by simpa using seats v, shareBound, fun _ => ?_⟩
       obtain ⟨reward', rewardOk'⟩ := syncRead
       exact ⟨reward', (syncParticipantReward_congr
         (steadyVoted.trans ops.kept.steady).total.symm).trans rewardOk'⟩
-    -- Before Altair no sync aggregate runs, so the block ends with the operations.
-    · have same : t = run.operated :=
-        processed.trans (run.result_of_lt_altair (Nat.lt_of_not_le altair))
+    -- Before Altair and from PQ no sync aggregate runs, so the block ends with the operations.
+    · have same : t = run.operated := processed.trans (run.syncedBefore during)
       subst same
+      -- Outside Altair to Heze nothing pays, so the bounds hold at zero.
       refine ⟨0, 0, 0, fun positive => absurd positive (Nat.lt_irrefl 0), ?_, Kept.refl _,
-        FlagKeeps.refl _, IndexKept.refl _, fun later => absurd later altair,
+        FlagKeeps.refl _, IndexKept.refl _,
+        fun altair => ⟨fun _ => Nat.zero_le _, Nat.zero_le _,
+          fun _ => absurd altair during⟩,
         fun _ => ⟨rfl, rfl⟩⟩
       rw [show (fun v : ValidatorIndex => if v = 0 then (0 : ℕ) else 0) = 0 from
         funext fun v => by simp]
@@ -1308,7 +1333,7 @@ theorem block_balances {engine : ExecutionEngine preset fork}
     0 + other + fun v => if v = proposer' then share else 0, 0 + slash + 0, deposit,
     if 0 < share then proposer' else proposer, credit, share,
     whole, by simpa using paidCount, ?_, ?_, ops.deposited, keysCount, ?_, ?_, ?_, ?_, ?_,
-    fun altair => (syncBound altair).2.2, ?_, ?_, ?_, ?_⟩
+    fun during => (syncBound during).2.2 during.2, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · -- Before Gloas the conversions come from the operations.
     -- From Gloas they come from the payload of the parent, which runs first.
     have union := Finset.card_union_le convPre conv
@@ -1369,8 +1394,14 @@ theorem block_balances {engine : ExecutionEngine preset fork}
   · intro altair
     exact ⟨fun v => by simpa using (syncBound altair).1 v, (syncBound altair).2.1⟩
   · intro notAltair
-    obtain ⟨syncZero, shareZero⟩ := syncEarly notAltair
+    obtain ⟨syncZero, shareZero⟩ := syncEarly fun during => notAltair during.1
     refine ⟨by rw [syncZero]; simp, shareZero, ops.early notAltair⟩
+  · intro pq
+    obtain ⟨syncZero, shareZero⟩ := syncEarly fun during => absurd pq (Nat.not_le_of_lt during.2)
+    exact ⟨by rw [syncZero]; simp, shareZero⟩
+  · intro positive
+    obtain ⟨total, totalOk⟩ := ops.totalRead positive
+    exact ⟨total, steadyVoted.total.symm.trans totalOk⟩
   · intro altair' base count big reads support
     have votedReads : Reads run.input.result base := steadyVoted.reads reads
     -- The steps before the operations keep both lists of flags, so the potential stays.

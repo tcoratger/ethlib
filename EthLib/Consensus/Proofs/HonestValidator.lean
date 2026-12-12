@@ -8,8 +8,8 @@ public import EthLib.Consensus.ForkChoice.Handlers
 public import EthLib.Consensus.HonestValidator
 public import EthLib.Consensus.Proofs.Accessors
 public import EthLib.Consensus.Proofs.Gossip.SyncCommittee
-public import EthLib.Consensus.Proofs.InclusionList
-public import EthLib.Consensus.Proofs.InclusionListCommittee
+public import EthLib.Consensus.Proofs.HonestVrf
+public import EthLib.Consensus.Proofs.SignatureChecks
 public import EthLib.Consensus.Proofs.Time
 public import EthLib.Consensus.Transition.Block
 public import EthLib.Cryptography.Proofs.Bls.SignaturesCorrect
@@ -24,16 +24,16 @@ They check it under the same domain type and epoch, against the public key of th
 
 The module also covers the committee assignment, the proposer check and the sync committee duties.
 
-From Gloas and Heze, the module covers payload timeliness, proposer preferences and inclusion lists.
+From Gloas, the module covers payload timeliness and proposer preferences.
 -/
 
 @[expose] public section
 
 namespace EthLib.Consensus
 
-open Base Uint64 Cryptography.Bls Serialization.Ssz
+open Base Uint64 Cryptography.Bls Serialization.Ssz Cryptography.Xmss Cryptography.Vrf
 
-variable {preset : Preset} {fork : Base.Fork}
+variable {preset : Preset} {fork : Base.Fork} {config : Config}
 
 /-- Two errors with one code come from one constructor. -/
 theorem ValidatorDutyError.code_injective (e₁ e₂ : ValidatorDutyError)
@@ -92,20 +92,76 @@ theorem isValidSignatureAtEpoch_of_signAtEpoch {α : Type} [SszType α]
     isValidSignatureAtEpoch config .bls state domainType epoch object (Signatures.skToPk key)
       signature = .ok true := by
   obtain ⟨domain, root, domained, rooted, verifies⟩ := signAtEpoch_verifies signed
-  unfold isValidSignatureAtEpoch
+  unfold isValidSignatureAtEpoch signingRootAtEpoch
   simp only [domained, rooted, bind, Except.bind, Except.mapError, pure, Except.pure]
   exact congrArg Except.ok verifies
 
-/-- A block signed by its proposer passes the check of the block's signature.
+/-- From PQ a leanXMSS signature at an epoch is the signature of the signing root there.
 
-The block must be for a slot of the current epoch, and the proposer must have the public key. -/
+It is made at the leaf given, and fails only when the domain or the root does.
+
+The message is that root padded to 36 bytes. -/
+theorem xmssSignAtEpoch_eq_ok_iff {α : Type} [SszType α] {state : BeaconState preset fork}
+    {prover : XMSSProver} {domainType : DomainType} {epoch : Epoch} {object : α}
+    {leafIndex : UInt64} {key : Bytes32} {signature : XMSSSignature} :
+    xmssSignAtEpoch config state prover domainType epoch object leafIndex key = .ok signature ↔
+      ∃ domain root, getDomain config state domainType (some epoch) = .ok domain ∧
+        computeSigningRoot object domain = .ok root ∧
+        signature = prover.sign key leafIndex (padToMessage root) := by
+  unfold xmssSignAtEpoch
+  simp only [bind_ok_iff, mapError_ok_iff, pure, Except.pure, Except.ok.injEq]
+  constructor
+  · rintro ⟨domain, domained, root, rooted, signed⟩
+    exact ⟨domain, root, domained, rooted, signed.symm⟩
+  · rintro ⟨domain, root, domained, rooted, rfl⟩
+    exact ⟨domain, domained, root, rooted, rfl⟩
+
+/-- From PQ a leanXMSS signature at an epoch signs the signing root there, at the leaf given.
+
+The message is that root padded to 36 bytes. -/
+theorem xmssSignAtEpoch_ok {α : Type} [SszType α] {state : BeaconState preset fork}
+    {prover : XMSSProver} {domainType : DomainType} {epoch : Epoch} {object : α}
+    {leafIndex : UInt64} {key : Bytes32} {signature : XMSSSignature}
+    (signed : xmssSignAtEpoch config state prover domainType epoch object leafIndex key =
+      .ok signature) :
+    ∃ domain root, getDomain config state domainType (some epoch) = .ok domain ∧
+      computeSigningRoot object domain = .ok root ∧
+        signature = prover.sign key leafIndex (padToMessage root) :=
+  xmssSignAtEpoch_eq_ok_iff.mp signed
+
+/-- From PQ a leanXMSS signature at an epoch passes the check of a signature of the fork there.
+
+The leanXMSS key must accept the signatures of the secret key at the leaf used. -/
+theorem isValidForkSignatureAtEpoch_of_xmssSignAtEpoch {α : Type} [SszType α]
+    {state : BeaconState preset fork} {checks : SignatureChecks} {prover : XMSSProver}
+    {domainType : DomainType} {epoch : Epoch} {object : α}
+    {leafIndex : UInt64} {key : Bytes32} {pubkey : BLSPubkey} {xmssPubkey : XMSSPubkey}
+    {signature : Until .pq fork BLSSignature} {xmssSignature : Since .pq fork XMSSSignature}
+    (pq : .pq ≤ fork)
+    (keyPair : ∀ root, checks.xmss.verify xmssPubkey root (prover.sign key leafIndex root) = true)
+    (signed : xmssSignAtEpoch config state prover domainType epoch object leafIndex key =
+      .ok (xmssSignature pq)) :
+    isValidForkSignatureAtEpoch config checks state domainType epoch object pubkey xmssPubkey
+      signature xmssSignature = .ok true := by
+  obtain ⟨domain, root, domained, rooted, signs⟩ := xmssSignAtEpoch_ok signed
+  simp only [isValidForkSignatureAtEpoch, signingRootAtEpoch, domained, rooted, bind,
+    Except.bind, Except.mapError, pure, Except.pure]
+  rw [checks.verifyAt_of_pq_le pq, signs]
+  exact congrArg Except.ok (keyPair (padToMessage root))
+
+/-- Before PQ, a block signed by its proposer passes the check of the block's signature.
+
+The block must be for a slot of the current epoch, and the proposer must have the public key.
+
+From PQ the block signature is leanXMSS, and the BLS checks reject every block. -/
 theorem verifyBlockSignature_of_getBlockSignature {config : Config}
     {state : BeaconState preset fork} {signed : SignedBeaconBlock preset fork}
-    {key : Signatures.SecretKey} {proposer : Validator}
+    {key : Signatures.SecretKey} {proposer : Validator} (before : fork < .pq)
     (registered : getValidator state signed.message.proposerIndex = .ok proposer)
     (owned : proposer.pubkey = Signatures.skToPk key)
     (current : computeEpochAtSlot preset signed.message.slot = getCurrentEpoch state)
-    (signedBy : getBlockSignature config state signed.message key = .ok signed.signature) :
+    (signedBy :
+      getBlockSignature config state signed.message key = .ok (signed.signature before)) :
     verifyBlockSignature config .bls state signed = .ok true := by
   unfold getBlockSignature at signedBy
   rw [current] at signedBy
@@ -114,21 +170,49 @@ theorem verifyBlockSignature_of_getBlockSignature {config : Config}
   -- The domain of the current epoch is the default domain of the state.
   have domainDefault : getDomain config state DOMAIN_BEACON_PROPOSER = .ok domain := domained
   simp only [liftAccessor, liftSsz, registered, domainDefault, rooted, Except.mapError, bind,
-    Except.bind, pure, Except.pure, owned, SignatureChecks.bls, verifies]
+    Except.bind, pure, Except.pure, owned, SignatureChecks.verifyAt_of_lt_pq _ before,
+    SignatureChecks.bls, verifies]
 
-/-- The RANDAO reveal of the proposer passes the RANDAO check of its block.
+/-- From PQ, a block signed by its proposer passes the check of the block's signature.
+
+The block must be for a slot of the current epoch.
+
+The proposer's leanXMSS key must accept the signatures of the secret key at the leaf used. -/
+theorem verifyBlockSignature_of_getBlockXmssSignature {state : BeaconState preset fork}
+    {checks : SignatureChecks} {prover : XMSSProver} {signed : SignedBeaconBlock preset fork}
+    {key : Bytes32} {proposer : Validator} {leaf : UInt64} (pq : .pq ≤ fork)
+    (registered : getValidator state signed.message.proposerIndex = .ok proposer)
+    (keyPair : ∀ root,
+      checks.xmss.verify proposer.xmssPubkey root (prover.sign key leaf root) = true)
+    (current : computeEpochAtSlot preset signed.message.slot = getCurrentEpoch state)
+    (signedBy : getBlockXmssSignature config state prover signed.message key leaf =
+      .ok (signed.xmssSignature pq)) :
+    verifyBlockSignature config checks state signed = .ok true := by
+  unfold getBlockXmssSignature at signedBy
+  rw [current] at signedBy
+  obtain ⟨domain, root, domained, rooted, signs⟩ := xmssSignAtEpoch_ok signedBy
+  -- The domain of the current epoch is the default domain of the state.
+  have domainDefault : getDomain config state DOMAIN_BEACON_PROPOSER = .ok domain := domained
+  unfold verifyBlockSignature
+  simp only [liftAccessor, liftSsz, registered, domainDefault, rooted, Except.mapError, bind,
+    Except.bind, pure, Except.pure]
+  rw [checks.verifyAt_of_pq_le pq, signs]
+  exact congrArg Except.ok (keyPair (padToMessage root))
+
+/-- Before PQ the RANDAO reveal of the proposer passes the RANDAO check of its block.
 
 The block must be for a slot of the current epoch, and the proposer must have the public key.
 
 The processing of the reveal may still fail for another reason, never for an invalid reveal. -/
-theorem processRandao_ne_invalidRandaoReveal {config : Config}
+theorem processRandao_ne_invalidRandaoReveal {config : Config} (before : fork < .pq)
     {state : BeaconState preset fork} {block : BeaconBlock preset fork}
     {key : Signatures.SecretKey} {proposerIndex : ValidatorIndex} {proposer : Validator}
     (proposes : getBeaconProposerIndex state = .ok proposerIndex)
     (registered : getValidator state proposerIndex = .ok proposer)
     (owned : proposer.pubkey = Signatures.skToPk key)
     (current : computeEpochAtSlot preset block.slot = getCurrentEpoch state)
-    (signedBy : getEpochSignature config state block key = .ok block.body.randaoReveal) :
+    (signedBy :
+      getEpochSignature config state block key = .ok (block.body.randaoReveal before)) :
     ∀ index epoch,
       processRandao config .bls state block.body ≠ .error (.invalidRandaoReveal index epoch) := by
   intro index epoch
@@ -136,10 +220,56 @@ theorem processRandao_ne_invalidRandaoReveal {config : Config}
   simp only [current] at signedBy
   obtain ⟨domain, root, domained, rooted, verifies⟩ := signAtEpoch_verifies signedBy
   have domainDefault : getDomain config state DOMAIN_RANDAO = .ok domain := domained
+  unfold processRandao randaoRevealValid
+  simp only [before, liftAccessor, liftSsz, proposes, registered, domainDefault, rooted,
+    Except.mapError, bind, Except.bind, pure, Except.pure, owned, SignatureChecks.bls, verifies,
+    ensure, ↓reduceIte, ↓reduceDIte]
+  -- What is left reads and writes the mix of the epoch, whose errors are accessor errors.
+  cases getRandaoMix state (getCurrentEpoch state) with
+  | error => simp
+  | ok mix =>
+    simp only
+    cases writeCircularRooted state.randaoMixes (getCurrentEpoch state) _ <;> simp
+
+/-- From PQ the VRF reveal of the slot, from the seed of the proposer's VRF root, is valid.
+
+The slot of the state must be below `2^32`, the number of leaves of the tree. -/
+theorem randaoRevealValid_computeVrfProof {config : Config} {checks : SignatureChecks}
+    (pq : .pq ≤ fork) {state : BeaconState preset fork} {body : BeaconBlockBody preset fork}
+    {proposer : Validator} {vrfSeed : Bytes32}
+    (committed : proposer.vrfRoot = computeVrfRoot vrfSeed)
+    (revealed : body.vrfReveal pq = computeVrfProof vrfSeed state.slot)
+    (inTree : state.slot.toNat < 2 ^ VRF_TREE_DEPTH.toNat) :
+    randaoRevealValid config checks state body proposer = .ok true := by
+  have notBefore : ¬fork < .pq := Nat.not_lt.mpr pq
+  unfold randaoRevealValid
+  simp only [notBefore, ↓reduceDIte]
+  rw [revealed, committed, isValidVrfProof_computeVrfProof vrfSeed inTree]
+  rfl
+
+/-- From PQ an honest VRF reveal never fails the RANDAO step as an invalid reveal.
+
+The reveal is that of the slot of the state, from the seed of the proposer's VRF root.
+
+The slot must be below `2^32`, the number of leaves of the tree.
+
+The processing of the reveal may still fail for another reason, never for an invalid reveal. -/
+theorem processRandao_ne_invalidRandaoReveal_of_vrf {config : Config} {checks : SignatureChecks}
+    (pq : .pq ≤ fork) {state : BeaconState preset fork} {body : BeaconBlockBody preset fork}
+    {proposerIndex : ValidatorIndex} {proposer : Validator} {vrfSeed : Bytes32}
+    (proposes : getBeaconProposerIndex state = .ok proposerIndex)
+    (registered : getValidator state proposerIndex = .ok proposer)
+    (committed : proposer.vrfRoot = computeVrfRoot vrfSeed)
+    (revealed : body.vrfReveal pq = computeVrfProof vrfSeed state.slot)
+    (inTree : state.slot.toNat < 2 ^ VRF_TREE_DEPTH.toNat) :
+    ∀ index epoch,
+      processRandao config checks state body ≠ .error (.invalidRandaoReveal index epoch) := by
+  intro index epoch
+  have valid := randaoRevealValid_computeVrfProof (config := config) (checks := checks) pq
+    committed revealed inTree
   unfold processRandao
-  simp only [liftAccessor, liftSsz, proposes, registered, domainDefault, rooted, Except.mapError,
-    bind, Except.bind, pure, Except.pure, owned, SignatureChecks.bls, verifies, ensure,
-    ↓reduceIte]
+  simp only [liftAccessor, proposes, registered, valid, Except.mapError, bind, Except.bind, pure,
+    Except.pure, ensure, ↓reduceIte]
   -- What is left reads and writes the mix of the epoch, whose errors are accessor errors.
   cases getRandaoMix state (getCurrentEpoch state) with
   | error => simp
@@ -172,6 +302,67 @@ theorem isValidSignatureAtEpoch_getAggregateAndProofSignature
       proof.aggregate.data.target.epoch proof (Signatures.skToPk key) signature = .ok true := by
   rw [sameEpoch]
   exact isValidSignatureAtEpoch_of_signAtEpoch signed
+
+/-- From PQ an aggregate and proof that its aggregator signs passes the gossip signature check.
+
+The leanXMSS key of the aggregator must accept the signatures of its secret key at the leaf used.
+
+The check reads the target epoch of the aggregate, which must be the epoch of its slot. -/
+theorem isValidForkSignatureAtEpoch_getSignedAggregateAndProof_of_pq_le
+    {state : BeaconState preset fork} {checks : SignatureChecks} {prover : XMSSProver}
+    {message : AggregateAndProof preset fork} {key : Until .pq fork Signatures.SecretKey}
+    {xmssKey : Since .pq fork Bytes32} {signed : SignedAggregateAndProof preset fork}
+    {pubkey : BLSPubkey} {xmssPubkey : XMSSPubkey} {leafIndex : Since .pq fork UInt64}
+    (pq : .pq ≤ fork)
+    (keyPair : ∀ root,
+      checks.xmss.verify xmssPubkey root (prover.sign (xmssKey pq) (leafIndex pq) root) = true)
+    (sameEpoch : message.aggregate.data.target.epoch =
+      computeEpochAtSlot preset message.aggregate.data.slot)
+    (made : getSignedAggregateAndProof config state prover message key xmssKey leafIndex =
+      .ok signed) :
+    signed.message = message ∧
+      isValidForkSignatureAtEpoch config checks state DOMAIN_AGGREGATE_AND_PROOF
+        message.aggregate.data.target.epoch message pubkey xmssPubkey signed.signature
+        signed.xmssSignature = .ok true := by
+  have notBefore : ¬fork < .pq := Nat.not_lt_of_le pq
+  simp only [getSignedAggregateAndProof, notBefore, ↓reduceDIte, bind_ok_iff] at made
+  obtain ⟨xmssSignature, signs, made⟩ := made
+  simp only [pure, Except.pure, Except.ok.injEq] at made
+  subst made
+  refine ⟨rfl, ?_⟩
+  rw [sameEpoch]
+  exact isValidForkSignatureAtEpoch_of_xmssSignAtEpoch (xmssSignature := fun _ => xmssSignature)
+    pq keyPair signs
+
+/-- Before PQ an aggregate and proof that its aggregator signs passes the BLS gossip check.
+
+The checks are the BLS checks.
+
+The check reads the target epoch of the aggregate, which must be the epoch of its slot. -/
+theorem isValidForkSignatureAtEpoch_getSignedAggregateAndProof_of_lt_pq
+    {state : BeaconState preset fork} {prover : XMSSProver}
+    {message : AggregateAndProof preset fork} {key : Until .pq fork Signatures.SecretKey}
+    {xmssKey : Since .pq fork Bytes32} {leafIndex : Since .pq fork UInt64}
+    {signed : SignedAggregateAndProof preset fork} {xmssPubkey : XMSSPubkey} (before : fork < .pq)
+    (sameEpoch : message.aggregate.data.target.epoch =
+      computeEpochAtSlot preset message.aggregate.data.slot)
+    (made : getSignedAggregateAndProof config state prover message key xmssKey leafIndex =
+      .ok signed) :
+    signed.message = message ∧
+      isValidForkSignatureAtEpoch config .bls state DOMAIN_AGGREGATE_AND_PROOF
+        message.aggregate.data.target.epoch message (Signatures.skToPk (key before)) xmssPubkey
+        signed.signature signed.xmssSignature = .ok true := by
+  simp only [getSignedAggregateAndProof, before, ↓reduceDIte, bind_ok_iff] at made
+  obtain ⟨signature, signs, made⟩ := made
+  simp only [pure, Except.pure, Except.ok.injEq] at made
+  subst made
+  have valid := isValidSignatureAtEpoch_getAggregateAndProofSignature sameEpoch signs
+  refine ⟨rfl, ?_⟩
+  simp only [isValidSignatureAtEpoch, bind_ok_iff] at valid
+  obtain ⟨root, rooted, verified⟩ := valid
+  simp only [isValidForkSignatureAtEpoch, rooted, bind, Except.bind]
+  exact (congrArg (fun valid => (pure valid : Except ForkChoiceError Bool))
+    (SignatureChecks.bls.verifyAt_of_lt_pq before _ _ _ _ _)).trans verified
 
 /-- A sync committee message passes the check of a signature at the epoch of its slot.
 
@@ -272,7 +463,7 @@ theorem getCommitteeAssignment_eq_error_of_overflow {state : BeaconState preset 
     {epoch : Epoch} {validatorIndex : ValidatorIndex}
     (big : 2 ^ 64 ≤ epoch.toNat * preset.SLOTS_PER_EPOCH.toNat + preset.SLOTS_PER_EPOCH.toNat)
     (near : epoch.toNat ≤ (getCurrentEpoch state).toNat + 1) :
-    getCommitteeAssignment state epoch validatorIndex = .error (.arith .overflow) := by
+    getCommitteeAssignment config state epoch validatorIndex = .error (.arith .overflow) := by
   unfold getCommitteeAssignment committeePositions
   cases next : addChecked (getCurrentEpoch state) 1 with
   | error e =>
@@ -288,9 +479,11 @@ theorem getCommitteeAssignment_eq_error_of_overflow {state : BeaconState preset 
 /-- Each position of an epoch is a slot of the epoch and an index below the committees of a slot. -/
 theorem mem_committeePositions {state : BeaconState preset fork} {epoch : Epoch}
     {positions : List (Slot × CommitteeIndex)}
-    (h : committeePositions state epoch = .ok positions) {slot : Slot} {index : CommitteeIndex}
+    (h : committeePositions config state epoch =
+      .ok positions) {slot : Slot} {index : CommitteeIndex}
     (mem : (slot, index) ∈ positions) :
-    computeEpochAtSlot preset slot = epoch ∧ index < getCommitteeCountPerSlot state epoch := by
+    computeEpochAtSlot preset slot = epoch ∧ index <
+      getCommitteeCountPerSlot config state epoch := by
   unfold committeePositions at h
   obtain ⟨slots, sloted, h⟩ := bind_ok_iff.mp h
   rw [mapError_ok_iff] at sloted
@@ -298,7 +491,7 @@ theorem mem_committeePositions {state : BeaconState preset fork} {epoch : Epoch}
   subst h
   simp only [List.mem_flatMap, List.mem_range, List.mem_map, Prod.mk.injEq] at mem
   obtain ⟨slot', mem', index', indexLt, rfl, rfl⟩ := mem
-  have perSmall := (getCommitteeCountPerSlot state epoch).toNat_lt
+  have perSmall := (getCommitteeCountPerSlot config state epoch).toNat_lt
   exact ⟨mem_epochSlots sloted mem', Base.Uint64.toUInt64_lt_of_lt indexLt⟩
 
 /-- With a shuffle that has a value, the search over it computes each committee alone.
@@ -311,10 +504,11 @@ theorem findCommitteeOf_eq {state : BeaconState preset fork} {epoch : Epoch}
     (shuffleOk : attesterShuffle state epoch = .ok (active, shuffled))
     (validatorIndex : ValidatorIndex) {positions : List (Slot × CommitteeIndex)}
     (inEpoch : ∀ position ∈ positions, computeEpochAtSlot preset position.1 = epoch) :
-    findCommitteeOf preset validatorIndex (getCommitteeCountPerSlot state epoch) active shuffled
+    findCommitteeOf preset validatorIndex
+      (getCommitteeCountPerSlot config state epoch) active shuffled
         positions =
       positions.findSomeM? fun position => do
-        let committee ← (getBeaconCommittee state position.1 position.2).mapError .accessor
+        let committee ← (getBeaconCommittee config state position.1 position.2).mapError .accessor
         return if validatorIndex ∈ committee then some (committee, position.2, position.1)
           else none := by
   induction positions with
@@ -325,7 +519,8 @@ theorem findCommitteeOf_eq {state : BeaconState preset fork} {epoch : Epoch}
     have slotEpoch : computeEpochAtSlot preset slot = epoch := inEpoch _ List.mem_cons_self
     rw [findCommitteeOf, List.findSomeM?_cons, getBeaconCommittee_eq, slotEpoch, shuffleOk,
       ih fun position mem => inEpoch position (List.mem_cons_of_mem _ mem)]
-    cases cut : beaconCommitteeOf preset slot index (getCommitteeCountPerSlot state epoch) active
+    cases cut : beaconCommitteeOf preset slot index
+      (getCommitteeCountPerSlot config state epoch) active
         shuffled with
     | error _ => simp [cut, Except.mapError, bind, Except.bind]
     | ok committee =>
@@ -339,11 +534,11 @@ The committees of the epoch share its shuffle and its count of committees per sl
 Sharing them changes no committee and no error. -/
 theorem getCommitteeAssignment_eq (state : BeaconState preset fork) (epoch : Epoch)
     (validatorIndex : ValidatorIndex) :
-    getCommitteeAssignment state epoch validatorIndex = (do
+    getCommitteeAssignment config state epoch validatorIndex = (do
       let nextEpoch ← (addChecked (getCurrentEpoch state) 1).mapError .arith
       if epoch ≤ nextEpoch then
-        (← committeePositions state epoch).findSomeM? fun position => do
-          let committee ← (getBeaconCommittee state position.1 position.2).mapError .accessor
+        (← committeePositions config state epoch).findSomeM? fun position => do
+          let committee ← (getBeaconCommittee config state position.1 position.2).mapError .accessor
           return if validatorIndex ∈ committee then some (committee, position.2, position.1)
             else none
       else throw (.epochTooFar epoch nextEpoch)) := by
@@ -354,7 +549,7 @@ theorem getCommitteeAssignment_eq (state : BeaconState preset fork) (epoch : Epo
     dsimp only [Except.mapError, bind, Except.bind]
     by_cases within : epoch ≤ nextEpoch
     · simp only [within, ↓reduceIte]
-      cases positioned : committeePositions state epoch with
+      cases positioned : committeePositions config state epoch with
       | error _ => rfl
       | ok positions =>
         dsimp only
@@ -382,9 +577,10 @@ Its slot is in the epoch, and its index is below the committees of a slot. -/
 theorem getCommitteeAssignment_sound {state : BeaconState preset fork} {epoch : Epoch}
     {validatorIndex : ValidatorIndex} {committee : Array ValidatorIndex} {index : CommitteeIndex}
     {slot : Slot}
-    (h : getCommitteeAssignment state epoch validatorIndex = .ok (some (committee, index, slot))) :
-    computeEpochAtSlot preset slot = epoch ∧ index < getCommitteeCountPerSlot state epoch ∧
-      getBeaconCommittee state slot index = .ok committee ∧ validatorIndex ∈ committee := by
+    (h : getCommitteeAssignment config state epoch validatorIndex = .ok (some (committee, index,
+      slot))) :
+    computeEpochAtSlot preset slot = epoch ∧ index < getCommitteeCountPerSlot config state epoch ∧
+      getBeaconCommittee config state slot index = .ok committee ∧ validatorIndex ∈ committee := by
   rw [getCommitteeAssignment_eq] at h
   obtain ⟨_, -, h⟩ := bind_ok_iff.mp h
   split at h
@@ -404,7 +600,7 @@ theorem getCommitteeAssignment_sound {state : BeaconState preset fork} {epoch : 
 /-- An assignment is for an epoch at most one after the current epoch of its state. -/
 theorem epoch_le_of_getCommitteeAssignment {state : BeaconState preset fork} {epoch : Epoch}
     {validatorIndex : ValidatorIndex} {assignment : Array ValidatorIndex × CommitteeIndex × Slot}
-    (assigned : getCommitteeAssignment state epoch validatorIndex = .ok (some assignment)) :
+    (assigned : getCommitteeAssignment config state epoch validatorIndex = .ok (some assignment)) :
     epoch.toNat ≤ (getCurrentEpoch state).toNat + 1 := by
   rw [getCommitteeAssignment_eq] at assigned
   obtain ⟨next, nextOk, rest⟩ := bind_ok_iff.mp assigned
@@ -428,15 +624,16 @@ The number of active validators times the number of committees of the epoch must
 theorem getCommitteeAssignment_unique {state : BeaconState preset fork} {epoch : Epoch}
     (within : state.RegistryWithinLimit)
     (fits : (getActiveValidatorIndices state epoch).length *
-      ((getCommitteeCountPerSlot state epoch).toNat * preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
+      ((getCommitteeCountPerSlot config state epoch).toNat * preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
     {validatorIndex : ValidatorIndex} {committee : Array ValidatorIndex} {index : CommitteeIndex}
     {slot : Slot}
     (assigned :
-      getCommitteeAssignment state epoch validatorIndex = .ok (some (committee, index, slot)))
+      getCommitteeAssignment config state epoch validatorIndex = .ok (some (committee, index,
+        slot)))
     {otherSlot : Slot} {otherIndex : CommitteeIndex} {otherCommittee : Array ValidatorIndex}
     (otherEpoch : computeEpochAtSlot preset otherSlot = epoch)
-    (otherLt : otherIndex < getCommitteeCountPerSlot state epoch)
-    (otherComputed : getBeaconCommittee state otherSlot otherIndex = .ok otherCommittee)
+    (otherLt : otherIndex < getCommitteeCountPerSlot config state epoch)
+    (otherComputed : getBeaconCommittee config state otherSlot otherIndex = .ok otherCommittee)
     (otherMem : validatorIndex ∈ otherCommittee) :
     otherSlot = slot ∧ otherIndex = index := by
   obtain ⟨slotEpoch, indexLt, computed, member⟩ := getCommitteeAssignment_sound assigned
@@ -449,9 +646,10 @@ theorem getCommitteeAssignment_unique {state : BeaconState preset fork} {epoch :
 An epoch must have at least one slot. -/
 theorem mem_committeePositions_of_epoch {state : BeaconState preset fork} {epoch : Epoch}
     {positions : List (Slot × CommitteeIndex)} (positive : preset.SLOTS_PER_EPOCH ≠ 0)
-    (h : committeePositions state epoch = .ok positions) {slot : Slot} {index : CommitteeIndex}
+    (h : committeePositions config state epoch =
+      .ok positions) {slot : Slot} {index : CommitteeIndex}
     (slotEpoch : computeEpochAtSlot preset slot = epoch)
-    (indexLt : index < getCommitteeCountPerSlot state epoch) :
+    (indexLt : index < getCommitteeCountPerSlot config state epoch) :
     (slot, index) ∈ positions := by
   unfold committeePositions at h
   obtain ⟨slots, sloted, h⟩ := bind_ok_iff.mp h
@@ -462,10 +660,13 @@ theorem mem_committeePositions_of_epoch {state : BeaconState preset fork} {epoch
   exact ⟨slot, mem_epochSlots_of_epoch positive sloted slotEpoch, index.toNat,
     UInt64.lt_iff_toNat_lt.mp indexLt, rfl, by simp⟩
 
-/-- An epoch with slots has at least one committee position. -/
-theorem committeePositions_ne_nil {state : BeaconState preset fork} {epoch : Epoch}
+/-- An epoch with slots has at least one committee position.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
+theorem committeePositions_ne_nil (valid : config.CommitteeCountsValid preset)
+    {state : BeaconState preset fork} {epoch : Epoch}
     {positions : List (Slot × CommitteeIndex)} (positive : preset.SLOTS_PER_EPOCH ≠ 0)
-    (computed : committeePositions state epoch = .ok positions) : positions ≠ [] := by
+    (computed : committeePositions config state epoch = .ok positions) : positions ≠ [] := by
   unfold committeePositions at computed
   obtain ⟨slots, sloted, computed⟩ := bind_ok_iff.mp computed
   rw [mapError_ok_iff] at sloted
@@ -474,8 +675,8 @@ theorem committeePositions_ne_nil {state : BeaconState preset fork} {epoch : Epo
   subst positions
   have slotsPos : 0 < preset.SLOTS_PER_EPOCH.toNat :=
     Nat.pos_of_ne_zero fun zero => positive (UInt64.toNat_inj.mp (by simpa using zero))
-  have committeesPos : 0 < (getCommitteeCountPerSlot state epoch).toNat :=
-    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot state epoch)
+  have committeesPos : 0 < (getCommitteeCountPerSlot config state epoch).toNat :=
+    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot (fun _ => valid) state epoch)
   intro empty
   have nil := List.flatMap_eq_nil_iff.mp empty
   have slotMem : epoch * preset.SLOTS_PER_EPOCH ∈
@@ -500,23 +701,26 @@ The slots of the epoch must fit in 64 bits.
 
 There must be at most `2^40` active validators.
 
-Their number times the number of committees of the epoch must fit in 64 bits. -/
-theorem getCommitteeAssignment_ne_none {state : BeaconState preset fork} {epoch : Epoch}
+Their number times the number of committees of the epoch must fit in 64 bits.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
+theorem getCommitteeAssignment_ne_none (valid : config.CommitteeCountsValid preset)
+    {state : BeaconState preset fork} {epoch : Epoch}
     {seed : Bytes32} (seedOk : getSeed state epoch DOMAIN_BEACON_ATTESTER = .ok seed)
     (positive : preset.SLOTS_PER_EPOCH ≠ 0)
     (slotsFit : (epoch.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat ≤ 2 ^ 64)
     (small : (getActiveValidatorIndices state epoch).length ≤ 2 ^ 40)
     (fits : (getActiveValidatorIndices state epoch).length *
-      ((getCommitteeCountPerSlot state epoch).toNat * preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
+      ((getCommitteeCountPerSlot config state epoch).toNat * preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
     {validatorIndex : ValidatorIndex}
     (active : validatorIndex ∈ getActiveValidatorIndices state epoch) :
-    getCommitteeAssignment state epoch validatorIndex ≠ .ok none := by
+    getCommitteeAssignment config state epoch validatorIndex ≠ .ok none := by
   intro h
   rw [getCommitteeAssignment_eq] at h
   obtain ⟨_, -, h⟩ := bind_ok_iff.mp h
   split at h
   · obtain ⟨positions, positioned, found⟩ := bind_ok_iff.mp h
-    have nonempty := committeePositions_ne_nil positive positioned
+    have nonempty := committeePositions_ne_nil valid positive positioned
     obtain ⟨first, firstMem⟩ := List.exists_mem_of_ne_nil positions nonempty
     have firstStep := forall_of_findSomeM?_eq_ok_none found first firstMem
     obtain ⟨firstCommittee, firstOk, _⟩ := bind_ok_iff.mp firstStep
@@ -526,7 +730,8 @@ theorem getCommitteeAssignment_ne_none {state : BeaconState preset fork} {epoch 
     rw [firstEpoch] at shuffleOk
     have indicesFit := getActiveValidatorIndicesChecked_of_attesterShuffle shuffleOk
     obtain ⟨slot, index, committee, slotEpoch, indexLt, computed, mem⟩ :=
-      exists_mem_getBeaconCommittee indicesFit seedOk positive slotsFit small fits active
+      exists_mem_getBeaconCommittee (fun _ => valid) indicesFit seedOk positive slotsFit small fits
+        active
     have step := forall_of_findSomeM?_eq_ok_none found (slot, index)
       (mem_committeePositions_of_epoch positive positioned slotEpoch indexLt)
     simp [computed, mem, Except.mapError, bind, Except.bind, pure, Except.pure] at step
@@ -574,7 +779,7 @@ The shuffle or a committee has no value, which gives the error of an accessor.
 The epoch is after the next one, which gives the error that names both epochs. -/
 theorem getCommitteeAssignment_error {state : BeaconState preset fork} {epoch : Epoch}
     {validatorIndex : ValidatorIndex} {fault : ValidatorDutyError}
-    (failed : getCommitteeAssignment state epoch validatorIndex = .error fault) :
+    (failed : getCommitteeAssignment config state epoch validatorIndex = .error fault) :
     (∃ error, fault = .arith error) ∨ (∃ error, fault = .accessor error) ∨
       (getCurrentEpoch state).toNat + 1 < epoch.toNat ∧
         fault = .epochTooFar epoch (getCurrentEpoch state + 1) := by
@@ -615,19 +820,22 @@ It needs the epoch plus the length of the history of mixes to fit as well.
 
 It needs a seed lookahead shorter than that history, and at most `2^40` validators in the registry.
 
-It needs their number times a bound on the committees of an epoch to be below `2^64`.
+It needs one more than their number times a bound on the committees of an epoch to be below `2^64`.
 
-The bound is one more than the most committees of a slot, times the slots of an epoch. -/
-theorem getCommitteeAssignment_exists {state : BeaconState preset fork} {epoch : Epoch}
+The bound is one more than the most committees of a slot, times the slots of an epoch.
+
+The committee counts of the configuration must be valid, though only PQ reads them. -/
+theorem getCommitteeAssignment_exists (valid : config.CommitteeCountsValid preset)
+    {state : BeaconState preset fork} {epoch : Epoch}
     {validatorIndex : ValidatorIndex} (next : (getCurrentEpoch state).toNat + 1 < 2 ^ 64)
     (near : epoch.toNat ≤ (getCurrentEpoch state).toNat + 1)
     (slotsFit : (epoch.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
     (seedRoom : epoch.toNat + preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64)
     (lookahead : preset.MIN_SEED_LOOKAHEAD.toNat < preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     (few : state.validators.data.size ≤ 2 ^ 40)
-    (committeeRoom : state.validators.data.size * (preset.MAX_COMMITTEES_PER_SLOT.toNat + 1) *
-      preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64) :
-    ∃ assignment, getCommitteeAssignment state epoch validatorIndex = .ok assignment := by
+    (committeeRoom : (state.validators.data.size + 1) *
+      ((maxCommitteesPerSlot preset fork).toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64) :
+    ∃ assignment, getCommitteeAssignment config state epoch validatorIndex = .ok assignment := by
   have nextFits : (getCurrentEpoch state).toNat + (1 : UInt64).toNat < 2 ^ 64 := by
     simpa using next
   have within : epoch ≤ getCurrentEpoch state + 1 := by
@@ -640,8 +848,9 @@ theorem getCommitteeAssignment_exists {state : BeaconState preset fork} {epoch :
   have slotsOk := epochSlots_eq_ok_iff.mpr ⟨slotsEnd, rfl⟩
   obtain ⟨shuffled, shuffleOk⟩ := attesterShuffle_ok_of_le (state := state) (epoch := epoch)
     seedRoom lookahead few
-  obtain ⟨countFits, activeFits⟩ := committeeCount_fits (state := state) epoch committeeRoom
-  cases positioned : committeePositions state epoch with
+  obtain ⟨countFits, activeFits⟩ :=
+    committeeCount_fits (fun _ => valid) (state := state) epoch committeeRoom
+  cases positioned : committeePositions config state epoch with
   | error fault =>
     simp [committeePositions, slotsOk, Except.mapError, bind, Except.bind, pure,
       Except.pure] at positioned
@@ -654,7 +863,7 @@ theorem getCommitteeAssignment_exists {state : BeaconState preset fork} {epoch :
     -- A listed position has a slot, so an epoch has at least one.
     have positive : 0 < preset.SLOTS_PER_EPOCH.toNat := by
       refine Nat.pos_of_ne_zero fun zero => ?_
-      have empty : committeePositions state epoch = .ok [] := by
+      have empty : committeePositions config state epoch = .ok [] := by
         simp [committeePositions, slotsOk, zero, Except.mapError, bind, Except.bind, pure,
           Except.pure]
       rw [positioned] at empty
@@ -718,20 +927,25 @@ theorem isProposer_eq_error_iff {state : BeaconState preset fork}
 
 The next period must not overflow, and the validator must exist.
 
-The answer says whether its key is in the current committee, or in the next one. -/
+The answer says whether its key is in the current committee, or in the next one.
+
+The fork is before PQ, which has no sync committee. -/
 theorem isAssignedToSyncCommittee_ok_iff {state : BeaconState preset fork}
-    {altair : .altair ≤ fork} {epoch : Epoch} {validatorIndex : ValidatorIndex} {b : Bool} :
+    {altair : .altair ≤ fork} (early : fork < .pq) {epoch : Epoch} {validatorIndex : ValidatorIndex}
+    {b : Bool} :
     isAssignedToSyncCommittee state altair epoch validatorIndex = .ok b ↔
       (computeSyncCommitteePeriod preset (getCurrentEpoch state)).toNat + 1 < 2 ^ 64 ∧
       ∃ validator, getValidator state validatorIndex = .ok validator ∧
         ((computeSyncCommitteePeriod preset epoch =
             computeSyncCommitteePeriod preset (getCurrentEpoch state) ∧
-          (state.currentSyncCommittee altair).value.pubkeys.contains validator.pubkey = b) ∨
+          (state.currentSyncCommittee ⟨altair, early⟩).value.pubkeys.contains validator.pubkey =
+            b) ∨
         (computeSyncCommitteePeriod preset epoch =
             computeSyncCommitteePeriod preset (getCurrentEpoch state) + 1 ∧
-          (state.nextSyncCommittee altair).value.pubkeys.contains validator.pubkey = b)) := by
+          (state.nextSyncCommittee ⟨altair, early⟩).value.pubkeys.contains validator.pubkey =
+            b)) := by
   unfold isAssignedToSyncCommittee
-  simp only [bind_ok_iff, mapError_ok_iff]
+  simp only [early, ↓reduceDIte, bind_ok_iff, mapError_ok_iff]
   generalize computeSyncCommitteePeriod preset epoch = p
   generalize computeSyncCommitteePeriod preset (getCurrentEpoch state) = c
   -- The next period of `c`, when it exists, is `c + 1`.
@@ -776,11 +990,20 @@ theorem isAssignedToSyncCommittee_ok_iff {state : BeaconState preset fork}
       refine bind_ok_iff.mpr ⟨validator, (mapError_ok_iff).mpr found, ?_⟩
       simpa [ne, pure, Except.pure] using h
 
+/-- From PQ no validator serves on a sync committee, at any epoch.
+
+PQ removes the sync committees, so the answer needs neither the period nor the validator. -/
+theorem isAssignedToSyncCommittee_of_pq {state : BeaconState preset fork}
+    {altair : .altair ≤ fork} (pq : .pq ≤ fork) (epoch : Epoch) (validatorIndex : ValidatorIndex) :
+    isAssignedToSyncCommittee state altair epoch validatorIndex = .ok false := by
+  have notBefore : ¬ fork < .pq := Nat.not_lt_of_le pq
+  simp [isAssignedToSyncCommittee, notBefore, pure, Except.pure]
+
 /-- A period other than the current one and the next is out of range.
 
-The next period must not overflow. -/
+The next period must not overflow, and the fork is before PQ. -/
 theorem isAssignedToSyncCommittee_eq_error_of_ne {state : BeaconState preset fork}
-    {altair : .altair ≤ fork} {epoch : Epoch} {validatorIndex : ValidatorIndex}
+    {altair : .altair ≤ fork} (early : fork < .pq) {epoch : Epoch} {validatorIndex : ValidatorIndex}
     (fits : (computeSyncCommitteePeriod preset (getCurrentEpoch state)).toNat + 1 < 2 ^ 64)
     (notCurrent : computeSyncCommitteePeriod preset epoch ≠
       computeSyncCommitteePeriod preset (getCurrentEpoch state))
@@ -790,6 +1013,7 @@ theorem isAssignedToSyncCommittee_eq_error_of_ne {state : BeaconState preset for
       .error (.periodOutOfRange (computeSyncCommitteePeriod preset epoch)
         (computeSyncCommitteePeriod preset (getCurrentEpoch state))) := by
   unfold isAssignedToSyncCommittee
+  simp only [early, ↓reduceDIte]
   have : ¬(computeSyncCommitteePeriod preset epoch =
       computeSyncCommitteePeriod preset (getCurrentEpoch state) ∨
     computeSyncCommitteePeriod preset epoch =
@@ -980,7 +1204,7 @@ theorem not_mem_of_getPtcAssignment_none {config : Config} {state : BeaconState 
     (positive : preset.SLOTS_PER_EPOCH ≠ 0)
     (h : getPtcAssignment config state gloas epoch validatorIndex = .ok none) {slot : Slot}
     (slotEpoch : computeEpochAtSlot preset slot = epoch)
-    {committee : PayloadTimelinessCommittee preset}
+    {committee : PayloadTimelinessCommittee preset fork}
     (computed : getPtc config state gloas slot = .ok committee) :
     validatorIndex ∉ committee.toList := by
   unfold getPtcAssignment at h
@@ -1190,7 +1414,7 @@ theorem getUpcomingProposalSlots_spec {state : BeaconState preset fork}
 
 /-- From Gloas: a signed payload attestation message passes the check at the epoch of its slot. -/
 theorem isValidSignatureAtSlot_getPayloadAttestationMessageSignature
-    {config : Config} {state : BeaconState preset fork} {message : PayloadAttestationMessage}
+    {config : Config} {state : BeaconState preset fork} {message : PayloadAttestationMessage fork}
     {key : Signatures.SecretKey} {signature : BLSSignature}
     (signed : getPayloadAttestationMessageSignature config state message key = .ok signature) :
     isValidSignatureAtSlot config .bls state DOMAIN_PTC_ATTESTER message.data.slot message.data
@@ -1204,7 +1428,8 @@ The fork choice checks it as an indexed vote whose one signer is the validator.
 The validator must have the public key of the secret key. -/
 theorem isValidIndexedPayloadAttestation_getPayloadAttestationMessageSignature
     {config : Config} {state : BeaconState preset fork}
-    {message : PayloadAttestationMessage} {key : Signatures.SecretKey} {signature : BLSSignature}
+    {message : PayloadAttestationMessage fork} {key : Signatures.SecretKey}
+    {signature : BLSSignature}
     (signed : getPayloadAttestationMessageSignature config state message key = .ok signature)
     {validator : Validator} (found : getValidator state message.validatorIndex = .ok validator)
     (keyed : validator.pubkey = Signatures.skToPk key) (bound : 0 < preset.PTC_SIZE.toNat) :
@@ -1225,30 +1450,60 @@ theorem isValidIndexedPayloadAttestation_getPayloadAttestationMessageSignature
     SignatureChecks.bls]
   exact congrArg Except.ok verifies
 
-/-- From Gloas: a signed payload attestation message of the current slot passes the wire checks.
+/-- From Gloas to Heze: a signed payload attestation of the current slot passes the wire checks.
 
 These checks of the fork choice read only the slot of the message and its signature.
 
 The handler of the message also needs a known block, the slot of the state and a committee seat.
 
-The validator must have the public key of the secret key. -/
+The validator must have the public key of the secret key.
+
+The signer is BLS, so the theorem holds before PQ. -/
 theorem validatePtcMessage_getPayloadAttestationMessageSignature
-    {config : Config} {store : Store preset fork} {state : BeaconState preset fork}
-    {message : PayloadAttestationMessage} {key : Signatures.SecretKey} {signature : BLSSignature}
+    {config : Config} {store : Store preset} {state : BeaconState preset fork}
+    {message : PayloadAttestationMessage fork} {key : Signatures.SecretKey}
+    {signature : BLSSignature}
     (signed : getPayloadAttestationMessageSignature config state message key = .ok signature)
     {validator : Validator} (found : getValidator state message.validatorIndex = .ok validator)
-    (keyed : validator.pubkey = Signatures.skToPk key) (bound : 0 < preset.PTC_SIZE.toNat)
-    (current : store.getCurrentSlot config = .ok message.data.slot) :
-    store.validatePtcMessage config .bls state { message with signature } bound = .ok () := by
+    (keyed : validator.pubkey = Signatures.skToPk key) (bound : 0 < (ptcSize preset fork).toNat)
+    (current : store.getCurrentSlot config = .ok message.data.slot) (before : fork < .pq) :
+    store.validatePtcMessage config .bls state { message with signature := fun _ => signature }
+      bound = .ok () := by
   have valid :=
     isValidIndexedPayloadAttestation_getPayloadAttestationMessageSignature signed found keyed
-      bound
+      (ptcSize_of_lt_pq (preset := preset) before ▸ bound)
   unfold Store.validatePtcMessage
-  simp only [current, bind, Except.bind, ne_eq, not_true_eq_false, ite_false, valid,
-    Except.mapError, pure, Except.pure]
+  simp only [current, bind, Except.bind, ne_eq, not_true_eq_false, ite_false, before,
+    ↓reduceDIte, valid, Except.mapError, pure, Except.pure]
   rfl
 
-/-- From Gloas: the handler takes a signed payload attestation message of a committee member.
+/-- From PQ: a signed payload attestation of the current slot passes the wire checks.
+
+These checks of the fork choice read only the slot of the message and its signature.
+
+The validator's leanXMSS key must accept the signatures of the secret key at the leaf used. -/
+theorem validatePtcMessage_getPayloadAttestationMessageXmssSignature
+    {store : Store preset} {state : BeaconState preset fork} {checks : SignatureChecks}
+    {prover : XMSSProver} {message : PayloadAttestationMessage fork} {key : Bytes32}
+    {leaf : UInt64} {signature : XMSSSignature} (pq : .pq ≤ fork)
+    (signed : getPayloadAttestationMessageXmssSignature config state prover message key leaf =
+      .ok signature)
+    {validator : Validator} (found : getValidator state message.validatorIndex = .ok validator)
+    (keyPair : ∀ root,
+      checks.xmss.verify validator.xmssPubkey root (prover.sign key leaf root) = true)
+    (bound : 0 < (ptcSize preset fork).toNat)
+    (current : store.getCurrentSlot config = .ok message.data.slot) :
+    store.validatePtcMessage config checks state
+      { message with xmssSignature := fun _ => signature } bound = .ok () := by
+  unfold getPayloadAttestationMessageXmssSignature at signed
+  obtain ⟨domain, root, domained, rooted, signs⟩ := xmssSignAtEpoch_ok signed
+  have notBefore : ¬fork < .pq := Nat.not_lt_of_le pq
+  unfold Store.validatePtcMessage
+  simp only [current, bind, Except.bind, ne_eq, not_true_eq_false, ite_false, notBefore,
+    ↓reduceDIte, found, domained, rooted, Except.mapError, pure, Except.pure]
+  simp [SignatureChecks.verifyAt, notBefore, signs, keyPair]
+
+/-- From Gloas to Heze: the handler takes a signed payload attestation of a committee member.
 
 The message is for the current slot and names a known block of that slot.
 
@@ -1258,37 +1513,39 @@ In the state of the block, the public key of the validator is that of the secret
 
 The validator signs under that state.
 
-Then the handler reduces to recording the message's votes at each position of the validator. -/
+Then the handler reduces to recording the message's votes at each position of the validator.
+
+The signer is BLS, so the theorem holds before PQ. -/
 theorem onPayloadAttestationMessage_getPayloadAttestationMessageSignature
-    {config : Config} {store : Store preset fork} {gloas : .glamsterdam ≤ fork}
-    {state : BeaconState preset fork} {message : PayloadAttestationMessage}
+    {config : Config} {store : Store preset} {gloas : .glamsterdam ≤ fork}
+    {state : BeaconState preset fork} {message : PayloadAttestationMessage fork}
     {key : Signatures.SecretKey} {signature : BLSSignature}
-    (known : store.blockStates[message.data.beaconBlockRoot]? = some state)
-    (atSlot : message.data.slot = state.slot) {ptc : PayloadTimelinessCommittee preset}
+    (known : store.blockStates[message.data.beaconBlockRoot]? = some ⟨fork, state⟩)
+    (atSlot : message.data.slot = state.slot) {ptc : PayloadTimelinessCommittee preset fork}
     (seated : getPtc config state gloas message.data.slot = .ok ptc)
     (member : message.validatorIndex ∈ ptc.toList)
     (signed : getPayloadAttestationMessageSignature config state message key = .ok signature)
     {validator : Validator} (found : getValidator state message.validatorIndex = .ok validator)
     (keyed : validator.pubkey = Signatures.skToPk key)
-    (current : store.getCurrentSlot config = .ok message.data.slot) :
-    store.onPayloadAttestationMessage config .bls gloas { message with signature } false =
-      store.recordPtcVotes gloas message.data (ptcPositions ptc message.validatorIndex) := by
+    (current : store.getCurrentSlot config = .ok message.data.slot) (before : fork < .pq) :
+    store.onPayloadAttestationMessage config .bls gloas
+        { message with signature := fun _ => signature } false =
+      store.recordPtcVotes message.data (ptcPositions ptc message.validatorIndex) := by
   -- The seat gives a first position, which bounds the size of the committee.
   obtain ⟨index, inside, seat⟩ := List.getElem_of_mem member
-  have position : (⟨index, by simpa using inside⟩ : Fin preset.PTC_SIZE.toNat) ∈
+  have position : (⟨index, by simpa using inside⟩ : Fin (ptcSize preset fork).toNat) ∈
       ptcPositions ptc message.validatorIndex := by
     simp [ptcPositions, ← seat]
   obtain ⟨first, rest, positions⟩ := List.exists_cons_of_ne_nil (List.ne_nil_of_mem position)
   have valid := validatePtcMessage_getPayloadAttestationMessageSignature (store := store)
-    signed found keyed first.pos current
-  have stateOk : store.blockState message.data.beaconBlockRoot = .ok state := by
-    simp [Store.blockState, known, pure, Except.pure]
+    signed found keyed first.pos current before
+  have stateOk : store.forkedBlockState message.data.beaconBlockRoot = .ok ⟨fork, state⟩ := by
+    simp [Store.forkedBlockState, known, pure, Except.pure]
   unfold Store.onPayloadAttestationMessage
   rw [atSlot] at seated
-  simp only [stateOk, atSlot, seated, positions, valid, bind, Except.bind, ne_eq,
-    not_true_eq_false, ↓reduceIte, Except.mapError, List.head?_cons, Option.elim, pure,
-    Except.pure]
-  rfl
+  simp only [stateOk, atSlot, gloas, seated, positions, valid, before, bind, Except.bind, ne_eq,
+    not_true_eq_false, ↓reduceIte, ↓reduceDIte, Bool.false_eq_true, false_and, Except.mapError,
+    List.head?_cons, Option.elim, pure, Except.pure]
 
 /-- The root of preferences reads only the root of the genesis validators of the state. -/
 theorem proposerPreferencesSigningRoot_of_genesisValidatorsRoot {config : Config}
@@ -1299,19 +1556,21 @@ theorem proposerPreferencesSigningRoot_of_genesisValidatorsRoot {config : Config
   unfold proposerPreferencesSigningRoot
   rw [sameChain]
 
-/-- From Gloas: preferences signed by their validator pass the check of their signature.
+/-- From Gloas to Heze: preferences signed by their validator pass the check of their signature.
 
 The validator must have the public key of the secret key in the state of the check.
 
-The signer may hold another state, of the same chain: the states share the genesis validators. -/
+The signer may hold another state, of the same chain: the states share the genesis validators.
+
+The signer is BLS, so the theorem holds before PQ. -/
 theorem isValidProposerPreferencesSignature_of_sign {config : Config}
-    {state signer : BeaconState preset fork} {signed : SignedProposerPreferences}
-    {key : Signatures.SecretKey} {validator : Validator}
+    {state signer : BeaconState preset fork} {signed : SignedProposerPreferences fork}
+    {key : Signatures.SecretKey} {validator : Validator} (before : fork < .pq)
     (registered : getValidator state signed.message.validatorIndex = .ok validator)
     (owned : validator.pubkey = Signatures.skToPk key)
     (sameChain : signer.genesisValidatorsRoot = state.genesisValidatorsRoot)
     (signedBy : getProposerPreferencesSignature config signer signed.message key =
-      .ok signed.signature) :
+      .ok (signed.signature before)) :
     isValidProposerPreferencesSignature config .bls state signed = .ok true := by
   unfold getProposerPreferencesSignature at signedBy
   rw [proposerPreferencesSigningRoot_of_genesisValidatorsRoot sameChain] at signedBy
@@ -1322,27 +1581,32 @@ theorem isValidProposerPreferencesSignature_of_sign {config : Config}
   rw [signs', Except.ok.injEq] at signs
   subst signs
   unfold isValidProposerPreferencesSignature
-  simp only [registered, rooted, Except.mapError, bind, Except.bind, pure, Except.pure, owned,
-    SignatureChecks.bls]
+  simp only [registered, rooted, Except.mapError, bind, Except.bind, pure, Except.pure,
+    SignatureChecks.verifyAt, dite_eq_left before, owned, SignatureChecks.bls]
   exact congrArg Except.ok verifies
 
-/-- From Gloas: signed preferences name the dependent root of the head and the given values.
+/-- From Gloas to Heze: signed preferences name the dependent root of the head and the values.
 
 The dependent root is the ancestor of the head at the dependent slot of the proposal epoch.
 
 The preferences pass the check of their signature.
 
-The state of the check must be of the same chain, and give the validator the key's public key. -/
-theorem getSignedProposerPreferences_ok {config : Config}
-    {store : Store preset fork} {signer state : BeaconState preset fork} {headRoot : Root}
-    {proposalSlot : Slot} {validatorIndex : ValidatorIndex} {feeRecipient : ExecutionAddress}
-    {targetGasLimit : UInt64} {key : Signatures.SecretKey} {signed : SignedProposerPreferences}
-    (made : getSignedProposerPreferences config store signer headRoot proposalSlot validatorIndex
-      feeRecipient targetGasLimit key = .ok signed)
+The state of the check must be of the same chain, and give the validator the key's public key.
+
+The signer is BLS, so the theorem holds before PQ. -/
+theorem getSignedProposerPreferences_ok_of_lt_pq {config : Config}
+    {store : Store preset} {signer state : BeaconState preset fork} {prover : XMSSProver}
+    {headRoot : Root} {proposalSlot : Slot} {validatorIndex : ValidatorIndex}
+    {feeRecipient : ExecutionAddress} {targetGasLimit : UInt64}
+    {key : Until .pq fork Signatures.SecretKey} {xmssKey : Since .pq fork Bytes32}
+    {leafIndex : Since .pq fork UInt64} {signed : SignedProposerPreferences fork}
+    (before : fork < .pq)
+    (made : getSignedProposerPreferences config store signer prover headRoot proposalSlot
+      validatorIndex feeRecipient targetGasLimit key xmssKey leafIndex = .ok signed)
     {validator : Validator} (registered : getValidator state validatorIndex = .ok validator)
-    (owned : validator.pubkey = Signatures.skToPk key)
+    (owned : validator.pubkey = Signatures.skToPk (key before))
     (sameChain : signer.genesisValidatorsRoot = state.genesisValidatorsRoot) :
-    store.getShufflingDependentRoot headRoot (computeEpochAtSlot preset proposalSlot) =
+    store.getShufflingDependentRoot fork headRoot (computeEpochAtSlot preset proposalSlot) =
         .ok signed.message.dependentRoot ∧
       signed.message.proposalSlot = proposalSlot ∧
       signed.message.validatorIndex = validatorIndex ∧
@@ -1352,88 +1616,59 @@ theorem getSignedProposerPreferences_ok {config : Config}
   unfold getSignedProposerPreferences at made
   obtain ⟨dependentRoot, rooted, made⟩ := bind_ok_iff.mp made
   rw [mapError_ok_iff] at rooted
+  rw [dite_eq_left before] at made
   obtain ⟨signature, signedBy, made⟩ := bind_ok_iff.mp made
   simp only [pure, Except.pure, Except.ok.injEq] at made
   subst made
   exact ⟨rooted, rfl, rfl, rfl, rfl,
-    isValidProposerPreferencesSignature_of_sign registered owned sameChain signedBy⟩
+    isValidProposerPreferencesSignature_of_sign before registered owned sameChain signedBy⟩
 
-/-- From Heze: a signed inclusion list names the dependent root of the head and the given values.
+/-- From PQ: signed preferences name the dependent root of the head and the given values.
 
-It passes the check of its signature in the state that signed it.
+The dependent root is the ancestor of the head at the dependent slot of the proposal epoch.
 
-The member must have the public key of the secret key in that state. -/
-theorem getSignedInclusionList_ok {config : Config}
-    {store : Store preset fork} {state : BeaconState preset fork} {headRoot : Root} {slot : Slot}
-    {validatorIndex : ValidatorIndex} {transactions : List InclusionListTransaction}
-    {key : Signatures.SecretKey} {signed : SignedInclusionList preset}
-    (made : getSignedInclusionList config store state headRoot slot validatorIndex transactions
-      key = .ok signed)
+The preferences pass the check of their signature.
+
+The state of the check must be of the same chain.
+
+The validator's leanXMSS key there must accept the signatures of the secret key at the leaf used.
+-/
+theorem getSignedProposerPreferences_ok_of_pq_le {config : Config}
+    {store : Store preset} {signer state : BeaconState preset fork} {checks : SignatureChecks}
+    {prover : XMSSProver} {headRoot : Root} {proposalSlot : Slot}
+    {validatorIndex : ValidatorIndex} {feeRecipient : ExecutionAddress} {targetGasLimit : UInt64}
+    {key : Until .pq fork Signatures.SecretKey} {xmssKey : Since .pq fork Bytes32}
+    {leafIndex : Since .pq fork UInt64} {signed : SignedProposerPreferences fork}
+    (pq : .pq ≤ fork)
+    (made : getSignedProposerPreferences config store signer prover headRoot proposalSlot
+      validatorIndex feeRecipient targetGasLimit key xmssKey leafIndex = .ok signed)
     {validator : Validator} (registered : getValidator state validatorIndex = .ok validator)
-    (owned : validator.pubkey = Signatures.skToPk key) :
-    store.getShufflingDependentRoot headRoot (computeEpochAtSlot preset slot) =
+    (keyPair : ∀ root, checks.xmss.verify validator.xmssPubkey root
+      (prover.sign (xmssKey pq) (leafIndex pq) root) = true)
+    (sameChain : signer.genesisValidatorsRoot = state.genesisValidatorsRoot) :
+    store.getShufflingDependentRoot fork headRoot (computeEpochAtSlot preset proposalSlot) =
         .ok signed.message.dependentRoot ∧
-      signed.message.slot = slot ∧ signed.message.validatorIndex = validatorIndex ∧
-      signed.message.transactions.data.toList = transactions ∧
-      isValidInclusionListSignature config state signed = .ok true := by
-  unfold getSignedInclusionList at made
+      signed.message.proposalSlot = proposalSlot ∧
+      signed.message.validatorIndex = validatorIndex ∧
+      signed.message.feeRecipient = feeRecipient ∧
+      signed.message.targetGasLimit = targetGasLimit ∧
+      isValidProposerPreferencesSignature config checks state signed = .ok true := by
+  unfold getSignedProposerPreferences at made
   obtain ⟨dependentRoot, rooted, made⟩ := bind_ok_iff.mp made
   rw [mapError_ok_iff] at rooted
-  dsimp only at made
-  -- A list past the limit of the transactions is an error, so the list is within it.
-  split at made
-  case isFalse => cases made
-  rename_i within
-  obtain ⟨signature, signedBy, made⟩ := bind_ok_iff.mp made
+  have notBefore : ¬fork < .pq := Nat.not_lt_of_le pq
+  rw [dite_eq_right notBefore] at made
+  obtain ⟨xmssSignature, signedBy, made⟩ := bind_ok_iff.mp made
   simp only [pure, Except.pure, Except.ok.injEq] at made
   subst made
-  have signs : getInclusionListSignature config state
-      { slot, validatorIndex, dependentRoot, transactions := ⟨transactions.toArray, within⟩ } key =
-        .ok signature := by
-    revert signedBy
-    cases getInclusionListSignature config state
-      { slot, validatorIndex, dependentRoot, transactions := ⟨transactions.toArray, within⟩ }
-        key with
-    | error e => cases e <;> simp [Except.mapError]
-    | ok value => simp [Except.mapError]
-  exact ⟨rooted, rfl, rfl, by simp,
-    isValidInclusionListSignature_of_sign registered owned signs⟩
-
-/-- From Heze: an inclusion list with more transactions than a payload may hold is an error.
-
-It fails once the dependent root is known, before any signature. -/
-theorem getSignedInclusionList_tooManyTransactions {config : Config}
-    {store : Store preset fork} {state : BeaconState preset fork} {headRoot : Root} {slot : Slot}
-    {validatorIndex : ValidatorIndex} {transactions : List InclusionListTransaction}
-    {key : Signatures.SecretKey} {dependentRoot : Root}
-    (rooted : store.getShufflingDependentRoot headRoot (computeEpochAtSlot preset slot) =
-      .ok dependentRoot)
-    (over : preset.MAX_TRANSACTIONS_PER_PAYLOAD.toNat < transactions.length) :
-    getSignedInclusionList config store state headRoot slot validatorIndex transactions key =
-      .error (.tooManyTransactions transactions.length preset.MAX_TRANSACTIONS_PER_PAYLOAD.toNat) :=
-  by
-  simp only [getSignedInclusionList, rooted, Except.mapError, bind, Except.bind]
-  rw [dite_eq_right_of_eq_false (eq_false (by simpa using Nat.not_le_of_lt over))]
-  rfl
-
-/-- From Heze: a bid whose bits set every seat that the proposer's view sets is inclusive for it.
-
-The builder's own bits, computed from the same view, are such bits. -/
-theorem isBidInclusionListInclusive_of_le {store : Store preset fork} (heze : .hegota ≤ fork)
-    {state : BeaconState preset fork} {bid : ExecutionPayloadBid preset fork}
-    {view : InclusionListBits preset}
-    (built : getBidInclusionListBits store heze state bid = .ok view)
-    (covers : ∀ i : Fin preset.INCLUSION_LIST_COMMITTEE_SIZE.toNat,
-      view.bits[i] = true → (bid.inclusionListBits heze).bits[i] = true) :
-    isBidInclusionListInclusive store heze state bid = .ok true := by
-  unfold getBidInclusionListBits at built
-  obtain ⟨⟨previous, dependentRoot⟩, viewed, built⟩ := bind_ok_iff.mp built
-  obtain ⟨committee, seated, built⟩ := bind_ok_iff.mp built
-  simp only [pure, Except.pure, Except.ok.injEq] at built
-  subst built
-  unfold isBidInclusionListInclusive
-  simp only [viewed, seated, bind, Except.bind, pure, Except.pure]
-  exact congrArg Except.ok
-    (InclusionListStore.isInclusive_mono covers (InclusionListStore.isInclusive_self _ _))
+  refine ⟨rooted, rfl, rfl, rfl, rfl, ?_⟩
+  unfold getProposerPreferencesXmssSignature at signedBy
+  rw [proposerPreferencesSigningRoot_of_genesisValidatorsRoot sameChain] at signedBy
+  obtain ⟨root, signingRooted, signedBy⟩ := bind_ok_iff.mp signedBy
+  rw [mapError_ok_iff] at signingRooted
+  simp only [pure, Except.pure, Except.ok.injEq] at signedBy
+  unfold isValidProposerPreferencesSignature
+  simp only [registered, signingRooted, Except.mapError, bind, Except.bind, pure, Except.pure]
+  simp [SignatureChecks.verifyAt, notBefore, ← signedBy, keyPair]
 
 end EthLib.Consensus

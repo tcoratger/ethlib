@@ -245,6 +245,7 @@ private theorem NewCohortCuts.loss_boundary_pre {g x y : ForkedBeaconState prese
       obtain ⟨_, v, w, initial, final, active, _, _, inactive⟩ :=
         cohort.charged_cohort unique early member
       exact ⟨c, chosen, amount, ((ledger.stops i).inactive_charge_cutoff chosen
+        (.inl (Nat.lt_trans early (by decide)))
         ⟨v, initial, active⟩ (by simpa only [final, Option.any_some] using inactive)).trans
           endpoint⟩) _ partials
   have debits := cohort.debit_budget_of_penaltyProducer (penaltyProducer_pre before) shared tail
@@ -280,13 +281,18 @@ open Cryptography.Bls
 
 Each recent key that is not previous-only names one supported validator at `y`.
 
-Its gain over the reference weight is paid by its held endpoint tokens. -/
+Its gain over the reference weight is paid by its held endpoint tokens.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes. -/
 theorem endpointDemand_of_reserveCut_any_fork {g x y : ForkedBeaconState preset} {high : Nat}
     {suffix : List PendingConsolidation} {o : Ownership}
     (reached : Run config checks g y) (genesis : Genesis (config := config) (checks := checks) g)
+    (keys : ¬ LegacyKeyCollision reached.legacyKeys)
     (cut : ReserveCut x high y (getCurrentEpoch y.state) suffix o) :
     EndpointDemand x y o := by
-  have unique := reached.pubkeysDistinct genesis
+  have unique := reached.pubkeysDistinct_of_keys genesis keys
   have indexable := (run_justified_separated reached genesis).1.registryIndexable
   obtain ⟨_, _, _, _, _, _, _, _, _, supportedPaid⟩ := cut
   intro k member
@@ -327,10 +333,11 @@ Its gain over the reference weight is paid by its held endpoint tokens. -/
 theorem endpointDemand_of_reserveCut {g x y : ForkedBeaconState preset} {high : Nat}
     {suffix : List PendingConsolidation} {o : Ownership}
     (reached : Run config checks g y) (genesis : Genesis (config := config) (checks := checks) g)
-    (_early : y.fork < .glamsterdam)
+    (early : y.fork < .glamsterdam)
     (cut : ReserveCut x high y (getCurrentEpoch y.state) suffix o) :
     EndpointDemand x y o :=
-  endpointDemand_of_reserveCut_any_fork reached genesis cut
+  endpointDemand_of_reserveCut_any_fork reached genesis
+    (reached.not_legacyKeyCollision_of_lt_pq (Nat.lt_trans early (by decide))) cut
 
 /-- Take each recent key that is not previous-only.
 
@@ -400,13 +407,15 @@ private theorem NewCohortCuts.selected_of_terminal {g x y : ForkedBeaconState pr
     {tokens : BLSPubkey → Finset TokenOrigin}
     (cohort : NewCohortCuts tail high ledger) (shared : Run config checks g x)
     (genesis : Genesis (config := config) (checks := checks) g)
+    (within : PqUncrossed x.fork y.fork) (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     (terminal : TerminalAllocation x y o tokens) :
     ∀ i ∈ cohort.boundary, ∃ v, y.state.validators.data[i]? = some v ∧
       tokens v.pubkey ⊆ held o i ∩ o.endpoint ∧
       (tokens v.pubkey).card = effectiveAt y i - effectiveAt x i := by
   have xIndexable := (run_justified_separated shared genesis).1.registryIndexable
-  have uniqueX := shared.pubkeysDistinct genesis
-  have uniqueY := (shared.append tail).pubkeysDistinct genesis
+  have uniqueX := shared.pubkeysDistinct_of_keys genesis keys
+  have uniqueY := (shared.append tail).pubkeysDistinct_of_keys genesis
+    (shared.not_legacyKeyCollision_append tail keys within)
   intro i member
   rw [cohort.exactBoundary] at member
   obtain ⟨inCohort, boundary⟩ := Finset.mem_filter.mp member
@@ -422,7 +431,7 @@ private theorem NewCohortCuts.selected_of_terminal {g x y : ForkedBeaconState pr
     Bool.not_true, decide_eq_true_eq] at atX boundary
   obtain ⟨⟨active, clean⟩, _⟩ := atX
   obtain ⟨later, laterFound, sameKey⟩ := validators_getElem?_of_validatorKeys_prefix
-    (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1 xFound
+    (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps within).1 xFound
   obtain rfl : later = v := Option.some.inj (laterFound.symm.trans yFound)
   have wListed : w ∈ x.state.validators.data.toList := by
     simpa using Array.mem_of_getElem? xFound
@@ -464,22 +473,23 @@ theorem newCohortAllocation_electraWith {g x y : ForkedBeaconState preset}
     (terminal : TerminalAllocation x y o tokens) :
     Nonempty (NewCohortAllocationWith gloas tail high ledger o tokens) := by
   have support := supported
-  obtain ⟨genesis, parameters, caps, aligned, _, endpoint, guard, small⟩ := supported
-  have uniqueY := (shared.append tail).pubkeysDistinct genesis
+  obtain ⟨genesis, parameters, caps, aligned, _, endpoint, guard, small, pq⟩ := supported
+  have uniqueY := (shared.append tail).pubkeysDistinct_of_keys genesis pq.2.1
   obtain ⟨cohort⟩ := NewCohortCuts.exists_of_indexable tail ledger.toLedgerCuts high uniqueY
-    (run_justified_separated (shared.append tail) genesis).1.registryIndexable twoSlots endpoint
-  have unit := ceiling_unit_of_guardWith shared genesis aligned electra guard
+    (run_justified_separated (shared.append tail) genesis).1.registryIndexable pq.1
+    twoSlots endpoint
+  have unit := ceiling_unit_of_guardWith shared genesis pq.sharedKeys aligned electra guard
   obtain ⟨_, _, allocation, _⟩ := cohort.allocation_electra_of_ceilingWith shared tail support
     ledger uniqueY electra twoSlots unit
-    (fun head headFlag within found read => otherCredit_le_allowanceWith_electra shared genesis
-      head caps aligned electra gloas headFlag twoSlots high within guard read)
+    (pq.others genesis caps aligned electra gloas twoSlots high guard)
     (fun head rest headFlag before total read => floor_all_runs_electraWith shared genesis
       parameters caps aligned gloas guard electra twoSlots head headFlag
       (fun later => (registryGrows_of_chainSteps rest.chainSteps).trans
         (small (Nat.le_trans later (fork_le_of_chainSteps rest.chainSteps))))
+      (pq.before head rest)
       (by omega) total read)
     replayed (penaltyProducer_electraWith shared tail high gloas support twoSlots electra events
-      replayed) o tokens (cohort.selected_of_terminal shared genesis terminal)
+      replayed) o tokens (cohort.selected_of_terminal shared genesis pq.1 pq.sharedKeys terminal)
   exact ⟨allocation⟩
 
 /-- From Electra, the new cohort allocation for any terminal allocation.
@@ -601,10 +611,13 @@ The scheduled keys are the unslashed keys active at `x` with an exit assigned wi
 
 Each keeps its key along the tail, and a recent key at `y` is unslashed there.
 
-Their effective balances at `x` are part of the scheduled departures `Sch`. -/
+Their effective balances at `x` are part of the scheduled departures `Sch`.
+
+The tail must not cross into PQ, whose upgrade rewrites the key of every validator. -/
 theorem ScheduledAllocation.ofReads {x y : ForkedBeaconState preset}
-    (tail : Run config checks x y) (high : Nat) : Nonempty (ScheduledAllocation x y high) := by
-  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1
+    (tail : Run config checks x y) (within : PqUncrossed x.fork y.fork) (high : Nat) :
+    Nonempty (ScheduledAllocation x y high) := by
+  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps within).1
   let scheduled := (Finset.range x.state.validators.data.size).filter fun i =>
     (x.state.validators.data[i]?).any (fun v =>
       isActiveValidator v (getCurrentEpoch x.state) && !v.slashed &&
@@ -774,11 +787,13 @@ private theorem boundary_exit {fork : Fork} {y : BeaconState preset fork}
 
 The state drift and twice the common reserve of the scheduled keys fit the drift.
 
-The budgets are those of the Gloas flag `gloas`, and the registry at `y` fits 64-bit indices. -/
+The budgets are those of the Gloas flag `gloas`, and the registry at `y` fits 64-bit indices.
+
+The branch does not cross the upgrade to PQ. -/
 private theorem stateDrift_scheduledReserve_le {x y : ForkedBeaconState preset}
     {tail : Run config checks x y} {high : Nat} {ledger : LedgerCuts tail}
     (uniqueX : PubkeysDistinct x.state) (uniqueY : PubkeysDistinct y.state)
-    (indexable : y.state.RegistryIndexable) {gloas : Bool}
+    (indexable : y.state.RegistryIndexable) (uncrossed : PqUncrossed x.fork y.fork) {gloas : Bool}
     (guard : aprioriGuardAtWith config gloas x high)
     (cuts : NewCohortCuts tail high ledger)
     (lossBoundary : (∑ i ∈ cuts.cohort,
@@ -826,8 +841,9 @@ private theorem stateDrift_scheduledReserve_le {x y : ForkedBeaconState preset}
   -- The last two are the gain budget and the nonreference maximum.
   have xIndexable : x.state.RegistryIndexable :=
     Nat.le_trans (registryGrows_of_chainSteps tail.chainSteps) indexable
-  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps).1
-  have life := tail.registryLifecycle
+  have kept := (validatorKeys_prefix_and_distinct_of_chainSteps tail.chainSteps
+    uncrossed).1
+  have life := tail.registryLifecycle uncrossed
   let U := unslashedKeys x.state
   let I := unslashedIndices x.state
   let Y := (getCurrentEpoch y.state).toNat
@@ -1075,7 +1091,7 @@ private theorem stateDrift_scheduledReserve_le {x y : ForkedBeaconState preset}
     omega
   have reservation := sched.reservation_bound
   have nonreference := nonreference_boundary_leWith (config := config) cuts uniqueX uniqueY
-    xIndexable gloas funded
+    xIndexable uncrossed gloas funded
   unfold stateDrift
   rw [loss]
   simp only [driftWith, guard, ↓reduceIte]
@@ -1147,14 +1163,15 @@ private theorem commonLedger_of_cuts {g x y : ForkedBeaconState preset}
     stateDrift x y + 2 * commonSlashed x y (exitedBefore x cutoff) ≤
       driftWith (config := config) gloas x high := by
   have support := supported
-  obtain ⟨genesis, _, _, _, _, endEpoch, guard, _⟩ := supported
+  obtain ⟨genesis, _, _, _, _, endEpoch, guard, _, pq⟩ := supported
   have indexable := (run_justified_separated (shared.append tail) genesis).1.registryIndexable
-  have uniqueX := shared.pubkeysDistinct genesis
-  have uniqueY := (shared.append tail).pubkeysDistinct genesis
+  have uniqueX := shared.pubkeysDistinct_of_keys genesis pq.sharedKeys
+  have uniqueY := (shared.append tail).pubkeysDistinct_of_keys genesis pq.2.1
   have epochs := UInt64.le_iff_toNat_le.mp (currentEpoch_le_of_chainSteps tail.chainSteps)
   -- The scheduled allocation is read off the two ends.
-  obtain ⟨sched⟩ := ScheduledAllocation.ofReads tail high
-  have core := stateDrift_scheduledReserve_le (config := config) uniqueX uniqueY indexable guard
+  obtain ⟨sched⟩ := ScheduledAllocation.ofReads tail pq.1 high
+  have core := stateDrift_scheduledReserve_le (config := config) uniqueX uniqueY indexable
+    pq.1 guard
     cuts lossBoundary sched funded
     -- The scheduled boundary at the end of the tail is bounded by the exit-cohort growth.
     (scheduledBoundaryProducerWith gloas shared tail high support twoSlots _ epochs
@@ -1218,7 +1235,7 @@ private theorem commonLedger_pre {g x y : ForkedBeaconState preset}
     stateDrift x y + 2 * commonSlashed x y (exitedBefore x cutoff) ≤
       drift (config := config) x high := by
   obtain ⟨genesis, _, _, _, early, endEpoch, _⟩ := id supported
-  have uniqueY := (shared.append tail).pubkeysDistinct genesis
+  have uniqueY := (shared.append tail).pubkeysDistinct genesis (Nat.lt_trans early (by decide))
   have yBefore := (regime_of_supported shared tail supported).resolve_left
     (Nat.not_le_of_gt before)
   obtain ⟨ledger, -⟩ := (LedgerCuts.ofStops tail fun i => Classical.choice
@@ -1239,12 +1256,13 @@ theorem SupportedWith.toFalse_of_pre {g x y : ForkedBeaconState preset} {gloas :
     {shared : Run config checks g x} {tail : Run config checks x y} {high : Nat}
     (supported : SupportedWith gloas shared tail high) (before : x.fork < .pectra) :
     SupportedWith false shared tail high := by
-  obtain ⟨genesis, parameters, caps, aligned, _, endEpoch, guard, _⟩ := supported
+  obtain ⟨genesis, parameters, caps, aligned, _, endEpoch, guard, _, beforePq⟩ := supported
   have yBefore : y.fork < .glamsterdam := Nat.lt_trans
     (((guarded_fork_regime (shared.append tail) genesis high endEpoch guard).2).resolve_left
       (Nat.not_le_of_gt before)) (by decide)
   exact ⟨genesis, parameters, caps, aligned, fun _ => yBefore, endEpoch,
-    (aprioriGuardAtWith_iff_false_of_pre gloas before).mp guard, registry_small_of_early yBefore⟩
+    (aprioriGuardAtWith_iff_false_of_pre gloas before).mp guard, registry_small_of_early yBefore,
+    beforePq⟩
 
 /-- On a supported branch, the gain outside the initial previous-only keys fits the gain budget.
 
@@ -1451,7 +1469,7 @@ They keep the registry, the balances, the pending consolidations and the slot.
 The cap of every validator is the Electra cap on both sides. -/
 private theorem upgrades_reserved_facts {x u v : ForkedBeaconState preset} {high : Nat}
     {queue : List TaggedEntry} {owned : Ownership}
-    (electra : .pectra ≤ u.fork)
+    (electra : .pectra ≤ u.fork) (within : PqUncrossed u.fork v.fork)
     (ok : processUpgrades config checks u = .ok v)
     (reserve : ReserveCut x high u (getCurrentEpoch u.state) (queue.map (·.entry)) owned)
     (erasure : QueueErasure queue (pendingQueue u))
@@ -1462,7 +1480,8 @@ private theorem upgrades_reserved_facts {x u v : ForkedBeaconState preset} {high
       QueueErasure queue (pendingQueue v) ∧ RetiredActivated v.state owned.retired ∧
       EndpointCoverAll x v owned ∧ FutureEffectiveCover x v owned := by
   have target : .pectra ≤ v.fork := Nat.le_trans electra (processUpgrades_fork_le ok)
-  obtain ⟨registry, balances, pending⟩ := processUpgrades_retained_data electra ok target
+  obtain ⟨registry, balances, pending⟩ :=
+    processUpgrades_retained_data electra within ok target
   have slot := processUpgrades_slot ok
   obtain ⟨f, s⟩ := u
   obtain ⟨g, t⟩ := v
@@ -1482,13 +1501,15 @@ private theorem upgrades_reserved_facts {x u v : ForkedBeaconState preset} {high
   · simpa only [EndpointCoverAll, actualBalanceAt, registry, balances, cap, epoch] using cover
   · simpa only [FutureEffectiveCover, effectiveAt, registry, epoch] using future
 
-/-- From Electra, the upgrades of a slot record nothing and are one frame. -/
+/-- From Electra, the upgrades of a slot record nothing and are one frame.
+
+The step does not cross the upgrade to PQ. -/
 theorem reservedReplay_upgrades {x u v : ForkedBeaconState preset} {high : Nat}
     {rounding : Nat → Nat} {crossings : List (BalanceEvent preset)}
     {queue : List TaggedEntry} {owned : Ownership}
     {eventPosition paymentPosition callPosition : Nat}
     (ok : processUpgrades config checks u = .ok v)
-    (electra : .pectra ≤ u.fork)
+    (electra : .pectra ≤ u.fork) (within : PqUncrossed u.fork v.fork)
     (replayed : upgradeBalanceReplay (config := config) (checks := checks) u = .ok crossings)
     (frame : ReservedFrame (config := config) (checks := checks) x high rounding
       u u (getCurrentEpoch u.state) (getCurrentEpoch u.state) queue owned owned)
@@ -1507,7 +1528,7 @@ theorem reservedReplay_upgrades {x u v : ForkedBeaconState preset} {high : Nat}
   obtain rfl := upgradeBalanceReplay_electra_nil electra replayed
   obtain ⟨_, _, _, assignment, _, erasure, _, reserve, _⟩ := frame
   obtain ⟨epoch, reserveV, erasureV, retiredV, coverV, futureV⟩ :=
-    upgrades_reserved_facts electra ok reserve erasure retired cover future
+    upgrades_reserved_facts electra within ok reserve erasure retired cover future
   have identity : OwnedFrame owned owned :=
     ⟨reserve.1, reserve.1, rfl, fun _ => Or.inl rfl, Finset.Subset.refl _, rfl,
       fun _ => Nat.le_refl _⟩
@@ -1583,14 +1604,16 @@ end
 
 /-- A paid pair carries a fresh tag exactly when its source is new.
 
-A new source is one that is not an initial pending source at `x`. -/
+A new source is one that is not an initial pending source at `x`.
+
+From PQ the two withdrawal delays must be in order. -/
 theorem ReservedReplay.fresh_not_initial {g x y : ForkedBeaconState preset} {high : Nat}
     {rounding : Nat → Nat} {events : List (BalanceEvent preset)}
     {final : List TaggedEntry} {allPayments : List (TaggedEntry × Payment preset)}
     {allAllocations : List OwnedRelease} {calls : List (IndexedDepartureCall preset config)}
     {before after : Ownership}
     (shared : Run config checks g x) (genesis : Genesis (config := config) (checks := checks) g)
-    (electra : .pectra ≤ x.fork)
+    (electra : .pectra ≤ x.fork) (delays : .pq ≤ x.fork → config.WithdrawalDelaysOrdered)
     (delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (history : ReservedReplay (config := config) (checks := checks) x high rounding
       x (getCurrentEpoch x.state) y (getCurrentEpoch y.state) 0 0 0
@@ -1600,7 +1623,7 @@ theorem ReservedReplay.fresh_not_initial {g x y : ForkedBeaconState preset} {hig
     ∀ pair ∈ allPayments, ((∃ n, pair.1.tag = .fresh n) ↔
       (x.state.pendingConsolidations electra).data.toList.any
         (fun c => c.sourceIndex.toNat == pair.2.source) = false) := by
-  have invariant := shared.pendingConsolidation_invariant genesis electra delay
+  have invariant := shared.pendingConsolidation_invariant genesis electra delay delays
   have initialKnown :
       TagsKnown x (initialTags (x.state.pendingConsolidations electra).data.toList) := by
     intro tag member
@@ -1836,7 +1859,7 @@ def ProposerSlashingReplay : Prop :=
   ∀ (x : ForkedBeaconState preset) (high : Nat) (rounding : Nat → Nat) {fork : Fork}
     (electra : .pectra ≤ fork)
     (_delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
-    {s t : BeaconState preset fork} (slashing : ProposerSlashing) {credit debit : Nat},
+    {s t : BeaconState preset fork} (slashing : ProposerSlashing _) {credit debit : Nat},
     slashingLimits [slashing.signedHeader1.message.proposerIndex] s = .ok (credit, debit) →
     processProposerSlashing config checks s slashing = .ok t →
     OperationReplay (config := config) (checks := checks) x high rounding electra s t
@@ -1888,8 +1911,7 @@ def BlockOperationReplay (x : ForkedBeaconState preset) (high : Nat)
 Its sites are the block's consolidation sites. -/
 def BlockReplay : Prop :=
   ∀ (x : ForkedBeaconState preset) (high : Nat) (rounding : Nat → Nat) {fork : Fork}
-    (electra : .pectra ≤ fork)
-    (_delay : 0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
+    (electra : .pectra ≤ fork) (_delay : config.WithdrawalDelayPositive)
     (_compounding : preset.MIN_ACTIVATION_BALANCE ≤ preset.MAX_EFFECTIVE_BALANCE_ELECTRA)
     {s t : BeaconState preset fork} (engine : ExecutionEngine preset fork)
     (signed : SignedBeaconBlock preset fork) (due : upgradeDue config ⟨fork, s⟩ = false)
@@ -1903,7 +1925,11 @@ def BlockReplay : Prop :=
 
 The run facts at the epoch input come from the shared run and the branch prefix.
 
-The run-level replay supplies the queue provenance and the zero initial tags from its history. -/
+The run-level replay supplies the queue provenance and the zero initial tags from its history.
+
+The branch does not cross into PQ.
+
+From PQ it assumes the two withdrawal delays in order and a backlog of the shared run that fits. -/
 def SlotStepReplay : Prop :=
   ∀ {g x u v : ForkedBeaconState preset} {high : Nat} {rounding : Nat → Nat}
     {queue : List TaggedEntry} {owned : Ownership}
@@ -1913,6 +1939,9 @@ def SlotStepReplay : Prop :=
     (_twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (_delayTwo : 2 ≤ config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat)
     (_electraX : .pectra ≤ x.fork) (electra : .pectra ≤ u.fork)
+    (_within : PqUncrossed x.fork v.fork)
+    (_delays : .pq ≤ v.fork → config.WithdrawalDelaysOrdered)
+    (_backlog : .pq ≤ v.fork → _shared.ConsolidationBacklogsBounded)
     (_endEpoch : (getCurrentEpoch u.state).toNat ≤ high + 1)
     (ok : advanceSlotAcross config checks u = .ok v) {events : List (BalanceEvent preset)}
     (_replayed : (Step.slot ok).balanceEvents = .ok events)
@@ -2123,7 +2152,7 @@ private theorem QuietStep.initiateValidatorExit {fork : Fork} {electra : .pectra
   obtain ⟨v, found, ⟨_, rfl⟩ | ⟨far, queued, exitEpoch, withdrawableEpoch, queue, summed, set⟩⟩ :=
     initiateValidatorExit_ok ok
   · exact .refl ordered
-  · have later := exitEpochAndUpdateChurnAtFork_lt queue
+  · have later := exitEpochAndUpdateChurnAtFork_lt_removed queue
     have sum := (addChecked_ok_iff.mp summed).2
     obtain ⟨left, earliest, shape⟩ := exitEpochAndUpdateChurnAtFork_eq queue
     have data : queued.validators.data = s.validators.data := by rw [shape]
@@ -2162,6 +2191,16 @@ private theorem QuietStep.voluntaryExit {fork : Fork} {electra : .pectra ≤ for
   simp only [bind_ok_iff, ensure_ok_iff, liftAccessor_ok, liftSsz_ok] at ok
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, exited⟩ := ok
   exact .initiateValidatorExit exited ordered finite
+
+/-- From PQ, a voluntary exit request is quiet. -/
+private theorem QuietStep.voluntaryExitRequest {fork : Fork} {electra : .pectra ≤ fork}
+    {s t : BeaconState preset fork} {pq : .pq ≤ fork} {request : VoluntaryExitRequest}
+    (ok : processVoluntaryExitRequest config s pq request = .ok t)
+    (ordered : ExitsOrdered s) (finite : getCurrentEpoch s < FAR_FUTURE_EPOCH) :
+    QuietStep electra s t := by
+  rcases voluntaryExitRequest_cases ok with rfl | ⟨_, _, _, exited⟩
+  · exact .refl ordered
+  · exact .initiateValidatorExit exited ordered finite
 
 /-- A withdrawal request is quiet. -/
 private theorem QuietStep.withdrawalRequest {fork : Fork} {electra : .pectra ≤ fork}
@@ -2262,6 +2301,16 @@ theorem reservedReplay_voluntaryExits :
   operationReplay_quiet (foldlM_framePath _ exits ok fun _ _ _ _ eq => .exit eq)
     (foldlM_step (QuietStep electra) (fun _ => .refl) .trans (·.1.2.2.2.2.2.2) (·.1.2.2.2.1) _
       (fun _ _ _ step => QuietStep.voluntaryExit step) exits ok)
+
+/-- From PQ, the voluntary exit requests of a payload record nothing. -/
+theorem reservedReplay_voluntaryExitRequests (x : ForkedBeaconState preset) (high : Nat)
+    (rounding : Nat → Nat) {fork : Fork} (electra : .pectra ≤ fork) (pq : .pq ≤ fork)
+    {s t : BeaconState preset fork} (requests : List VoluntaryExitRequest)
+    (ok : requests.foldlM (processVoluntaryExitRequest config · pq ·) s = .ok t) :
+    OperationReplay (config := config) (checks := checks) x high rounding electra s t [] [] :=
+  operationReplay_quiet (foldlM_framePath _ requests ok fun _ _ _ _ eq => .exitRequest pq eq)
+    (foldlM_step (QuietStep electra) (fun _ => .refl) .trans (·.1.2.2.2.2.2.2) (·.1.2.2.2.1) _
+      (fun _ _ _ step => QuietStep.voluntaryExitRequest step) requests ok)
 
 /-- The withdrawal requests of a block record nothing. -/
 theorem reservedReplay_withdrawalRequests :

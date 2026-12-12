@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Consensus.Proofs.DirectSafety.Apriori.Contracts.Cohorts
+import EthLib.Consensus.Proofs.Transition.EpochReads
 
 /-!
 # The producer statements
@@ -167,11 +168,11 @@ theorem funded_le_ceiling_initial {x : ForkedBeaconState preset} {high : Nat}
   funded_le_ceiling_initialWith electra false
 private theorem reference_le_ceiling_initial
     (shared : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g) (electra : .pectra ≤ x.fork)
-    (gloas : Bool) :
+    (genesis : Genesis (config := config) (checks := checks) g)
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys) (electra : .pectra ≤ x.fork) (gloas : Bool) :
     referenceStake x ≤ stakeCeilingAtWith config gloas x high 0 :=
   (funding_active_le x (run_justified_separated shared genesis).1.registryIndexable
-    (shared.pubkeysDistinct genesis)).trans
+    (shared.pubkeysDistinct_of_keys genesis keys)).trans
     (funded_le_ceiling_initialWith electra gloas)
 /-- The floor never rises along the window, with or without Gloas. -/
 theorem floor_le_initialWith (gloas : Bool) (x : ForkedBeaconState preset) (high t : Nat) :
@@ -183,21 +184,27 @@ theorem floor_le_initialWith (gloas : Bool) (x : ForkedBeaconState preset) (high
 theorem floor_le_initial (x : ForkedBeaconState preset) (high t : Nat) :
     stakeFloorAt config x high t ≤ stakeFloorAt config x high 0 :=
   floor_le_initialWith false x high t
-/-- From Electra, the floor is at most the ceiling at each epoch, with or without Gloas. -/
+/-- From Electra, the floor is at most the ceiling at each epoch, with or without Gloas.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes. -/
 theorem floor_le_ceilingWith
     (shared : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g) (electra : .pectra ≤ x.fork)
-    (gloas : Bool) (t : Nat) :
+    (genesis : Genesis (config := config) (checks := checks) g)
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys)
+    (electra : .pectra ≤ x.fork) (gloas : Bool) (t : Nat) :
     stakeFloorAtWith config gloas x high t ≤ stakeCeilingAtWith config gloas x high t :=
   (floor_le_initialWith gloas x high t).trans ((floor_initial_le_referenceWith gloas x high).trans
-    ((reference_le_ceiling_initial shared genesis electra gloas).trans
+    ((reference_le_ceiling_initial shared genesis keys electra gloas).trans
       (ceilingAtWith_mono electra gloas high (Nat.zero_le t))))
 theorem floor_le_ceiling
     (shared : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g) (electra : .pectra ≤ x.fork)
-    (t : Nat) :
+    (genesis : Genesis (config := config) (checks := checks) g) (beforePq : x.fork < .pq)
+    (electra : .pectra ≤ x.fork) (t : Nat) :
     stakeFloorAt config x high t ≤ stakeCeilingAt config x high t :=
-  floor_le_ceilingWith shared genesis electra false t
+  floor_le_ceilingWith shared genesis (shared.not_legacyKeyCollision_of_lt_pq beforePq)
+    electra false t
 theorem total_same_epoch {x y : ForkedBeaconState preset}
     (tail : Run config checks x y) (_electra : .pectra ≤ x.fork)
     (indexable : x.state.RegistryIndexable)
@@ -208,7 +215,8 @@ theorem total_same_epoch {x y : ForkedBeaconState preset}
       i.toNat < x.state.validators.data.size := fun i member =>
     lt_size_of_mem_getActiveValidatorIndices member
   have weights := run_same_epoch_effective tail same
-  have active := (activeKept_of_chainSteps tail.chainSteps).getActiveValidatorIndices_eq
+  have active := (activeKept_of_chainSteps tail.chainSteps
+    (tail.within_of_same_epoch same)).getActiveValidatorIndices_eq
     (getCurrentEpoch_le_activityFixedEpoch x.state)
   have totalValue := (getTotalBalance_ok_iff_stake.mp (getTotalActiveBalance_ok computed)).2.2
   have equal : (∑ i ∈ (getActiveValidatorIndices x.state (getCurrentEpoch x.state)).toFinset,
@@ -227,10 +235,15 @@ theorem total_same_epoch {x y : ForkedBeaconState preset}
   have amounts : total = initial := UInt64.toNat_inj.mp values
   simpa only [amounts] using initialOk
 
-/-- The increment is at most the active stake at a guarded start, with or without Gloas. -/
+/-- The increment is at most the active stake at a guarded start, with or without Gloas.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes. -/
 theorem increment_le_referenceWith
     (shared : Run config checks g x)
     (genesis : Genesis (config := config) (checks := checks) g)
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     (aligned : MaxEffectiveBalancesAligned preset) {gloas : Bool}
     (guard : aprioriGuardAtWith config gloas x high) :
     preset.EFFECTIVE_BALANCE_INCREMENT.toNat ≤ referenceStake x := by
@@ -238,7 +251,7 @@ theorem increment_le_referenceWith
     exact guard.2.2.2.2.2.2.2.2.2.2.2.1 0 (by omega)
   have positiveStake : 0 < referenceStake x :=
     positiveFloor.trans_le (floor_initial_le_referenceWith gloas x high)
-  have unique := (shared.pubkeysDistinct genesis)
+  have unique := shared.pubkeysDistinct_of_keys genesis keys
   have inside : ∀ i ∈ getActiveValidatorIndices x.state (getCurrentEpoch x.state),
       i.toNat < x.state.validators.data.size := fun i member =>
     lt_size_of_mem_getActiveValidatorIndices member
@@ -262,35 +275,43 @@ theorem increment_le_referenceWith
 
 theorem increment_le_reference
     (shared : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g)
+    (genesis : Genesis (config := config) (checks := checks) g) (beforePq : x.fork < .pq)
     (aligned : MaxEffectiveBalancesAligned preset)
     (guard : aprioriGuardAt config x high) :
     preset.EFFECTIVE_BALANCE_INCREMENT.toNat ≤ referenceStake x :=
-  increment_le_referenceWith shared genesis aligned guard
+  increment_le_referenceWith shared genesis (shared.not_legacyKeyCollision_of_lt_pq beforePq)
+    aligned guard
 
-/-- From Electra, the increment is at most the first ceiling, with or without Gloas. -/
+/-- From Electra, the increment is at most the first ceiling, with or without Gloas.
+
+It assumes that no two keys of the run derive one legacy key at the upgrade to PQ.
+
+Such a pair would be a collision of SHAKE256 at 36 bytes. -/
 theorem ceiling_unit_of_guardWith
     (shared : Run config checks g x)
     (genesis : Genesis (config := config) (checks := checks) g)
+    (keys : ¬ LegacyKeyCollision shared.legacyKeys)
     (aligned : MaxEffectiveBalancesAligned preset) (electra : .pectra ≤ x.fork) {gloas : Bool}
     (guard : aprioriGuardAtWith config gloas x high) :
     preset.EFFECTIVE_BALANCE_INCREMENT.toNat ≤ stakeCeilingAtWith config gloas x high 0 :=
-  (increment_le_referenceWith shared genesis aligned guard).trans
-    (reference_le_ceiling_initial shared genesis electra gloas)
+  (increment_le_referenceWith shared genesis keys aligned guard).trans
+    (reference_le_ceiling_initial shared genesis keys electra gloas)
 
 theorem ceiling_unit_of_guard
     (shared : Run config checks g x)
-    (genesis : Genesis (config := config) (checks := checks) g)
+    (genesis : Genesis (config := config) (checks := checks) g) (beforePq : x.fork < .pq)
     (aligned : MaxEffectiveBalancesAligned preset) (electra : .pectra ≤ x.fork)
     (guard : aprioriGuardAt config x high) :
     preset.EFFECTIVE_BALANCE_INCREMENT.toNat ≤ stakeCeilingAt config x high 0 :=
-  ceiling_unit_of_guardWith shared genesis aligned electra guard
+  ceiling_unit_of_guardWith shared genesis (shared.not_legacyKeyCollision_of_lt_pq beforePq)
+    aligned electra guard
 def retainedFundingPotential {fork : Fork} (x : ForkedBeaconState preset)
     (s : BeaconState preset fork) (queue : List PendingConsolidation) (cutoff : Epoch) : Nat :=
   ∑ i ∈ Finset.range s.validators.data.size,
     (s.validators.data[i]?.map fun v =>
       if isActiveValidator v (getCurrentEpoch s) ||
-          decide (getCurrentEpoch s < v.activationEpoch) ||
+          (decide (getCurrentEpoch s < v.activationEpoch) &&
+            decide (getCurrentEpoch s < v.exitEpoch)) ||
           queue.any (fun c => c.sourceIndex.toNat == i) ||
           ((x.state.validators.data[i]?).any (fun old =>
             isActiveValidator old (getCurrentEpoch x.state) && !old.slashed) &&
@@ -326,7 +347,8 @@ theorem retainedFundingPotential_cutoff_mono {fork : Fork}
     split
     · rename_i supported
       have prior : (isActiveValidator v (getCurrentEpoch s) ||
-          decide (getCurrentEpoch s < v.activationEpoch) ||
+          (decide (getCurrentEpoch s < v.activationEpoch) &&
+            decide (getCurrentEpoch s < v.exitEpoch)) ||
           queue.any (fun c => c.sourceIndex.toNat == i) ||
           ((x.state.validators.data[i]?).any (fun old =>
             isActiveValidator old (getCurrentEpoch x.state) && !old.slashed) &&
@@ -350,7 +372,8 @@ theorem retainedFundingPotential_eligible_le {fork' fork : Fork}
       isEligibleValidator (getPreviousEpoch z) w = .ok true →
       ∃ v, s.validators.data[i]? = some v ∧
         (isActiveValidator v (getCurrentEpoch s) ||
-          decide (getCurrentEpoch s < v.activationEpoch) ||
+          (decide (getCurrentEpoch s < v.activationEpoch) &&
+            decide (getCurrentEpoch s < v.exitEpoch)) ||
           queue.any (fun c => c.sourceIndex.toNat == i) ||
           ((x.state.validators.data[i]?).any (fun old =>
             isActiveValidator old (getCurrentEpoch x.state) && !old.slashed) &&
@@ -457,13 +480,15 @@ theorem retainedFundingPotential_change {fork : Fork}
     (support : ∀ i v w, s.validators.data[i]? = some v →
       t.validators.data[i]? = some w →
       (isActiveValidator w (getCurrentEpoch t) ||
-        decide (getCurrentEpoch t < w.activationEpoch) ||
+        (decide (getCurrentEpoch t < w.activationEpoch) &&
+          decide (getCurrentEpoch t < w.exitEpoch)) ||
         queue.any (fun c => c.sourceIndex.toNat == i) ||
         ((x.state.validators.data[i]?).any (fun old =>
           isActiveValidator old (getCurrentEpoch x.state) && !old.slashed) &&
             decide (cutoff < w.withdrawableEpoch))) = true →
       (isActiveValidator v (getCurrentEpoch s) ||
-        decide (getCurrentEpoch s < v.activationEpoch) ||
+        (decide (getCurrentEpoch s < v.activationEpoch) &&
+          decide (getCurrentEpoch s < v.exitEpoch)) ||
         beforeQueue.any (fun c => c.sourceIndex.toNat == i) ||
         ((x.state.validators.data[i]?).any (fun old =>
           isActiveValidator old (getCurrentEpoch x.state) && !old.slashed) &&
@@ -724,7 +749,8 @@ theorem NewCohortCuts.allocation_electra_of_ceilingWith {gloas : Bool}
     (twoSlots : 2 ≤ preset.SLOTS_PER_EPOCH.toNat)
     (unit : preset.EFFECTIVE_BALANCE_INCREMENT.toNat ≤ stakeCeilingAtWith config gloas x high 0)
     (others : ∀ {u : ForkedBeaconState preset} (head : Run config checks x u),
-      (gloas = false → u.fork < .glamsterdam) → (getCurrentEpoch u.state).toNat ≤ high + 1 →
+      (gloas = false → u.fork < .glamsterdam) → PqUncrossed x.fork u.fork →
+        (getCurrentEpoch u.state).toNat ≤ high + 1 →
         ∀ found, head.balanceEvents high = .ok found → (found.map otherCredit).sum ≤
           whistleblowerAllowanceWith preset config gloas (referenceCount x)
             (scheduledActivationCount x) (unassignedPreStake x) (fundingCarry x)
@@ -756,9 +782,9 @@ theorem NewCohortCuts.allocation_electra_of_ceilingWith {gloas : Bool}
         (∀ i, allocation.partialDebit i =
           ((parts i).map (floorPartialDebit (UInt64.ofNat i))).sum) := by
   have support := supported
-  obtain ⟨genesis, _parameters, _caps, aligned, flag, endpoint, guard, _⟩ := supported
+  obtain ⟨genesis, _parameters, _caps, aligned, flag, endpoint, guard, _, pq⟩ := supported
   obtain ⟨parts, reads, joint⟩ := cohort.ledger_budget_of_ceilingWith shared genesis electra gloas
-    flag unique endpoint guard aligned unit others floor replayed
+    flag pq unique endpoint guard aligned unit others floor replayed
   obtain ⟨allocation, same, debit, partials⟩ := cohort.allocation_electra_of_replay shared tail
     support ledger unique electra twoSlots replayed penalties parts reads joint owned tokens
       selected
@@ -800,7 +826,7 @@ theorem NewCohortCuts.allocation_electra_of_ceiling
           ((parts i).map (floorPartialDebit (UInt64.ofNat i))).sum) := by
   obtain ⟨parts, reads, allocation, same, debit, partials⟩ :=
     cohort.allocation_electra_of_ceilingWith shared tail supported.toWith ledger unique electra
-      twoSlots unit (fun head flag => others head (flag rfl))
+      twoSlots unit (fun head flag _ => others head (flag rfl))
       (fun path _ flag => floor path (flag rfl)) replayed
       (producer shared tail high supported twoSlots events replayed) owned tokens selected
   exact ⟨parts, reads, allocation, same, debit, partials⟩
@@ -856,13 +882,15 @@ def CommonLedger : Prop := ∀ (shared : Run config checks g x) (tail : Run conf
 
 It assumes that with the Gloas flag `gloas` off the branch ends before Gloas.
 
-It assumes that from Gloas the registry at its end has at most `2^40` keys. -/
+It assumes that from Gloas the registry at its end has at most `2^40` keys.
+
+It assumes that the branch meets the PQ guard. -/
 def DerivedProducerWith (gloas : Bool) : Prop :=
-  ∀ (_shared : Run config checks g x) (tail : Run config checks x y),
+  ∀ (shared : Run config checks g x) (tail : Run config checks x y),
   Genesis (config := config) (checks := checks) g → Parameters preset → CapOrder preset →
   MaxEffectiveBalancesAligned preset → 2 ≤ preset.SLOTS_PER_EPOCH.toNat →
   (gloas = false → y.fork < .glamsterdam) →
-  (.glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) → ∀ high,
+  (.glamsterdam ≤ y.fork → y.state.validators.data.size ≤ 2 ^ 40) → PqGuard shared tail → ∀ high,
     (getCurrentEpoch x.state).toNat ≤ high + 1 → aprioriGuardAtWith config gloas x high →
     derivedDrift high tail ≤ driftWith (config := config) gloas x high
 /-- The common ledger of a supported branch, at every cutoff that its end does not reach.
@@ -880,17 +908,31 @@ def ReducedIdentity (x y : ForkedBeaconState preset) (c : Finset BLSPubkey) : Pr
       stateDrift x y
 end RunContracts
 
+/-- The keys that exit before both selected calls are absent from the keys those calls read.
+
+Neither branch may cross into PQ, whose upgrade rewrites the key of every validator.
+
+No two keys of the shared run may derive one legacy key at that upgrade. -/
 def CachedAbsenceProducer : Prop := ∀ {g x a b : ForkedBeaconState preset}
   (shared : Run config checks g x) (left : Run config checks x a) (right : Run config checks x b),
   Genesis (config := config) (checks := checks) g → Parameters preset →
+  PqUncrossed x.fork a.fork → PqUncrossed x.fork b.fork → ¬ LegacyKeyCollision shared.legacyKeys →
   ∀ one two : EitherCall (shared.append left) (shared.append right),
   (getCurrentEpoch x.state).toNat < min one.targetEpoch two.targetEpoch →
   exitedBefore x (min one.targetEpoch two.targetEpoch) ∩ recentKeys one.state.state = ∅ ∧
     exitedBefore x (min one.targetEpoch two.targetEpoch) ∩ recentKeys two.state.state = ∅
 
+/-- Two conflicting finalized checkpoints give accountable stake or hash evidence.
+
+They transfer the reduced unslashed stake to accountable keys.
+
+Or they yield hash evidence.
+
+Both runs must end before PQ, whose upgrade rewrites the key of every validator. -/
 def ReducedTransferProducer : Prop := ∀ {g x a b : ForkedBeaconState preset}
   (shared : Run config checks g x) (left : Run config checks x a) (right : Run config checks x b),
   Parameters preset → Genesis (config := config) (checks := checks) g →
+  a.fork < .pq → b.fork < .pq →
   EnoughStake (shared.append left) b.state.finalizedCheckpoint.epoch.toNat →
   EnoughStake (shared.append right) b.state.finalizedCheckpoint.epoch.toNat →
   a.state.finalizedCheckpoint.epoch ≤ b.state.finalizedCheckpoint.epoch →

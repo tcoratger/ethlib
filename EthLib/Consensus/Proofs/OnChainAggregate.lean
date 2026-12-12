@@ -20,7 +20,7 @@ Each network aggregate names one committee, with one bit per member of it.
 
 The committees differ; with bounds on the state, no validator attests in two of the aggregates.
 
-When each passes the indexed check at a state, so does that attestation.
+Before PQ, when each passes the indexed check at a state, so does that attestation.
 
 When each passes the committee check at a state, so does that attestation.
 
@@ -33,7 +33,7 @@ namespace EthLib.Consensus
 
 open Base Cryptography.Bls
 
-variable {preset : Preset} {fork : Base.Fork} {state : BeaconState preset fork}
+variable {preset : Preset} {config : Config} {fork : Base.Fork} {state : BeaconState preset fork}
 
 /-! ## The attesters of a block of bits -/
 
@@ -46,14 +46,15 @@ private theorem committeesAttestersOf_blocks {slot : Slot} {active : Array Valid
     {shuffled : Array UInt64}
     (shuffleOk : attesterShuffle state (computeEpochAtSlot preset slot) = .ok (active, shuffled))
     {bits : Array Bool} (blocks : List (CommitteeIndex × Array Bool))
-    (good : ∀ block ∈ blocks, ∃ committee, getBeaconCommittee state slot block.1 = .ok committee ∧
+    (good : ∀ block ∈ blocks, ∃ committee,
+      getBeaconCommittee config state slot block.1 = .ok committee ∧
       block.2.size = committee.size)
     {before : List Bool} (split : bits.toList = before ++ blocks.flatMap (·.2.toList)) :
     ∃ attesters, committeesAttestersOf preset slot bits
-        (getCommitteeCountPerSlot state (computeEpochAtSlot preset slot)) active shuffled
+        (getCommitteeCountPerSlot config state (computeEpochAtSlot preset slot)) active shuffled
         (blocks.map (·.1)) before.length = .ok attesters ∧
       ∀ index, index ∈ attesters ↔ ∃ block ∈ blocks, ∃ committee here,
-        getBeaconCommittee state slot block.1 = .ok committee ∧
+        getBeaconCommittee config state slot block.1 = .ok committee ∧
         committeeAttesters block.2 0 committee = .ok here ∧ index ∈ here := by
   induction blocks generalizing before with
   | nil => exact ⟨[], rfl, by simp⟩
@@ -93,10 +94,11 @@ private theorem mem_getAttestingIndices_of_single (electra : .pectra ≤ fork)
     (shuffleOk : attesterShuffle state (computeEpochAtSlot preset attestation.data.slot) =
       .ok (active, shuffled))
     (named : getCommitteeIndices (attestation.committeeBits electra) = [index])
-    {indices : List ValidatorIndex} (computed : getAttestingIndices state attestation = .ok indices)
+    {indices : List ValidatorIndex}
+    (computed : getAttestingIndices config state attestation = .ok indices)
     (validator : ValidatorIndex) :
     validator ∈ indices ↔ ∃ committee here,
-      getBeaconCommittee state attestation.data.slot index = .ok committee ∧
+      getBeaconCommittee config state attestation.data.slot index = .ok committee ∧
       committeeAttesters attestation.aggregationBits.bits 0 committee = .ok here ∧
       validator ∈ here := by
   rw [getAttestingIndices_of_attesterShuffle shuffleOk] at computed
@@ -199,9 +201,12 @@ The network aggregates share one data.
 
 Each names one committee, with one bit per member, and passes the check.
 
-Their committees differ, and no validator attests in two of them. -/
-theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
-    {electra : .pectra ≤ fork} {networkAggregates : List (Attestation preset fork)}
+Their committees differ, and no validator attests in two of them.
+
+It holds before PQ, while attestations carry a BLS signature. -/
+theorem isValidIndexedAttestation_of_computeOnChainAggregate
+    {electra : .pectra ≤ fork} (before : fork < .pq)
+    {networkAggregates : List (Attestation preset fork)}
     {signers : List (List ValidatorIndex)} {data : AttestationData}
     {attestation : Attestation preset fork}
     -- The network aggregates share one data.
@@ -209,7 +214,7 @@ theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
     -- Each network aggregate names one committee, with one bit per member, at this state.
     (single : ∀ aggregate ∈ networkAggregates, ∃ index committee,
       getCommitteeIndices (aggregate.committeeBits electra) = [index] ∧
-      getBeaconCommittee state data.slot index = .ok committee ∧
+      getBeaconCommittee config state data.slot index = .ok committee ∧
       aggregate.aggregationBits.bits.size = committee.size)
     -- Their committees differ.
     (distinct :
@@ -217,27 +222,28 @@ theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
         getCommitteeIndices (aggregate.committeeBits electra)).Nodup)
     -- Each passes the indexed check at the state.
     (valid : ∀ aggregate ∈ networkAggregates, ∃ indexed,
-      getIndexedAttestation state aggregate = .ok indexed ∧
+      getIndexedAttestation config state aggregate (.absent before) = .ok indexed ∧
       isValidIndexedAttestation config .bls state indexed = .ok true)
     -- The attesters of each, at the state.
     (attesters : List.Forall₂ (fun aggregate indices =>
-      getAttestingIndices state aggregate = .ok indices) networkAggregates signers)
+      getAttestingIndices config state aggregate = .ok indices) networkAggregates signers)
     -- No validator attests in two of them.
     (disjoint : signers.flatten.Nodup)
     (joined : computeOnChainAggregate electra networkAggregates = .ok (some attestation)) :
-    ∃ indexed, getIndexedAttestation state attestation = .ok indexed ∧
+    ∃ indexed, getIndexedAttestation config state attestation (.absent before) = .ok indexed ∧
       isValidIndexedAttestation config .bls state indexed = .ok true := by
   classical
   -- The attesters and the registered key of each validator, read from the state.
   let indicesOf : Attestation preset fork → List ValidatorIndex := fun aggregate =>
-    match getAttestingIndices state aggregate with
+    match getAttestingIndices config state aggregate with
     | .ok indices => indices
     | .error _ => []
   let pubkeyOf : ValidatorIndex → BLSPubkey := fun index =>
     match getValidator state index with
     | .ok validator => validator.pubkey
     | .error _ => default
-  have indicesOfEq : ∀ {aggregate indices}, getAttestingIndices state aggregate = .ok indices →
+  have indicesOfEq : ∀ {aggregate indices},
+      getAttestingIndices config state aggregate = .ok indices →
       indicesOf aggregate = indices := fun computed => by simp only [indicesOf, computed]
   have signersEq : signers = networkAggregates.map indicesOf :=
     (map_eq_of_forall₂ (List.Forall₂.flip
@@ -248,16 +254,16 @@ theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
   obtain ⟨root, rooted⟩ :=
     computeSigningRoot_total data (Serialization.Ssz.SszType.AlwaysSized.sized _) domain
   have network : ∀ aggregate ∈ networkAggregates,
-      getAttestingIndices state aggregate = .ok (indicesOf aggregate) ∧
+      getAttestingIndices config state aggregate = .ok (indicesOf aggregate) ∧
       indicesOf aggregate ≠ [] ∧
       (∀ index ∈ indicesOf aggregate, ∃ validator,
         getValidator state index = .ok validator ∧ validator.pubkey = pubkeyOf index) ∧
       Signatures.fastAggregateVerify ((indicesOf aggregate).map pubkeyOf).toArray
-        (Base.bytesOfVector root) aggregate.signature = true := by
+        (Base.bytesOfVector root) (aggregate.signature before) = true := by
     intro aggregate member
     obtain ⟨indexed, indexedOk, checked⟩ := valid aggregate member
     obtain ⟨indices, pubkeys, domain', root', computed, nonempty, keyed, domained', rooted',
-      verifies⟩ := fastAggregateVerify_of_isValidIndexedAttestation indexedOk checked
+      verifies⟩ := fastAggregateVerify_of_isValidIndexedAttestation before indexedOk checked
     rw [sameData aggregate member, domained, Except.ok.injEq] at domained'
     subst domained'
     rw [sameData aggregate member, rooted, Except.ok.injEq] at rooted'
@@ -271,8 +277,9 @@ theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
     obtain ⟨pubkey, -, validator, found, -⟩ := exists_mem_of_forall₂ keyed inside
     exact ⟨validator, found, by simp only [pubkeyOf, found]⟩
   -- The proposer sorts the aggregates by their committee.
-  obtain ⟨ordered, permuted, sorted, heads, bitsEq, signedEq, apart, first, firstHead, firstData⟩ :=
+  obtain ⟨ordered, permuted, sorted, heads, bitsEq, signs, first, firstHead, firstData⟩ :=
     computeOnChainAggregate_spec joined
+  obtain ⟨signedEq, apart⟩ := signs before
   have inNetwork : ∀ keyed ∈ ordered, keyed.2 ∈ networkAggregates :=
     fun keyed member => permuted.mem_iff.mp (List.mem_map_of_mem member)
   -- Each sorted aggregate names its key alone, and the aggregate names the keys in order.
@@ -301,7 +308,7 @@ theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
       rw [named keyed keyedMember, List.cons.injEq] at one
       exact ⟨committee, one.1 ▸ committeeOk, sized⟩) split
   rw [List.map_map] at foundOk
-  have computed : getAttestingIndices state attestation = .ok (sortedSet found) := by
+  have computed : getAttestingIndices config state attestation = .ok (sortedSet found) := by
     rw [getAttestingIndices_of_attesterShuffle (attestationData ▸ shuffleOk)]
     unfold attestingIndicesOf
     rw [dite_eq_left electra, committeesEq, attestationData]
@@ -342,7 +349,7 @@ theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
   have verified : List.Forall₂ (fun keys signature =>
         Signatures.fastAggregateVerify keys.toArray (Base.bytesOfVector root) signature = true)
       (ordered.map fun keyed => (indicesOf keyed.2).map pubkeyOf)
-      (ordered.map fun keyed => keyed.2.signature) := by
+      (ordered.map fun keyed => keyed.2.signature before) := by
     refine List.forall₂_map_left_iff.mpr (List.forall₂_map_right_iff.mpr
       (List.forall₂_same.mpr fun keyed member => ?_))
     exact (network keyed.2 (inNetwork keyed member)).2.2.2
@@ -351,7 +358,7 @@ theorem isValidIndexedAttestation_of_computeOnChainAggregate {config : Config}
       (ordered.flatMap fun keyed => indicesOf keyed.2).map pubkeyOf := by
     simp [List.flatMap_def, Function.comp_def]
   rw [keysFlat] at verifies
-  refine isValidIndexedAttestation_of_fastAggregateVerify_pubkeys computed attestationData
+  refine isValidIndexedAttestation_of_fastAggregateVerify_pubkeys before computed attestationData
     reordered ?_ (fun validator inside => ?_) domained rooted verifies
   · -- The first network aggregate has an attester.
     intro empty
@@ -372,7 +379,7 @@ theorem nodup_flatten_of_distinct_committees {electra : .pectra ≤ fork}
     (within : state.RegistryWithinLimit)
     -- The active validators of the epoch of the slot, times its committees, fit in 64 bits.
     (fits : (getActiveValidatorIndices state (computeEpochAtSlot preset data.slot)).length *
-      ((getCommitteeCountPerSlot state (computeEpochAtSlot preset data.slot)).toNat *
+      ((getCommitteeCountPerSlot config state (computeEpochAtSlot preset data.slot)).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64)
     -- The network aggregates share one data.
     (sameData : ∀ aggregate ∈ networkAggregates, aggregate.data = data)
@@ -380,19 +387,19 @@ theorem nodup_flatten_of_distinct_committees {electra : .pectra ≤ fork}
     (slotEpoch : data.target.epoch = computeEpochAtSlot preset data.slot)
     -- Each passes the committee check at the state.
     (checked : ∀ aggregate ∈ networkAggregates,
-      checkAttestationCommittees state aggregate = .ok ())
+      checkAttestationCommittees config state aggregate = .ok ())
     -- Their committees differ.
     (distinct :
       (networkAggregates.flatMap fun aggregate =>
         getCommitteeIndices (aggregate.committeeBits electra)).Nodup)
     -- The attesters of each, at the state.
     (attesters : List.Forall₂ (fun aggregate indices =>
-      getAttestingIndices state aggregate = .ok indices) networkAggregates signers) :
+      getAttestingIndices config state aggregate = .ok indices) networkAggregates signers) :
     signers.flatten.Nodup := by
   -- Each committee that one of them names is below the count of committees of the slot.
   have below : ∀ aggregate ∈ networkAggregates,
       ∀ index ∈ getCommitteeIndices (aggregate.committeeBits electra),
-        index < getCommitteeCountPerSlot state (computeEpochAtSlot preset data.slot) := by
+        index < getCommitteeCountPerSlot config state (computeEpochAtSlot preset data.slot) := by
     intro aggregate member index named
     have bound := lt_getCommitteeCountPerSlot_of_checkAttestationCommittees
       (checked aggregate member) (index := index) (by rw [dite_eq_left electra]; exact named)
@@ -443,10 +450,10 @@ theorem checkAttestationCommittees_of_computeOnChainAggregate {electra : .pectra
         getCommitteeIndices (aggregate.committeeBits electra)).Nodup)
     -- Each passes the committee check at the state.
     (checked : ∀ aggregate ∈ networkAggregates,
-      checkAttestationCommittees state aggregate = .ok ())
+      checkAttestationCommittees config state aggregate = .ok ())
     (joined : computeOnChainAggregate electra networkAggregates = .ok (some attestation)) :
-    checkAttestationCommittees state attestation = .ok () := by
-  obtain ⟨ordered, permuted, sorted, heads, bitsEq, -, -, first, firstHead, firstData⟩ :=
+    checkAttestationCommittees config state attestation = .ok () := by
+  obtain ⟨ordered, permuted, sorted, heads, bitsEq, -, first, firstHead, firstData⟩ :=
     computeOnChainAggregate_spec joined
   have inNetwork : ∀ keyed ∈ ordered, keyed.2 ∈ networkAggregates :=
     fun keyed member => permuted.mem_iff.mp (List.mem_map_of_mem member)
@@ -458,7 +465,7 @@ theorem checkAttestationCommittees_of_computeOnChainAggregate {electra : .pectra
   -- Each sorted aggregate passes the index check, and the walk over its own committee alone.
   have each : ∀ keyed ∈ ordered,
       (if .glamsterdam ≤ fork then data.index < 2 else data.index = 0) ∧
-      attestationCommitteesSize state data keyed.2.aggregationBits.bits [keyed.1] 0 =
+      attestationCommitteesSize config state data keyed.2.aggregationBits.bits fork [keyed.1] 0 =
         .ok keyed.2.aggregationBits.bits.size := by
     intro keyed member
     have passed := (checkAttestationCommittees_eq_ok_iff_of_electra electra).mp
@@ -481,21 +488,23 @@ theorem checkAttestationCommittees_of_computeOnChainAggregate {electra : .pectra
 
 /-- From Electra, an aggregate that passes its checks in one committee passes the committee check.
 
-Its data index is allowed for the fork. -/
+Its data index is allowed for the fork.
+
+It holds before PQ, where gossip checks an aggregate this way. -/
 theorem AggregateChecksPass.checkAttestationCommittees (electra : .pectra ≤ fork)
-    {config : Config} {checks : SignatureChecks} {aggregate : Attestation preset fork}
+    {before : fork < .pq} {checks : SignatureChecks} {aggregate : Attestation preset fork}
     {index : CommitteeIndex}
     -- The data index is allowed for the fork.
     (validIndex : isValidDataIndex fork aggregate.data.index = true)
     -- The committee bits name that one committee.
     (one : getCommitteeIndices (aggregate.committeeBits electra) = [index])
-    (pass : AggregateChecksPass config checks state aggregate index) :
-    checkAttestationCommittees state aggregate = .ok () := by
+    (pass : AggregateChecksPass config checks before state aggregate index) :
+    checkAttestationCommittees config state aggregate = .ok () := by
   obtain ⟨committee, committeeOk, sized⟩ := pass.sized
   obtain ⟨participants, participantsOk, nonempty⟩ := pass.attested
   -- The committee is read from the shuffle of the epoch of the slot, which checked the count.
   obtain ⟨active, shuffled, shuffleOk⟩ := attesterShuffle_ok_of_getBeaconCommittee committeeOk
-  have countOk := getCommitteeCountPerSlotChecked_of_attesterShuffle shuffleOk
+  have countOk := getCommitteeCountPerSlotChecked_of_attesterShuffle (config := config) shuffleOk
   rw [← pass.slotEpoch] at countOk
   -- The committee alone has the participants as its attesters, so it has one.
   obtain ⟨attesters, attestersOk⟩ := committeeAttesters_ok sized
@@ -521,21 +530,29 @@ theorem AggregateChecksPass.checkAttestationCommittees (electra : .pectra ≤ fo
 /-- The active validators of an aggregate that passes its checks, times its committees, fit 64 bits.
 
 It holds when the preset allows fewer than `2^24` committees in an epoch. -/
-theorem AggregateChecksPass.length_mul_lt {config : Config} {checks : SignatureChecks}
+theorem AggregateChecksPass.length_mul_lt {before : fork < .pq} {checks : SignatureChecks}
     {aggregate : Attestation preset fork} {index : CommitteeIndex}
     -- The preset allows fewer than `2^24` committees in an epoch.
     (small : (max 1 preset.MAX_COMMITTEES_PER_SLOT).toNat * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 24)
-    (pass : AggregateChecksPass config checks state aggregate index) :
+    (pass : AggregateChecksPass config checks before state aggregate index) :
     (getActiveValidatorIndices state (computeEpochAtSlot preset aggregate.data.slot)).length *
-      ((getCommitteeCountPerSlot state (computeEpochAtSlot preset aggregate.data.slot)).toNat *
+      ((getCommitteeCountPerSlot config state
+          (computeEpochAtSlot preset aggregate.data.slot)).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64 := by
   -- The shuffle that the committee is cut from has at most `2^40` active validators.
   obtain ⟨committee, committeeOk, -⟩ := pass.sized
   obtain ⟨active, shuffled, shuffleOk⟩ := attesterShuffle_ok_of_getBeaconCommittee committeeOk
   have few := length_getActiveValidatorIndices_le_of_attesterShuffle shuffleOk
   -- Each slot has at most the preset's committees.
-  have perSlot := UInt64.le_iff_toNat_le.mp
-    (getCommitteeCountPerSlot_le state (computeEpochAtSlot preset aggregate.data.slot))
+  have perSlot : (getCommitteeCountPerSlot config state
+      (computeEpochAtSlot preset aggregate.data.slot)).toNat ≤
+      (max 1 preset.MAX_COMMITTEES_PER_SLOT).toNat := by
+    apply UInt64.le_iff_toNat_le.mp
+    simp only [getCommitteeCountPerSlot, committeeCountOf,
+      show ¬Fork.pq ≤ fork from Nat.not_le.mpr before, ↓reduceIte, max, min]
+    repeat' split
+    all_goals simp_all [UInt64.le_iff_toNat_le]
+    omega
   calc _ ≤ 2 ^ 40 * ((max 1 preset.MAX_COMMITTEES_PER_SLOT).toNat * preset.SLOTS_PER_EPOCH.toNat) :=
         Nat.mul_le_mul few (Nat.mul_le_mul_right _ perSlot)
     _ < 2 ^ 40 * 2 ^ 24 := Nat.mul_lt_mul_of_pos_left small (by decide)
@@ -545,18 +562,20 @@ theorem AggregateChecksPass.length_mul_lt {config : Config} {checks : SignatureC
 
 Both hold at the state that gossip reads for their vote, when their committees differ.
 
-The checks are those of the committees and of the indexed form, with the BLS checks. -/
-theorem onChainAggregate_checks_of_gossip (electra : .pectra ≤ fork)
-    {config : Config} {signedAggregates : List (SignedAggregateAndProof preset fork)}
+The checks are those of the committees and of the indexed form, with the BLS checks.
+
+It holds before PQ, while attestations carry a BLS signature. -/
+theorem onChainAggregate_checks_of_gossip (electra : .pectra ≤ fork) (before : fork < .pq)
+    {signedAggregates : List (SignedAggregateAndProof preset fork)}
     {data : AttestationData} {attestation : Attestation preset fork}
     -- The signed aggregates share one data.
     (sameData : ∀ signed ∈ signedAggregates, signed.message.aggregate.data = data)
     -- Gossip accepts each of them, at a store whose state for their vote is the state.
-    (accepted : ∀ signed ∈ signedAggregates, ∃ (seen : Seen) (store : Store preset fork)
+    (accepted : ∀ signed ∈ signedAggregates, ∃ (seen : Seen) (store : Store preset)
       (statuses : PayloadStatuses) (currentTimeMs : UInt64),
       validateAggregateAndProof config .bls seen store statuses signed currentTimeMs =
         .ok .accept ∧
-      store.blockStateAtEpoch config .bls data.beaconBlockRoot data.target.epoch = .ok state)
+      store.blockStateAtEpoch config fork .bls data.beaconBlockRoot data.target.epoch = .ok state)
     -- From Gloas, the registry of that state is within its limit; before, its type bounds it.
     (within : .glamsterdam ≤ fork → state.RegistryWithinLimit)
     -- The preset allows fewer than `2^24` committees in an epoch, as mainnet and minimal do.
@@ -566,26 +585,26 @@ theorem onChainAggregate_checks_of_gossip (electra : .pectra ≤ fork)
         getCommitteeIndices (aggregate.committeeBits electra)).Nodup)
     (joined : computeOnChainAggregate electra (signedAggregates.map (·.message.aggregate)) =
       .ok (some attestation)) :
-    checkAttestationCommittees state attestation = .ok () ∧
-      ∃ indexed, getIndexedAttestation state attestation = .ok indexed ∧
+    checkAttestationCommittees config state attestation = .ok () ∧
+      ∃ indexed, getIndexedAttestation config state attestation (.absent before) = .ok indexed ∧
         isValidIndexedAttestation config .bls state indexed = .ok true := by
   -- Each network aggregate names one committee, and passes its checks at the state of the vote.
   have each : ∀ aggregate ∈ signedAggregates.map (·.message.aggregate),
       aggregate.data = data ∧ isValidDataIndex fork aggregate.data.index = true ∧
         ∃ index, getCommitteeIndices (aggregate.committeeBits electra) = [index] ∧
-          AggregateChecksPass config .bls state aggregate index := by
+          AggregateChecksPass config .bls before state aggregate index := by
     intro aggregate member
     obtain ⟨signed, signedMember, rfl⟩ := List.mem_map.mp member
     obtain ⟨_, _, _, _, acceptedOne, voteState⟩ := accepted signed signedMember
     obtain ⟨validIndex, index, one, inCommittee⟩ :=
       (validateAggregateAndProof_eq_accept_iff_of_electra electra).mp acceptedOne
-    obtain ⟨other, otherOk, pass⟩ := AggregateChecksPass.of_accept inCommittee
+    obtain ⟨other, otherOk, pass⟩ := AggregateChecksPass.of_accept before inCommittee
     -- Gossip reads the state of the vote, which is the state.
     rw [sameData signed signedMember, voteState, Except.ok.injEq] at otherOk
     subst otherOk
     exact ⟨sameData signed signedMember, validIndex, index, one, pass⟩
   have checked : ∀ aggregate ∈ signedAggregates.map (·.message.aggregate),
-      checkAttestationCommittees state aggregate = .ok () := by
+      checkAttestationCommittees config state aggregate = .ok () := by
     intro aggregate member
     obtain ⟨-, validIndex, index, one, pass⟩ := each aggregate member
     exact pass.checkAttestationCommittees electra validIndex one
@@ -593,7 +612,7 @@ theorem onChainAggregate_checks_of_gossip (electra : .pectra ≤ fork)
       aggregate.data = data := fun aggregate member => (each aggregate member).1
   have single : ∀ aggregate ∈ signedAggregates.map (·.message.aggregate),
       ∃ index committee, getCommitteeIndices (aggregate.committeeBits electra) = [index] ∧
-        getBeaconCommittee state data.slot index = .ok committee ∧
+        getBeaconCommittee config state data.slot index = .ok committee ∧
         aggregate.aggregationBits.bits.size = committee.size := by
     intro aggregate member
     obtain ⟨sameDataOf, -, index, one, pass⟩ := each aggregate member
@@ -601,10 +620,10 @@ theorem onChainAggregate_checks_of_gossip (electra : .pectra ≤ fork)
     exact ⟨index, committee, one, sameDataOf ▸ committeeOk, sized⟩
   -- The attesters of each network aggregate at the state.
   obtain ⟨signers, attesters⟩ : ∃ signers, List.Forall₂ (fun aggregate indices =>
-      getAttestingIndices state aggregate = .ok indices)
+      getAttestingIndices config state aggregate = .ok indices)
       (signedAggregates.map (·.message.aggregate)) signers := by
     refine ⟨(signedAggregates.map (·.message.aggregate)).map fun aggregate =>
-      match getAttestingIndices state aggregate with
+      match getAttestingIndices config state aggregate with
       | .ok indices => indices
       | .error _ => [], ?_⟩
     refine List.forall₂_map_right_iff.mpr (List.forall₂_same.mpr fun aggregate member => ?_)
@@ -631,7 +650,7 @@ theorem onChainAggregate_checks_of_gossip (electra : .pectra ≤ fork)
     (fun aggregate member => by
       obtain ⟨-, -, index, one, -⟩ := each aggregate member
       exact ⟨index, one⟩) distinct checked joined,
-    isValidIndexedAttestation_of_computeOnChainAggregate aggregatesData single distinct
+    isValidIndexedAttestation_of_computeOnChainAggregate before aggregatesData single distinct
       (fun aggregate member => ?_) attesters disjoint joined⟩
   obtain ⟨-, -, _, -, pass⟩ := each aggregate member
   exact pass.valid
@@ -645,19 +664,21 @@ The checks are those of the committees and of the indexed form, with the BLS che
 The state that gossip reads for the vote and the later state follow one common state by runs.
 
 The later state can be the one at which a block runs the attestation.
+
+It holds before PQ, while attestations carry a BLS signature.
 -/
 theorem onChainAggregate_checks_of_gossip_of_runKept (electra : .pectra ≤ fork)
-    {config : Config} {signedAggregates : List (SignedAggregateAndProof preset fork)}
+    (before : fork < .pq) {signedAggregates : List (SignedAggregateAndProof preset fork)}
     {data : AttestationData} {attestation : Attestation preset fork}
     {common block : BeaconState preset fork}
     -- The signed aggregates share one data.
     (sameData : ∀ signed ∈ signedAggregates, signed.message.aggregate.data = data)
     -- Gossip accepts each of them, at a store whose state for their vote is the vote state.
-    (accepted : ∀ signed ∈ signedAggregates, ∃ (seen : Seen) (store : Store preset fork)
+    (accepted : ∀ signed ∈ signedAggregates, ∃ (seen : Seen) (store : Store preset)
       (statuses : PayloadStatuses) (currentTimeMs : UInt64),
       validateAggregateAndProof config .bls seen store statuses signed currentTimeMs =
         .ok .accept ∧
-      store.blockStateAtEpoch config .bls data.beaconBlockRoot data.target.epoch = .ok state)
+      store.blockStateAtEpoch config fork .bls data.beaconBlockRoot data.target.epoch = .ok state)
     -- From Gloas, the registry of that state is within its limit; before, its type bounds it.
     (within : .glamsterdam ≤ fork → state.RegistryWithinLimit)
     -- The preset allows fewer than `2^24` committees in an epoch, as mainnet and minimal do.
@@ -683,13 +704,13 @@ theorem onChainAggregate_checks_of_gossip_of_runKept (electra : .pectra ≤ fork
       (computeEpochAtSlot preset data.slot).toNat + preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     (blockInRing : (getCurrentEpoch block).toNat + preset.MIN_SEED_LOOKAHEAD.toNat + 1 <
       (computeEpochAtSlot preset data.slot).toNat + preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat) :
-    checkAttestationCommittees block attestation = .ok () ∧
-      ∃ indexed, getIndexedAttestation block attestation = .ok indexed ∧
+    checkAttestationCommittees config block attestation = .ok () ∧
+      ∃ indexed, getIndexedAttestation config block attestation (.absent before) = .ok indexed ∧
         isValidIndexedAttestation config .bls block indexed = .ok true := by
-  obtain ⟨checked, valid⟩ := onChainAggregate_checks_of_gossip electra sameData accepted
+  obtain ⟨checked, valid⟩ := onChainAggregate_checks_of_gossip electra before sameData accepted
     within small distinct joined
   -- The attestation has the shared data, and gossip checked that its target is its slot's epoch.
-  obtain ⟨ordered, permuted, -, -, -, -, -, first, firstHead, firstData⟩ :=
+  obtain ⟨ordered, permuted, -, -, -, -, first, firstHead, firstData⟩ :=
     computeOnChainAggregate_spec joined
   obtain ⟨signed, signedMember, signedEq⟩ :=
     List.mem_map.mp (permuted.mem_iff.mp (List.mem_map_of_mem (List.mem_of_head? firstHead)))
@@ -698,7 +719,7 @@ theorem onChainAggregate_checks_of_gossip_of_runKept (electra : .pectra ≤ fork
   obtain ⟨_, _, _, _, acceptedOne, -⟩ := accepted signed signedMember
   obtain ⟨-, index, -, inCommittee⟩ :=
     (validateAggregateAndProof_eq_accept_iff_of_electra electra).mp acceptedOne
-  obtain ⟨_, -, pass⟩ := AggregateChecksPass.of_accept inCommittee
+  obtain ⟨_, -, pass⟩ := AggregateChecksPass.of_accept before inCommittee
   have slotEpoch : attestation.data.target.epoch =
       computeEpochAtSlot preset attestation.data.slot := by
     rw [attestationData, ← sameData signed signedMember]
@@ -709,7 +730,7 @@ theorem onChainAggregate_checks_of_gossip_of_runKept (electra : .pectra ≤ fork
     have := (computeEpochAtSlot preset data.slot).toNat_lt
     omega
   rw [← attestationData] at final fixed voteInRing blockInRing
-  exact voteRun.attestationChecks electra blockRun voteContext blockContext final fixed
+  exact voteRun.attestationChecks electra before blockRun voteContext blockContext final fixed
     voteInRing blockInRing slotEpoch checked valid
 
 end EthLib.Consensus
