@@ -9,6 +9,9 @@ Not yet released.
 
 ### Proof additions
 
+- In Lean, `Store.slotsUntil_of_ok` and `Store.slotsUntil_of_error` (new, `Consensus/Proofs/ForkChoice/Handlers.lean`) give how far the clock of the fork choice store is from a slot: the slot less the current slot, truncated at 0, or 0 without a current slot (port from the PQ branch).
+  The catch-up loop `tickToSlot` now reads `slotsUntil_of_ok` where it unfolded the count by hand.
+
 - In Lean, `OptimisticStore.Interleaved` (new, `Consensus/Proofs/ForkChoice/OptimisticInterleave.lean`) steps the optimistic store and the fork choice store of a node from Gloas, through imports of a new block into both stores, optimistic imports of a payload, new heads of the optimistic store, valid payloads, invalid payloads, and steps to any fork choice store with the same blocks and states, such as the store after a tick, an attestation or an envelope ([#6151](https://github.com/ethereum/EthLib/pull/6151), part of [#3636](https://github.com/ethereum/EthLib/issues/3636)).
   Its import of a block into the optimistic store is a choice of EthLib, which the optimistic sync guide does not give.
   Its optimistic import of a payload adds the root of the block, where the guide tracks the hash of the payload.
