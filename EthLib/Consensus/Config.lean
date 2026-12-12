@@ -10,13 +10,15 @@ public import EthLib.Networking.Gossip.Parameters
 
 A configuration fixes the values of one network, such as its genesis and the epochs of its forks.
 
-It holds each value under the name of its source, from Phase 0 to Heze.
+It holds each value under the name of its source, from Phase 0 to PQ.
 
 The values of Gloas come from EIP-7732, EIP-8061 and EIP-8261, in Last Call on 2026-11-03.
 
 They can change until the EIPs are final.
 
-The values of Heze come from EIP-7805, a Draft on 2026-11-03.
+EIP-8530, a Draft on 2026-12-05, fixes 16 attestation subnets.
+
+The other values of PQ are provisional.
 
 The parameters of the attestation subnets come from the networking layer, which reads them too.
 -/
@@ -43,7 +45,7 @@ structure GasLimitScheduleEntry where
   GAS_LIMIT : UInt64
   deriving DecidableEq, Repr
 
-/-- The values of a configuration, from Phase 0 to Heze. -/
+/-- The values of a configuration, from Phase 0 to PQ. -/
 structure Config extends Networking.Gossip.SubnetParameters where
   /-- The name of the preset that the configuration uses. -/
   PRESET_BASE : String
@@ -95,6 +97,10 @@ structure Config extends Networking.Gossip.SubnetParameters where
   HEZE_FORK_VERSION : Version
   /-- The first epoch of Heze. -/
   HEZE_FORK_EPOCH : Epoch
+  /-- The version of PQ. -/
+  PQ_FORK_VERSION : Version
+  /-- The first epoch of PQ. -/
+  PQ_FORK_EPOCH : Epoch
   /-- The length of a slot, in milliseconds. -/
   SLOT_DURATION_MS : UInt64
   /-- The expected time between two blocks of the deposit chain, in seconds. -/
@@ -133,16 +139,6 @@ structure Config extends Networking.Gossip.SubnetParameters where
   PAYLOAD_DUE_BPS : UInt64
   /-- From Gloas: the part of a slot, in basis points, at which a payload attestation is due. -/
   PAYLOAD_ATTESTATION_DUE_BPS : UInt64
-  /-- From Heze: the part of a slot, in basis points, after which a new inclusion list is untimely.
-
-  [EIP-7805][eip7805-validators] puts this deadline at 9 s.
-
-  A later list is still stored, marked untimely, and the check of fork choice leaves it out.
-
-  That is 7500 of a 12-second slot, the value of both configurations below.
-
-  [eip7805-validators]: https://github.com/ethereum/EIPs/blob/edba685d7f9a99910c0b5bb5d8c99ffd58e9f56d/EIPS/eip-7805.md#validators -/
-  INCLUSION_LIST_DUE_BPS : UInt64
   /-- From Altair: the inactivity score that a validator gains in each epoch that it misses. -/
   INACTIVITY_SCORE_BIAS : UInt64
   /-- From Altair: the most inactivity score that a validator loses in an epoch without a leak. -/
@@ -225,16 +221,6 @@ structure Config extends Networking.Gossip.SubnetParameters where
 
   The cheapest transaction of Glamsterdam uses 12,000 gas, well above this bound. -/
   MIN_TRANSACTION_GAS : UInt64
-  /-- From Heze: the most inclusion lists in one request. -/
-  MAX_REQUEST_INCLUSION_LIST : UInt64
-  /-- From Heze: the fewest recent slots whose inclusion lists a node serves. -/
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS : Slot
-  /-- From Heze: the most bytes of the transactions of one inclusion list.
-
-  [EIP-7805][eip7805-configs] defines it.
-
-  [eip7805-configs]: https://github.com/ethereum/EIPs/blob/edba685d7f9a99910c0b5bb5d8c99ffd58e9f56d/EIPS/eip-7805.md#configs -/
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST : UInt64
   /-- From Fulu: the limits of blobs from given epochs, as EIP-7892 allows. -/
   BLOB_SCHEDULE : List BlobScheduleEntry
   /-- From Gloas: the gas limits that the schedule recommends from given epochs.
@@ -245,6 +231,32 @@ structure Config extends Networking.Gossip.SubnetParameters where
   GAS_LIMIT_SCHEDULE : List GasLimitScheduleEntry
   /-- The largest share of Byzantine validators, in percent, that fast confirmation assumes. -/
   CONFIRMATION_BYZANTINE_THRESHOLD : UInt64
+  /-- From PQ: the epochs from the fork until a validator that did not register can withdraw.
+
+  Such a validator exits at the fork, unless it could already withdraw earlier. -/
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY : Epoch
+  /-- From PQ: the time in a slot, in basis points, when the first aggregator stops collecting. -/
+  AGGREGATION_CUTOFF_BPS : UInt64
+  /-- From PQ: the time in a slot, in basis points, when the first aggregate is due. -/
+  AGGREGATE_DUE_BPS_PQ : UInt64
+  /-- From PQ: the delay, in basis points of a slot, of each aggregator after the one before. -/
+  AGGREGATOR_DELAY_BPS : UInt64
+  /-- From PQ: the most committees in one slot, for devnets only.
+
+  It is at most the most committees in one slot of the preset.
+
+  A rotation that lists counts needs it to be at least one. -/
+  X_MAX_COMMITTEE_COUNT_PER_SLOT : UInt64
+  /-- From PQ: the committee counts of a rotation from genesis, for devnets only.
+
+  Each count holds for eight epochs, and the rotation then returns to the first.
+
+  The empty list turns the rotation off. -/
+  X_COMMITTEE_COUNTS : List UInt64
+  /-- From PQ: the number of attestation subnets. -/
+  ATTESTATION_SUBNET_COUNT_PQ : UInt64
+  /-- From PQ: the number of attestation subnets that each node subscribes to. -/
+  SUBNETS_PER_NODE_PQ : UInt64
   deriving DecidableEq, Repr
 
 namespace Config
@@ -276,6 +288,8 @@ def mainnet : Config where
   GLOAS_FORK_EPOCH := FAR_FUTURE_EPOCH
   HEZE_FORK_VERSION := #v[0x08, 0x00, 0x00, 0x00]
   HEZE_FORK_EPOCH := FAR_FUTURE_EPOCH
+  PQ_FORK_VERSION := #v[0xe0, 0x00, 0x00, 0x00]
+  PQ_FORK_EPOCH := FAR_FUTURE_EPOCH
   SLOT_DURATION_MS := 12000
   SECONDS_PER_ETH1_BLOCK := 14
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY := 2 ^ 8
@@ -293,7 +307,6 @@ def mainnet : Config where
   CONTRIBUTION_DUE_BPS_GLOAS := 5000
   PAYLOAD_DUE_BPS := 5000
   PAYLOAD_ATTESTATION_DUE_BPS := 7500
-  INCLUSION_LIST_DUE_BPS := 7500
   INACTIVITY_SCORE_BIAS := 2 ^ 2
   INACTIVITY_SCORE_RECOVERY_RATE := 2 ^ 4
   EJECTION_BALANCE := 2 ^ 4 * 10 ^ 9
@@ -337,12 +350,17 @@ def mainnet : Config where
   MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS := 2 ^ 12
   MAX_REQUEST_PAYLOADS := 2 ^ 7
   MIN_TRANSACTION_GAS := 2 ^ 12
-  MAX_REQUEST_INCLUSION_LIST := 2 ^ 4
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS := 1
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST := 2 ^ 13
   BLOB_SCHEDULE := [⟨412672, 15⟩, ⟨419072, 21⟩]
   GAS_LIMIT_SCHEDULE := []
   CONFIRMATION_BYZANTINE_THRESHOLD := 25
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY := 2 ^ 14
+  AGGREGATION_CUTOFF_BPS := 4000
+  AGGREGATE_DUE_BPS_PQ := 6000
+  AGGREGATOR_DELAY_BPS := 500
+  X_MAX_COMMITTEE_COUNT_PER_SLOT := 2 ^ 4
+  X_COMMITTEE_COUNTS := []
+  ATTESTATION_SUBNET_COUNT_PQ := 2 ^ 4
+  SUBNETS_PER_NODE_PQ := 1
 
 /-- The minimal configuration, which the minimal preset uses for tests. -/
 def minimal : Config :=
@@ -369,6 +387,7 @@ def minimal : Config :=
     FULU_FORK_EPOCH := FAR_FUTURE_EPOCH
     GLOAS_FORK_VERSION := #v[0x07, 0x00, 0x00, 0x01]
     HEZE_FORK_VERSION := #v[0x08, 0x00, 0x00, 0x01]
+    PQ_FORK_VERSION := #v[0xe0, 0x00, 0x00, 0x01]
     SLOT_DURATION_MS := 6000
     MIN_BUILDER_WITHDRAWABILITY_DELAY := 2
     SHARD_COMMITTEE_PERIOD := 64
@@ -385,7 +404,8 @@ def minimal : Config :=
     DEPOSIT_NETWORK_ID := 5
     DEPOSIT_CONTRACT_ADDRESS := #v[0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56, 0x78, 0x90,
       0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56, 0x78, 0x90]
-    BLOB_SCHEDULE := [] }
+    BLOB_SCHEDULE := []
+    X_MAX_COMMITTEE_COUNT_PER_SLOT := 2 ^ 2 }
 
 end Config
 
