@@ -104,7 +104,9 @@ private theorem runFrame_ne_balanceOverflow [LawfulGasMeter Meter] {bound supply
   -- No step raises the supply.
   --
   -- So every frame of a message has at most the supply that the message starts with.
-  have T := stepRules_supplyLe (fork := fork) (Meter := Meter)
+  have T := fun {evm : Evm fork Meter} {result} (h : step fork evm = .ok result) =>
+    (stepRules_supply_le (fork := fork) (Meter := Meter)).step_of_approve
+      (fun _ => supply_approveStep_le) h
   revert le
   refine runFrame_induct
     (motive := fun evm _ r => evm.state.supply ≤ supply →
@@ -115,11 +117,11 @@ private theorem runFrame_ne_balanceOverflow [LawfulGasMeter Meter] {bound supply
     intro h
     cases h
     exact step_ne_balanceOverflow (room.mono le) address hstep
-  case case3 hstep _ ih => exact ih (Nat.le_trans (T.step hstep).1 le)
+  case case3 hstep _ ih => exact ih (Nat.le_trans (T hstep) le)
   case case4 hstep _ _ ran =>
     intro h
     cases h
-    exact never _ _ _ (Nat.le_trans (T.step hstep).1.1 le) address ran
+    exact never _ _ _ (Nat.le_trans (T hstep).1 le) address ran
   case case5 hstep _ _ _ _ _ resumed _ =>
     intro h
     cases h
@@ -127,7 +129,7 @@ private theorem runFrame_ne_balanceOverflow [LawfulGasMeter Meter] {bound supply
   case case7 hstep _ _ _ ran _ resumed _ ih =>
     refine ih ?_
     rw [(sameContext_of_step_eq_child hstep resumed).state, state_incorporateChild]
-    exact Nat.le_trans (keeps _ _ _ _ ran) (Nat.le_trans (T.step hstep).1.1 le)
+    exact Nat.le_trans (keeps _ _ _ _ ran) (Nat.le_trans (T hstep).1 le)
   all_goals nofun
 
 /-- No call or creation overflows a balance when the supply it starts with leaves room.
@@ -166,8 +168,8 @@ theorem processMessage_ne_balanceOverflow_of_gas [LawfulGasMeter Meter] (n : Nat
             caller.substate.child) = .ok ended → ended.val.state.supply ≤ caller.state.supply := by
       intro caller child ended h
       split at h
-      · exact (supplyLe_processMessage h).1
-      · exact (supplyLe_processCreateMessage h).1
+      · exact supply_processMessage_le h
+      · exact supply_processCreateMessage_le h
     have call : ∀ (message : Message fork) (state : TransactionState) (substate : Substate)
         (meter : Meter) (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
         SupplyRoom fork state.supply → ∀ address,
@@ -213,6 +215,9 @@ theorem processMessage_ne_balanceOverflow_of_gas [LawfulGasMeter Meter] (n : Nat
           repeat' split at hdo
           all_goals first
             | (cases hdo; done)
+            | (rename_i hrun; cases hdo
+               obtain ⟨_, se, hse, he⟩ := runPrecompile_eq_error_code hrun
+               cases he; cases State.TransactionState.error_getCode hse)
             | (rename_i hrun; cases hdo; exact ran (Nat.le_of_eq entered) hrun rfl)
         · rcases Base.bind_eq_error hdo with hm | ⟨entry, hentry, hdo⟩
           · cases hm
@@ -220,6 +225,9 @@ theorem processMessage_ne_balanceOverflow_of_gas [LawfulGasMeter Meter] (n : Nat
           repeat' split at hdo
           all_goals first
             | (cases hdo; done)
+            | (rename_i hrun; cases hdo
+               obtain ⟨_, se, hse, he⟩ := runPrecompile_eq_error_code hrun
+               cases he; cases State.TransactionState.error_getCode hse)
             | (rename_i hrun; cases hdo; exact ran (Nat.le_of_eq started) hrun rfl)
       · cases h
     refine ⟨call, fun message state substate meter held hn room address h => ?_⟩
@@ -240,6 +248,11 @@ theorem processMessage_ne_balanceOverflow_of_gas [LawfulGasMeter Meter] (n : Nat
         | (cases hdep; done)
         | (rcases Base.bind_eq_error hdep with hs | ⟨_, -, hs⟩
            · exact mapError_ne_of_isOk (State.TransactionState.setCode_isOk _ _ _ _) _ hs
+           · cases hs)
+        | (rcases Base.bind_eq_error hdep with hs | ⟨_, -, hs⟩
+           · obtain ⟨e, he, hee⟩ := Base.mapError_eq_error_iff.mp hs
+             cases hee
+             cases State.TransactionState.error_getCode he
            · cases hs)
     · cases h
 

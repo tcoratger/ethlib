@@ -39,6 +39,11 @@ def BurnStart.state : BurnStart fork Meter → TransactionState
   | .frame evm | .body evm => evm.state
   | .call _ state _ _ | .create _ state _ _ => state
 
+/-- The message of the start of the run. -/
+def BurnStart.message : BurnStart fork Meter → Message fork
+  | .frame evm | .body evm => evm.message
+  | .call message _ _ _ | .create message _ _ _ => message
+
 /-- The start of a message that a caller sends: a call when it has a target, else a creation.
 
 It starts from the state of the caller, a child of its substate and a new meter. -/
@@ -48,6 +53,12 @@ def BurnStart.child (caller : Evm fork Meter) (message : Message fork) : BurnSta
       (GasMeter.start message.gas message.reservoir)
   | none => .create message caller.state caller.substate.child
       (GasMeter.start message.gas message.reservoir)
+
+/-- A message starts with the message that the caller sends. -/
+theorem BurnStart.message_child (caller : Evm fork Meter) (message : Message fork) :
+    (BurnStart.child caller message).message = message := by
+  unfold BurnStart.child
+  split <;> rfl
 
 /-- A message with a target starts as a call. -/
 theorem BurnStart.child_eq_call {caller : Evm fork Meter} {message : Message fork}
@@ -107,21 +118,37 @@ inductive RunBurns (fork : Fork) (Meter : Type) [GasMeter Meter] :
       (run : RunBurns fork Meter (BurnStart.child caller message) child middle)
       (resumed : resume child = .error error) (notAborts : error.aborts = false) :
       RunBurns fork Meter (.frame evm) (exceptionalHalt evm error) (.rollback middle)
-  -- A message that selects no precompile runs its frame.
+  -- A message that selects no precompile and calls no protocol verifier runs its frame.
   | bodyFrame {evm ended : Evm fork Meter} {log : BurnLog}
       (selected : precompileAddress fork evm.message = none)
+      (plain : evm.message.codeAddress.filter (isProtocolVerifier fork) = none)
       (run : RunBurns fork Meter (.frame evm) ended log) :
       RunBurns fork Meter (.body evm) ended log
   -- The frame stops when the message disables precompiles, or when no precompile runs.
+  --
+  -- A message to a protocol verifier selects no precompile.
   | skipPrecompile (evm : Evm fork Meter) (address : Nat)
       (selected : precompileAddress fork evm.message = some address)
-      (skipped : evm.message.disablePrecompiles = true ∨ runPrecompile fork address evm = none) :
+      (plain : evm.message.codeAddress.filter (isProtocolVerifier fork) = none)
+      (skipped : evm.message.disablePrecompiles = true ∨
+        runPrecompile fork address evm = .ok none) :
       RunBurns fork Meter (.body evm) { evm with running := false } .empty
+  -- The frame of a message to a protocol verifier stops when the message disables precompiles.
+  | verifierSkip {address : Base.Address} (evm : Evm fork Meter)
+      (selected : evm.message.codeAddress.filter (isProtocolVerifier fork) = some address)
+      (skipped : evm.message.disablePrecompiles = true) :
+      RunBurns fork Meter (.body evm) { evm with running := false } .empty
+  -- Otherwise that frame halts in the verifier.
+  | verifierHalt {address : Base.Address} (evm : Evm fork Meter)
+      (selected : evm.message.codeAddress.filter (isProtocolVerifier fork) = some address)
+      (enabled : evm.message.disablePrecompiles = false) :
+      RunBurns fork Meter (.body evm) (exceptionalHalt evm (.protocolVerifierCall address)) .empty
   -- A precompile runs when the message does not disable precompiles.
   | precompile {address : Nat} {evm after : Evm fork Meter}
       (selected : precompileAddress fork evm.message = some address)
+      (plain : evm.message.codeAddress.filter (isProtocolVerifier fork) = none)
       (enabled : evm.message.disablePrecompiles = false)
-      (h : runPrecompile fork address evm = some after) :
+      (h : runPrecompile fork address evm = .ok (some after)) :
       RunBurns fork Meter (.body evm) after .empty
   -- A call runs its code, or a precompile, from the state it enters.
   --
@@ -213,6 +240,12 @@ theorem RunReaches.trans {start : BurnStart fork Meter} {evm reached : Evm fork 
 def ReachesAll (P : Evm fork Meter → Prop) (start : BurnStart fork Meter) : Prop :=
   ∀ reached, RunReaches fork Meter start reached → P reached
 
+/-- No frame that a run from `start` reaches runs at `address`.
+
+A precompile runs no frame. -/
+def RunsAway (address : Address) (start : BurnStart fork Meter) : Prop :=
+  ReachesAll (fun reached => reached.message.currentTarget ≠ address) start
+
 /-- A certified run of a frame that ends with no error ends in a frame that it reaches. -/
 theorem RunBurns.reaches_of_frame {start : BurnStart fork Meter} {ended : Evm fork Meter}
     {log : BurnLog} (h : RunBurns fork Meter start ended log) :
@@ -235,11 +268,15 @@ theorem RunBurns.reaches_of_frame {start : BurnStart fork Meter} {ended : Evm fo
   | _ => intro _ he; cases he
 
 /-- A certified call that selects no precompile and ends with no error ends in a frame it reaches.
+
+The code address must not be a protocol verifier, whose frame stops without running its code.
 -/
 theorem RunBurns.reaches_of_call {message : Message fork} {state : TransactionState}
     {substate : Substate} {meter : Meter} {ended : Evm fork Meter} {log : BurnLog}
     (h : RunBurns fork Meter (.call message state substate meter) ended log)
-    (selected : precompileAddress fork message = none) (herr : ended.error = none) :
+    (selected : precompileAddress fork message = none)
+    (plain : message.codeAddress.filter (isProtocolVerifier fork) = none)
+    (herr : ended.error = none) :
     RunReaches fork Meter (.call message state substate meter) ended := by
   cases h with
   | @call _ _ _ _ _ _ ended _ entered run _ =>
@@ -249,36 +286,61 @@ theorem RunBurns.reaches_of_call {message : Message fork} {state : TransactionSt
       split at herr <;> exact herr
     rw [show rollbackOnError state ended = ended by simp [rollbackOnError, hnone]]
     cases run with
-    | bodyFrame _ run => exact .call entered (.body selected (run.reaches_of_frame _ rfl hnone))
-    | skipPrecompile _ _ selected' _ => simp [startFrame, selected] at selected'
-    | precompile selected' _ _ => simp [startFrame, selected] at selected'
+    | bodyFrame _ _ run => exact .call entered (.body selected (run.reaches_of_frame _ rfl hnone))
+    | skipPrecompile _ _ selected' _ _ => simp [startFrame, selected] at selected'
+    | precompile selected' _ _ _ => simp [startFrame, selected] at selected'
+    | verifierSkip _ selected' _ => simp [startFrame, plain] at selected'
+    | verifierHalt _ selected' _ => simp [startFrame, plain] at selected'
 
-/-- A certified run ends with the supply of its start, less the total of its log. -/
+/-- A certified run ends with the start supply, less the total of its log.
+
+The fork must be before Hegotá, or the frame of the transaction must not approve payment.
+
+From Hegotá, an APPROVE with payment debits the payer by the maximal cost, by EIP-8141.
+
+That drop is not in the log, and an approval without payment keeps the state. -/
 theorem RunBurns.supply {start : BurnStart fork Meter} {ended : Evm fork Meter} {log : BurnLog}
-    (h : RunBurns fork Meter start ended log) :
+    (h : RunBurns fork Meter start ended log)
+    (nopay : fork < .hegota ∨ NoPayment start.message.txEnv) :
     ended.state.supply + log.total = start.state.supply := by
   induction h with
   | stopped => rfl
   | halt => rfl
   | next _ step _ ih =>
-    have := supply_of_step_eq_next step
+    have := supply_of_step_eq_next nopay step
+    -- The step keeps the message, so the next frame approves no payment too.
+    have ih := ih (by
+      simp only [BurnStart.message]
+      rw [(StepRules.step_keepsMessageCode step).1]
+      exact nopay)
     simp only [BurnLog.total, BurnStart.state] at *
     omega
   | child _ step _ resumed _ ihChild ihTail =>
     have hw := supply_of_step_eq_child step
     have hc := sameContext_of_step_eq_child step resumed
+    -- The message and the caller that resumes have the transaction of the frame.
+    have ihChild := ihChild (by
+      rw [BurnStart.message_child, (env_of_step_eq_child step).2]
+      exact nopay)
+    have ihTail := ihTail (by
+      simp only [BurnStart.message]
+      rw [hc.message, message_incorporateChild, (StepRules.step_keepsMessageCode step).1.1]
+      exact nopay)
     simp only [BurnStart.state] at ihTail
     rw [hc.state, state_incorporateChild] at ihTail
     rw [BurnStart.state_child] at ihChild
     simp only [BurnLog.total, BurnStart.state] at *
     omega
   | failedResume => rfl
-  | bodyFrame _ _ ih => exact ih
+  | bodyFrame _ _ _ ih => exact ih nopay
   | skipPrecompile => rfl
-  | precompile _ _ h =>
+  | verifierSkip => rfl
+  | verifierHalt => rfl
+  | precompile _ _ _ h =>
     exact TransactionState.supply_eq_of_sameOutside (staticStep_runPrecompile h).state
   | @call message state entry substate entrySubstate meter ended log entered _ hp ih =>
     have entrySupply := supply_entered entered
+    have ih := ih nopay
     unfold rollbackOnError
     split
     · simp only [BurnLog.total, BurnStart.state, Nat.add_zero]
@@ -291,6 +353,7 @@ theorem RunBurns.supply {start : BurnStart fork Meter} {ended : Evm fork Meter} 
     exact TransactionState.supply_restoreTxState hp
   | @createKeep message state preparedState substate meter evm after log prepared _ _ kept ih =>
     have startSupply := supply_prepareCreation prepared
+    have ih := ih nopay
     rcases kept with kept | coded
     · rw [kept]
       exact ih.trans startSupply
@@ -302,8 +365,9 @@ theorem RunBurns.ended_eq {start : BurnStart fork Meter} {ended ended' : Evm for
     {log log' : BurnLog} (h : RunBurns fork Meter start ended log)
     (h' : RunBurns fork Meter start ended' log') : ended' = ended := by
   induction h generalizing ended' log' with
-  | stopped | halt | skipPrecompile | precompile => cases h' <;> simp_all
-  | next _ _ _ ih | bodyFrame _ _ ih => cases h' <;> simp_all <;> exact ih ‹_›
+  | stopped | halt | skipPrecompile | precompile | verifierSkip | verifierHalt =>
+    cases h' <;> simp_all
+  | next _ _ _ ih | bodyFrame _ _ _ ih => cases h' <;> simp_all <;> exact ih ‹_›
   | child _ hs _ resumed _ ihRun ihTail =>
     cases h' with
     | child _ hs' run' resumed' tail' =>
@@ -351,18 +415,6 @@ theorem RunBurns.ended_eq {start : BurnStart fork Meter} {ended ended' : Evm for
       cases deposit'
       rfl
 
-/-- Two certified runs from the same start have the same total.
-
-So the total is a function of the run, whatever the certificate. -/
-theorem RunBurns.total_eq {start : BurnStart fork Meter} {ended ended' : Evm fork Meter}
-    {log log' : BurnLog} (h : RunBurns fork Meter start ended log)
-    (h' : RunBurns fork Meter start ended' log') : log'.total = log.total := by
-  have same := h.ended_eq h'
-  subst same
-  have := h.supply
-  have := h'.supply
-  omega
-
 /-- Each burn that a certified log counts is the burn of a step of SELFDESTRUCT that the run takes.
 
 The run reaches a running frame whose step runs SELFDESTRUCT, in the account the burn is from.
@@ -391,10 +443,12 @@ theorem RunBurns.counted {start : BurnStart fork Meter} {ended : Evm fork Meter}
     · obtain ⟨evm, after, reached, rest⟩ := ihTail c
       exact ⟨evm, after, .childTail running step run resumed reached, rest⟩
   | failedResume => exact counted.elim
-  | bodyFrame selected _ ih =>
+  | bodyFrame selected _ _ ih =>
     obtain ⟨evm, after, reached, rest⟩ := ih counted
     exact ⟨evm, after, .body selected reached, rest⟩
   | skipPrecompile => exact counted.elim
+  | verifierSkip => exact counted.elim
+  | verifierHalt => exact counted.elim
   | precompile => exact counted.elim
   | call entered _ _ ih =>
     split at counted
@@ -414,6 +468,31 @@ theorem RunBurns.total_eq_zero_of_glamsterdam {start : BurnStart fork Meter}
   obtain ⟨_, _, _, _, _, _, _, hamount, nonzero⟩ := h.counted counted
   have early := (of_selfdestructBurn_ne_zero fun zero => nonzero (hamount.trans zero)).2
   exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le early hfork)
+
+/-- Two numbers are equal when both are 0 from Glamsterdam and they are equal before Hegotá. -/
+theorem eq_of_glamsterdam_of_lt_hegota {a b : Nat} (late : .glamsterdam ≤ fork → a = 0 ∧ b = 0)
+    (early : fork < .hegota → a = b) : a = b := by
+  by_cases hfork : .glamsterdam ≤ fork
+  · rw [(late hfork).1, (late hfork).2]
+  -- Glamsterdam comes before Hegotá.
+  exact early (Nat.lt_of_lt_of_le (Nat.not_le.mp hfork)
+    (by decide : Fork.glamsterdam.ctorIdx ≤ Fork.hegota.ctorIdx))
+
+/-- Two certified runs from the same start have the same total.
+
+So the total is a function of the run, whatever the certificate. -/
+theorem RunBurns.total_eq {start : BurnStart fork Meter} {ended ended' : Evm fork Meter}
+    {log log' : BurnLog} (h : RunBurns fork Meter start ended log)
+    (h' : RunBurns fork Meter start ended' log') : log'.total = log.total := by
+  -- From Glamsterdam, no log counts a burn.
+  refine eq_of_glamsterdam_of_lt_hegota (fun hfork =>
+    ⟨h'.total_eq_zero_of_glamsterdam hfork, h.total_eq_zero_of_glamsterdam hfork⟩) fun early => ?_
+  -- Before Hegotá, APPROVE is no instruction, so both totals are the drop of the supply.
+  have same := h.ended_eq h'
+  subst same
+  have := h.supply (.inl early)
+  have := h'.supply (.inl early)
+  omega
 
 /-- Every successful run of a frame has a certificate.
 
@@ -492,15 +571,17 @@ theorem processMessage_runBurns [LawfulGasMeter Meter] (n : Nat) :
       (∃ log, RunBurns fork Meter (.create message state substate meter) ended log) ∧
         ended.state.parent = state.parent)
     (by
-      intro _ _ _ _ _ runs selected h
+      intro _ _ _ _ _ runs selected plain h
       have both := fun caller message lt ended hran =>
         childRelByKind_burns (runs caller message lt ended hran)
       obtain ⟨log, run⟩ := runBurns_runFrame (fun c m lt e hr => (both c m lt e hr).1) h
-      exact ⟨⟨log, .bodyFrame selected run⟩,
+      exact ⟨⟨log, .bodyFrame selected plain run⟩,
         parent_runFrame (fun c m lt e hr => (both c m lt e hr).2) h⟩)
-    (fun evm selected skipped => ⟨⟨_, .skipPrecompile evm _ selected skipped⟩, rfl⟩)
-    (fun selected enabled h =>
-      ⟨⟨_, .precompile selected enabled h⟩, (staticStep_runPrecompile h).parent⟩)
+    (fun evm selected plain skipped => ⟨⟨_, .skipPrecompile evm _ selected plain skipped⟩, rfl⟩)
+    (fun selected plain enabled h =>
+      ⟨⟨_, .precompile selected plain enabled h⟩, (staticStep_runPrecompile h).parent⟩)
+    (fun evm selected skipped => ⟨⟨_, .verifierSkip evm selected skipped⟩, rfl⟩)
+    (fun evm selected enabled => ⟨⟨_, .verifierHalt evm selected enabled⟩, rfl⟩)
     (by
       intro message state entry substate entrySubstate meter ended hentry hrun
       obtain ⟨⟨log, run⟩, hp⟩ := hrun

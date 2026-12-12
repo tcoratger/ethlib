@@ -89,8 +89,11 @@ theorem spec_dequeue {system revert rest : Nat}
         fun evm => evm.error = none ∧
           evm.output = taken c.record r (numDequeued c.maxPerBlock r) ∧
           WritesStorage message.currentTarget (afterDequeue c.maxPerBlock c.targetPerBlock r) S
-            evm.state)
+            evm.state ∧
+          (.hegota ≤ fork → evm.state.pendingCode = S.pendingCode))
     (hfork : .shapella ≤ fork) (hcaller : message.caller = SYSTEM_ADDRESS)
+    -- The frame is not pure: a proof frame halts on CALLER, by EIP-8141.
+    (hpure : message.txEnv.pure = false)
     -- The account of the contract exists, and its counters meet the bounds of the queue.
     (hacc : (state.getAccountOptional message.currentTarget).isSome = true)
     (hbounded : Bounded (storageOf state message.currentTarget))
@@ -104,7 +107,9 @@ theorem spec_dequeue {system revert rest : Nat}
       -- The state holds the storage after the requests are taken, and keeps the rest.
       WritesStorage message.currentTarget
         (afterDequeue c.maxPerBlock c.targetPerBlock (storageOf state message.currentTarget))
-        state evm.state := by
+        state evm.state ∧
+      -- From Hegotá, it keeps the pending code hashes.
+      (.hegota ≤ fork → evm.state.pendingCode = state.pendingCode) := by
   have hscale := one_le_storageGasScale fork
   -- The gas of the rest of the call as one number, so that each bound on gas is linear.
   have hgas' : rest * storageGasScale fork + 5000 ≤ gas := by
@@ -151,10 +156,10 @@ theorem spec_dequeue {system revert rest : Nat}
   start_step
   start_step
   refine sload_then (Nat.le_trans (by decide) hfork) (by start_code) (by start_code) (by omega)
-    fun g₁ ss₁ hg₁ _ => ?_
+    hpure fun g₁ ss₁ hg₁ _ => ?_
   start_step
   refine sload_then (Nat.le_trans (by decide) hfork) (by start_code) (by start_code) (by omega)
-    fun g₂ ss₂ hg₂ _ => ?_
+    hpure fun g₂ ss₂ hg₂ _ => ?_
   simp only [storageOf_recordStorageRead, hr]
   have hS : storageOf ((state.recordStorageRead message.currentTarget (U256.toBeBytes 3#256)
       ).recordStorageRead message.currentTarget (U256.toBeBytes 2#256)) message.currentTarget =
@@ -176,15 +181,17 @@ theorem spec_dequeue {system revert rest : Nat}
       (evm.error = none ∧ evm.output = taken c.record r (numDequeued c.maxPerBlock r) ∧
       WritesStorage message.currentTarget (afterDequeue c.maxPerBlock c.targetPerBlock r)
         ((state.recordStorageRead message.currentTarget (U256.toBeBytes 3#256)
-          ).recordStorageRead message.currentTarget (U256.toBeBytes 2#256)) evm.state) →
+          ).recordStorageRead message.currentTarget (U256.toBeBytes 2#256)) evm.state ∧
+      (.hegota ≤ fork → evm.state.pendingCode = state.pendingCode)) →
       evm.error = none ∧ evm.output = dequeued c.maxPerBlock c.record r ∧
         WritesStorage message.currentTarget (afterDequeue c.maxPerBlock c.targetPerBlock r)
-          state evm.state :=
-    fun _ ⟨h1, h2, h3⟩ => ⟨h1, h2, WritesStorage.trans (WritesStorage.trans
+          state evm.state ∧
+        (.hegota ≤ fork → evm.state.pendingCode = state.pendingCode) :=
+    fun _ ⟨h1, h2, h3, h4⟩ => ⟨h1, h2, WritesStorage.trans (WritesStorage.trans
       (WritesStorage.recordStorageRead message.currentTarget state message.currentTarget
         (U256.toBeBytes 3#256))
       (WritesStorage.recordStorageRead message.currentTarget _ message.currentTarget
-        (U256.toBeBytes 2#256))) h3⟩
+        (U256.toBeBytes 2#256))) h3, h4⟩
   -- The start takes the number of requests in the queue, or the maximum if it is smaller.
   start_step
   start_step

@@ -104,12 +104,15 @@ private theorem runFrameWith_frames (G : Evm fork Meter → Prop)
 
 omit [GasMeter Meter] [LawfulGasMeter Meter] in
 /-- A run of a precompile, whose two branches return at once, keeps the state of the record. -/
-private theorem precompile_match_state {α : Type} {x : Option (Evm fork Meter)}
-    {g : (after : Evm fork Meter) → x = some after → α} {b : x = none → α} {s : σ} {r : α × σ}
+private theorem precompile_match_state {α : Type}
+    {x : Except EvmError (Option (Evm fork Meter))}
+    {g : (after : Evm fork Meter) → x = .ok (some after) → α} {b : x = .ok none → α} {s : σ}
+    {r : α × σ}
     (h : processMessageWith.match_1 fork (fun _ => StateT σ (Except EvmError) α) x
-      (fun after h => StateT.pure (g after h)) (fun h => StateT.pure (b h)) s = .ok r) :
+      (fun after h => StateT.pure (g after h)) (fun h => StateT.pure (b h)) (fun e _ => throw e)
+      s = .ok r) :
     r.2 = s := by
-  cases x <;> cases h <;> rfl
+  rcases x with e | (_ | after) <;> cases h <;> rfl
 
 omit [GasMeter Meter] [LawfulGasMeter Meter] in
 /-- A deposit of code, which fails or returns at once, keeps the state of the record. -/
@@ -213,6 +216,11 @@ theorem process_inv_of_frames
       simp only [pure, bind, StateT.bind, StateT.pure, Except.bind, Except.pure] at run
     -- Either way, the precompile runs no observer, and a frame of code runs the observed loop.
     all_goals
+      rcases hv : message.codeAddress.filter (isProtocolVerifier fork) with _ | vaddr
+      rotate_left
+      · simp only [hv] at run
+        split at run <;> (cases run; exact start)
+      simp only [hv] at run
       rcases hp : precompileAddress fork message with _ | address
       · simp only [hp] at run
         refine runFrameWith_frames (bound := message.gas) G E inv f keeps ends next resumes

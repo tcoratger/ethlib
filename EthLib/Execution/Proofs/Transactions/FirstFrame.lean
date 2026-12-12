@@ -170,8 +170,9 @@ structure FirstFrameCallRun (chainId : Nat) (message : Message fork) (state : Tr
   delegate : Option Address
   /-- From Pectra, a code that is a delegation indicator of EIP-7702 names a delegate. -/
   delegateOk :
-    -- Before Pectra no code names one.
-    (if fork ≥ .pectra then delegatedAddress code else none) = delegate
+    -- Before Pectra no code names one, and from Hegotá a protocol verifier names none.
+    (if fork ≥ .pectra ∧ !isProtocolVerifier fork target then delegatedAddress fork code
+      else none) = delegate
   /-- The meter after the access to the delegate, unconstrained without a delegate. -/
   charged : Meter
   /-- From Glamsterdam, the access to a named delegate is charged. -/
@@ -242,11 +243,13 @@ theorem FirstFrameCallRun.result_of {chainId : Nat} {message : Message fork}
     {state : TransactionState} {substate : Substate} {auths : List Authorization}
     {paid : Std.ExtTreeSet Address} {target : Address} {P : FirstFrame fork Meter → Prop}
     (run : FirstFrameCallRun (Meter := Meter) chainId message state substate auths paid target)
-    (recipient : (if fork ≥ .pectra then delegatedAddress run.code else none) = none →
+    (recipient : (if fork ≥ .pectra ∧ !isProtocolVerifier fork target then
+        delegatedAddress fork run.code else none) = none →
       P (.ofMeter { message with code := run.code } (run.read.recordAccountRead target)
         { substate with accessedAddresses := run.done.accessed } run.done.refund run.meter))
     (delegated : ∀ address, run.delegate = some address →
-      (if fork ≥ .pectra then delegatedAddress run.code else none) = some address →
+      (if fork ≥ .pectra ∧ !isProtocolVerifier fork target then
+        delegatedAddress fork run.code else none) = some address →
       P (.ofMeter
         { message with
           code := run.delegateCode, codeAddress := some address, disablePrecompiles := true }
@@ -277,8 +280,8 @@ theorem prepareFirstFrame_call_steps {target : Address} (htarget : message.targe
   obtain ⟨done, doneOk, h⟩ := bind_ok_iff.mp h
   obtain ⟨meter, meterOk, h⟩ := ite_mapError_bind_eq_ok h
   obtain ⟨code, codeOk, h⟩ := bind_ok_iff.mp h
-  generalize delegateOk : (if fork ≥ .pectra then delegatedAddress code else none) = delegate
-    at h
+  generalize delegateOk : (if fork ≥ .pectra ∧ !isProtocolVerifier fork target' then
+    delegatedAddress fork code else none) = delegate at h
   rcases delegate with _ | delegate
   · cases h
     -- Without a delegate, the meter and the code of the recipient stand in for those of a delegate.
@@ -343,12 +346,16 @@ theorem prepareFirstFrame_call_eq_ok {target : Address} (htarget : message.targe
       (read.recordAccountRead target).getCode
         ((read.recordAccountRead target).getAccount target).codeHash = .ok code ∧
       -- With no delegate, the frame runs `code`, with the accessed addresses and refund of `done`.
-      ((if fork ≥ .pectra then delegatedAddress code else none) = none ∧
+      --
+      -- A protocol verifier from Hegotá names no delegate.
+      ((if fork ≥ .pectra ∧ !isProtocolVerifier fork target then delegatedAddress fork code
+          else none) = none ∧
         first = .ofMeter { message with code } (read.recordAccountRead target)
           { substate with accessedAddresses := done.accessed } done.refund meter ∨
       ∃ (delegate : Address) (meter' : Meter) (code' : ByteArray),
         -- From Pectra, `code` can be a delegation indicator that names `delegate`.
-        (if fork ≥ .pectra then delegatedAddress code else none) = some delegate ∧
+        (if fork ≥ .pectra ∧ !isProtocolVerifier fork target then delegatedAddress fork code
+          else none) = some delegate ∧
         -- From Glamsterdam, the access to the delegate is paid.
         (if fork ≥ .glamsterdam then
           GasMeter.charge meter (accountAccessCost fork (delegate ∉ done.accessed)) = .ok meter'
@@ -369,5 +376,33 @@ theorem prepareFirstFrame_call_eq_ok {target : Address} (htarget : message.targe
   exact run.result_of (fun none => .inl ⟨none, rfl⟩) fun delegate named names =>
     .inr ⟨delegate, run.charged, run.delegateCode, names, run.chargedOk delegate named,
       run.delegateCodeOk delegate named, rfl⟩
+
+/-- The first frame of a message keeps the transaction of the message. -/
+theorem txEnv_prepareFirstFrame
+    (h : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid =
+      .ok first) :
+    first.message.txEnv = message.txEnv := by
+  cases htarget : message.target with
+  | none =>
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
+    rfl
+  | some _ =>
+    obtain ⟨_, -, _, _, _, -, -, -, ⟨-, rfl⟩ | ⟨_, _, _, -, -, -, rfl⟩⟩ :=
+      prepareFirstFrame_call_eq_ok htarget h <;>
+    rfl
+
+/-- The first frame of a message runs at the address of the message. -/
+theorem currentTarget_prepareFirstFrame
+    (h : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid =
+      .ok first) :
+    first.message.currentTarget = message.currentTarget := by
+  cases htarget : message.target with
+  | none =>
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
+    rfl
+  | some _ =>
+    obtain ⟨_, -, _, _, _, -, -, -, ⟨-, rfl⟩ | ⟨_, _, _, -, -, -, rfl⟩⟩ :=
+      prepareFirstFrame_call_eq_ok htarget h <;>
+    rfl
 
 end EthLib.Execution.Transactions

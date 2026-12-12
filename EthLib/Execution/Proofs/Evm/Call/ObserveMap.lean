@@ -94,14 +94,19 @@ theorem runFrameWith_map (h : σ → τ)
     rfl
 
 omit [GasMeter Meter] [LawfulGasMeter Meter] in
-/-- A map of the state passes through the match on a precompile run whose branches are pure. -/
-private theorem precompile_map {α : Type} (h : σ → τ) (x : Option (Evm fork Meter))
-    (k : (after : Evm fork Meter) → x = some after → α) (d : α) (s : σ) :
+/-- A map of the state passes through the match on a precompile run whose branches are pure.
+
+Its error branch throws. -/
+private theorem precompile_map {α : Type} (h : σ → τ)
+    (x : Except EvmError (Option (Evm fork Meter)))
+    (k : (after : Evm fork Meter) → x = .ok (some after) → α) (d : α) (s : σ) :
     Prod.map id h <$> processMessageWith.match_1 fork (fun _ => StateT σ (Except EvmError) α) x
-        (fun after hx => StateT.pure (k after hx)) (fun _ => StateT.pure d) s =
+        (fun after hx => StateT.pure (k after hx)) (fun _ => StateT.pure d)
+        (fun e _ => throw e) s =
       processMessageWith.match_1 fork (fun _ => StateT τ (Except EvmError) α) x
-        (fun after hx => StateT.pure (k after hx)) (fun _ => StateT.pure d) (h s) := by
-  cases x <;> rfl
+        (fun after hx => StateT.pure (k after hx)) (fun _ => StateT.pure d)
+        (fun e _ => throw e) (h s) := by
+  rcases x with e | (_ | after) <;> rfl
 
 /-- Mapping the state commutes with a map of the result. -/
 private theorem map_map_of {α β : Type} (h : σ → τ) (k : α → β)
@@ -155,6 +160,20 @@ private theorem process_map (h : σ → τ)
     simp only [ht', ite_true, liftExcept, Except.mapError, pure, bind, StateT.bind,
       StateT.pure, Except.bind, Except.pure]
     all_goals
+      -- A protocol verifier stops or halts the frame, with no event.
+      obtain hv | ⟨verifier, hv⟩ : message.codeAddress.filter (isProtocolVerifier fork) = none ∨
+          ∃ address, message.codeAddress.filter (isProtocolVerifier fork) = some address := by
+        cases message.codeAddress.filter (isProtocolVerifier fork) <;> simp
+      rotate_left
+      · rw [hv]
+        dsimp only
+        by_cases hd : message.disablePrecompiles = true
+        · rw [ite_eq_left hd, ite_eq_left hd]
+          rfl
+        · rw [ite_eq_right hd, ite_eq_right hd]
+          rfl
+      rw [hv]
+      dsimp only
       obtain hp | ⟨address, hp⟩ : precompileAddress fork message = none ∨
           ∃ address, precompileAddress fork message = some address := by
         cases precompileAddress fork message <;> simp

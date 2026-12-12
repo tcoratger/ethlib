@@ -2,6 +2,7 @@ module
 
 public import EthLib.Execution.Network.Pool
 public import EthLib.Execution.Proofs.Transactions.Inclusion
+public import EthLib.Execution.Proofs.FrameTransactions.Codec
 
 /-!
 # Proofs: the pool of transactions
@@ -17,6 +18,8 @@ So the pool keeps each transaction that the next block could include.
 It also keeps a transaction whose nonce is ahead of its sender's, which no block can include yet.
 
 A Transactions message built from the transactions that may go whole holds no blob transaction.
+
+No transaction in it carries blobs, not even a frame transaction.
 -/
 
 @[expose] public section
@@ -114,15 +117,49 @@ theorem transactions_no_blob (txs : List Transaction) :
   subst same
   simp [mayBroadcastWhole, mayBroadcastType, Transaction.type, BLOB_TX_TYPE] at member
 
-/-- The wire form of a transaction may go whole exactly when the transaction may. -/
-theorem mayBroadcastWire_of_encodeTransaction {t : Transaction} {bytes raw : ByteArray}
-    (h : encodeTransaction t = .ok bytes) :
-    mayBroadcastWire ⟨.bytes bytes, raw⟩ = mayBroadcastWhole t := by
-  obtain ⟨h0, -, -⟩ := encodeTransaction_head h
+/-- The transactions that a node may send whole carry no blobs. -/
+theorem blobHashes_of_mayBroadcastWhole {tx : Transaction} (h : mayBroadcastWhole tx = true) :
+    tx.blobHashes = [] := by
+  cases tx <;> simp_all [mayBroadcastWhole, mayBroadcastType, Transaction.type, BLOB_TX_TYPE,
+    Transaction.blobHashes, List.isEmpty_iff]
+
+/-- The wire form of a transaction may go whole exactly when the transaction may.
+
+The fork must have the kind of the transaction. -/
+theorem mayBroadcastWire_of_encodeTransaction {fork : Fork} {t : Transaction}
+    {bytes raw : ByteArray} (h : encodeTransaction t = .ok bytes) (hFork : t.typeAddedAt ≤ fork) :
+    mayBroadcastWire fork ⟨.bytes bytes, raw⟩ = mayBroadcastWhole t := by
+  -- A frame transaction: the payload after its type decodes back to it at the fork.
+  cases t with
+  | frame f =>
+    simp only [encodeTransaction, map_ok_iff] at h
+    obtain ⟨payload, hp, rfl⟩ := h
+    have hget : (typedBytes FrameTransactions.FRAME_TX_TYPE payload).data[0]? =
+        some FRAME_TX_TYPE := by
+      simp only [typedBytes, ByteArray.data_append]
+      rw [Array.getElem?_append_left (by simp)]
+      rfl
+    have hegota : Fork.hegota ≤ fork := Nat.le_trans (hegota_le_frameFork f) hFork
+    have hd : Transactions.decodeFramePayload fork payload = .ok f :=
+      (decodeFramePayload_eq_ok_iff hegota).mpr ⟨hp, hFork⟩
+    simp only [mayBroadcastWire, hget, hegota, true_and, ↓reduceIte, extract_typedBytes,
+      mayBroadcastFrame, hd, mayBroadcastWhole]
+  | _ =>
+  obtain ⟨h0, hLegacy, hTyped⟩ := encodeTransaction_head h
   have hget : bytes.data[0]? = some bytes[0] := Array.getElem?_eq_getElem (by simpa using h0)
+  -- The first byte is not the frame type: a legacy one is at least `0xc0`, a typed one below 6.
+  have hne : bytes[0] ≠ FRAME_TX_TYPE := by
+    first
+    | (have := hLegacy.mp rfl
+       intro e
+       rw [e] at this
+       exact absurd this (by decide))
+    | (rw [hTyped (by simp [Transaction.type])]
+       simp [Transaction.type, FRAME_TX_TYPE, FrameTransactions.FRAME_TX_TYPE])
   have hiff := type_eq_three_iff_of_encodeTransaction h
   rw [hget, Option.some.injEq] at hiff
-  simp only [mayBroadcastWire, mayBroadcastWhole, mayBroadcastType, hget]
+  simp only [mayBroadcastWire, mayBroadcastWhole, mayBroadcastType, hget, hne, and_false,
+    ↓reduceIte]
   -- Both sides compare a type with 3, and the two types are 3 together.
   rw [Bool.eq_iff_iff]
   simp only [bne_iff_ne, ne_eq, BLOB_TX_TYPE]

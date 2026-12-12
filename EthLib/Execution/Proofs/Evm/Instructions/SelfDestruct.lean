@@ -50,8 +50,11 @@ abbrev FinishSelfdestructRun.result {beneficiary : Address} {refund : Nat}
       -- Before Cancun, the current account joins the accounts to delete.
       --
       -- From Cancun, it joins only if the transaction created it, by EIP-6780.
+      --
+      -- From the provisional fork, it never joins, by EIP-4758.
       accountsToDelete :=
-        if fork < .dencun ∨ evm.message.currentTarget ∈ run.state.createdAccounts then
+        if fork < .dencun ∨
+            (fork < .provisional ∧ evm.message.currentTarget ∈ run.state.createdAccounts) then
           evm.substate.accountsToDelete.insert evm.message.currentTarget
         else evm.substate.accountsToDelete
       -- From Glamsterdam, a move of a positive balance to another account adds a log, by EIP-7708.
@@ -116,6 +119,17 @@ theorem finishSelfdestruct_deletes {beneficiary : Address} {refund : Nat}
     evm.message.currentTarget ∈ after.substate.accountsToDelete := by
   obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
   simp [early]
+
+omit [GasMeter Meter] in
+/-- From the provisional fork, SENDALL adds no account to those marked for deletion. -/
+theorem finishSelfdestruct_keeps_of_provisional {beneficiary : Address} {refund : Nat}
+    {evm after : Evm fork Meter} (provisional : fork ≥ .provisional)
+    (h : finishSelfdestruct fork beneficiary refund evm = .ok after) :
+    after.substate.accountsToDelete = evm.substate.accountsToDelete := by
+  obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
+  have : ¬ (fork < .dencun) := Nat.not_lt.mpr (Nat.le_trans (by decide) provisional)
+  have : ¬ (fork < .provisional) := Nat.not_lt.mpr provisional
+  simp_all
 
 /-- From London, SELFDESTRUCT gives no refund. -/
 theorem refund_selfdestruct_of_london (london : fork ≥ .london) :

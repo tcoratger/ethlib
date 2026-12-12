@@ -2,10 +2,12 @@ module
 
 public import EthLib.Execution.Proofs.Transactions.Unfold
 public import EthLib.Execution.Proofs.Evm.Call.NoninterferenceRun
+public import EthLib.Execution.Proofs.Evm.Call.PendingRead
 public import EthLib.Execution.Proofs.Transactions.Authorization
 public import EthLib.Execution.Proofs.Transactions.Deletion
 public import EthLib.Execution.Proofs.Transactions.CodeOrigin
 public import EthLib.Execution.Proofs.Transactions.Process
+public import EthLib.Execution.Proofs.Transactions.FirstFrameRel
 
 /-!
 # Proofs: the message of a transaction depends only on what it records
@@ -80,13 +82,20 @@ private theorem readsLe_delegate {state state' : TransactionState} {authority : 
 /-- At an account in the sets, both states fetch the same code for its current code hash. -/
 private theorem getCode_getAccount_eq {block : BlockState}
     (covers : CoversBlock block account code) {tx other : TransactionState}
-    (hagree : AgreesOn account slot code tx other) (horigin : CodeOrigin block tx)
+    (hagree : AgreesOn account slot code tx other) (horigin : CodeOrigin fork block tx)
     {address : Address} (ha : account address) :
     other.getCode (other.getAccount address).codeHash =
       tx.getCode (tx.getAccount address).codeHash := by
   rw [hagree.getAccount_eq (.inr ha)]
-  exact hagree.getCode_eq ((horigin address).imp_right
-    (Or.imp_right fun heq => by rw [heq]; exact covers.code address ha))
+  refine hagree.getCode_eq ?_
+  -- A code hash in the block is that of the account.
+  rcases horigin.1 address with he | hw | heq | ⟨-, other, hp⟩
+  · exact .inl he
+  · exact .inr (.inl hw)
+  · rw [heq]
+    exact .inr (.inr (covers.code address ha))
+  -- A block state has no pending code hash.
+  · simp [TransactionState.ofBlock] at hp
 
 /-- At an account in the sets, both states fetch the same code for its code hash in the block. -/
 private theorem getCode_getPreStateAccount_eq {block : BlockState}
@@ -130,8 +139,9 @@ private def DelegationsAgree (account : Address → Prop)
 /-- At an authority in the sets, both states accept an authorization alike. -/
 private theorem authorityAccepts_eq {block : BlockState}
     (covers : CoversBlock block account code) {tx other : TransactionState}
-    (hagree : AgreesOn account slot code tx other) (horigin : CodeOrigin block tx)
-    {authority : Address} (ha : account authority) (auth : Authorization) :
+    (hagree : AgreesOn account slot code tx other) (horigin : CodeOrigin fork block tx)
+    {authority : Address} (ha : account authority)
+    (auth : Authorization) :
     authorityAccepts other authority auth = authorityAccepts tx authority auth := by
   have hcode := getCode_getAccount_eq covers hagree horigin ha
   rw [hagree.getAccount_eq (.inr ha)] at hcode
@@ -173,7 +183,7 @@ private theorem applyAuthorization_agrees {block : BlockState}
     (covers : CoversBlock block account code) {chainId : Nat}
     {done : Delegations Meter} {other : TransactionState} {auth : Authorization}
     (hagree : AgreesOn account slot code done.state other)
-    (hparent : done.state.parent = block) (horigin : CodeOrigin block done.state)
+    (hparent : done.state.parent = block) (horigin : CodeOrigin fork block done.state)
     (hreads : ReadsIn account slot
       (outState Delegations.state (applyAuthorization fork chainId done auth))) :
     DelegationsAgree account slot code (applyAuthorization fork chainId done auth)
@@ -186,7 +196,8 @@ private theorem applyAuthorization_agrees {block : BlockState}
   | some authority =>
     simp only [hscope, hrec, ↓reduceIte] at hreads ⊢
     have hrecord := hagree.recordAccountRead authority
-    have horigin' : CodeOrigin block (done.state.recordAccountRead authority) := horigin
+    have horigin' : CodeOrigin fork block (done.state.recordAccountRead authority) :=
+      horigin.of_readsMore (.recordAccountRead _ _)
     have hmem := mem_recordAccountRead done.state authority
     cases hacc : authorityAccepts (done.state.recordAccountRead authority) authority auth with
     | error e =>
@@ -205,8 +216,8 @@ private theorem applyAuthorization_agrees {block : BlockState}
         generalize hd : (⟨done.state.recordAccountRead authority, done.accessed.insert authority,
           done.refund, done.meter, done.paidWrites, done.delegated⟩ : Delegations Meter) = d
           at hreads ⊢
-        have ha : account authority := by
-          refine (ReadsIn.of_readsLe ?_ hreads).account _ hmem
+        have hin : ReadsIn account slot (done.state.recordAccountRead authority) := by
+          refine ReadsIn.of_readsLe ?_ hreads
           cases hpay : payAuthorization fork d authority auth with
           | error e => exact .refl _
           | ok p =>
@@ -221,6 +232,7 @@ private theorem applyAuthorization_agrees {block : BlockState}
               simp only [hdel, outState, pure, Except.pure]
               rw [← hp]
               exact readsLe_delegate hdel
+        have ha : account authority := hin.account _ hmem
         have hd' : (⟨other.recordAccountRead authority, done.accessed.insert authority,
             done.refund, done.meter, done.paidWrites, done.delegated⟩ : Delegations Meter) =
             { d with state := other.recordAccountRead authority } := by
@@ -312,7 +324,7 @@ private theorem foldlM_applyAuthorization_agrees {block : BlockState}
     (covers : CoversBlock block account code) {chainId : Nat} :
     ∀ (auths : List Authorization) (start : Delegations Meter) (other : TransactionState),
       AgreesOn account slot code start.state other → start.state.parent = block →
-      CodeOrigin block start.state →
+      CodeOrigin fork block start.state →
       ReadsIn account slot
         (outState Delegations.state (auths.foldlM (applyAuthorization fork chainId) start)) →
       DelegationsAgree account slot code
@@ -351,7 +363,7 @@ private theorem foldlM_applyAuthorization_agrees {block : BlockState}
         simp only [bind, Except.bind]
         rw [hsame]
         exact foldlM_applyAuthorization_agrees covers rest next next'.state hagree'
-          (hkeeps.1.trans hparent) (horigin.of_keepsCodeOrigin hkeeps) hreads
+          (hkeeps.parent.trans hparent) (horigin.of_keepsCodeOrigin hkeeps) hreads
 
 /-! ## The preparation
 
@@ -379,7 +391,8 @@ private def callRest (message : Message fork) (target : Address) (substate : Sub
   let substate := { substate with accessedAddresses := accessed }
   let state := state.recordAccountRead target
   let code ← (state.getCode (state.getAccount target).codeHash).mapError (.state ·, state)
-  match if fork ≥ .pectra then delegatedAddress code else none with
+  match if fork ≥ .pectra ∧ !isProtocolVerifier fork target then delegatedAddress fork code
+      else none with
   | some delegate =>
     let meter ← if fork ≥ .glamsterdam then
         (GasMeter.charge meter (accountAccessCost fork (delegate ∉ accessed))).mapError
@@ -429,7 +442,8 @@ private theorem readsLe_callRest {message : Message fork} {target : Address}
   | error e => exact .refl _
   | ok cd =>
     simp only
-    cases (if fork ≥ .pectra then delegatedAddress cd else none) with
+    cases (if fork ≥ .pectra ∧ !isProtocolVerifier fork target then delegatedAddress fork cd
+      else none) with
     | none => exact .refl _
     | some dg =>
       simp only
@@ -453,16 +467,18 @@ private theorem callRest_framesAgree {block : BlockState}
     (covers : CoversBlock block account code) {message : Message fork}
     {target : Address} {substate : Substate} {accessed : Std.ExtTreeSet Address} {refund : Nat}
     {state other : TransactionState} (hagree : AgreesOn account slot code state other)
-    (horigin : CodeOrigin block state) (meter : Meter)
+    (horigin : CodeOrigin fork block state) (meter : Meter)
     (hreads : ReadsIn account slot (outState FirstFrame.state
       (callRest message target substate accessed refund state meter))) :
     FramesAgree account slot code
       (callRest message target substate accessed refund state meter)
       (callRest message target substate accessed refund other meter) := by
   have hrecord := hagree.recordAccountRead target
-  have horigin' : CodeOrigin block (state.recordAccountRead target) := horigin
-  have ht : account target := (ReadsIn.of_readsLe (readsLe_callRest state meter) hreads).account
-    _ (mem_recordAccountRead _ _)
+  have horigin' : CodeOrigin fork block (state.recordAccountRead target) :=
+    horigin.of_readsMore (.recordAccountRead _ _)
+  have hin : ReadsIn account slot (state.recordAccountRead target) :=
+    ReadsIn.of_readsLe (readsLe_callRest state meter) hreads
+  have ht : account target := hin.account _ (mem_recordAccountRead _ _)
   unfold callRest at hreads ⊢
   simp only [bind, Except.bind, Except.mapError, pure, Except.pure] at hreads ⊢
   rw [getCode_getAccount_eq covers hrecord horigin' ht]
@@ -472,14 +488,16 @@ private theorem callRest_framesAgree {block : BlockState}
   | ok cd =>
     rw [hc] at hreads
     simp only at hreads ⊢
-    cases hd : (if fork ≥ .pectra then delegatedAddress cd else none) with
+    cases hd : (if fork ≥ .pectra ∧ !isProtocolVerifier fork target then delegatedAddress fork cd
+      else none) with
     | none => exact ⟨rfl, hrecord⟩
     | some dg =>
       rw [hd] at hreads
       simp only at hreads ⊢
       have hrecord2 := hrecord.recordAccountRead dg
-      have horigin2 : CodeOrigin block ((state.recordAccountRead target).recordAccountRead dg) :=
-        horigin
+      have horigin2 :
+          CodeOrigin fork block ((state.recordAccountRead target).recordAccountRead dg) :=
+        horigin'.of_readsMore (.recordAccountRead _ _)
       by_cases hg : fork ≥ .glamsterdam
       · simp only [hg, ↓reduceIte] at hreads ⊢
         cases hm : GasMeter.charge meter (accountAccessCost fork (decide (dg ∉ accessed))) with
@@ -487,21 +505,27 @@ private theorem callRest_framesAgree {block : BlockState}
         | ok m =>
           rw [hm] at hreads
           simp only at hreads ⊢
-          have hdg : account dg := by
+          have hin2 : ∀ a,
+              a ∈ ((state.recordAccountRead target).recordAccountRead dg).accountReads →
+                account a := fun a ha => by
             refine hreads.account _ ?_
             cases ((state.recordAccountRead target).recordAccountRead dg).getCode
               (((state.recordAccountRead target).recordAccountRead dg).getAccount dg).codeHash <;>
-            exact mem_recordAccountRead _ _
+            exact ha
+          have hdg : account dg := hin2 _ (mem_recordAccountRead _ _)
           rw [getCode_getAccount_eq covers hrecord2 horigin2 hdg]
           cases ((state.recordAccountRead target).recordAccountRead dg).getCode
             (((state.recordAccountRead target).recordAccountRead dg).getAccount dg).codeHash <;>
           exact ⟨rfl, hrecord2⟩
       · simp only [hg, ↓reduceIte] at hreads ⊢
-        have hdg : account dg := by
+        have hin2 : ∀ a,
+            a ∈ ((state.recordAccountRead target).recordAccountRead dg).accountReads →
+              account a := fun a ha => by
           refine hreads.account _ ?_
           cases ((state.recordAccountRead target).recordAccountRead dg).getCode
             (((state.recordAccountRead target).recordAccountRead dg).getAccount dg).codeHash <;>
-          exact mem_recordAccountRead _ _
+          exact ha
+        have hdg : account dg := hin2 _ (mem_recordAccountRead _ _)
         rw [getCode_getAccount_eq covers hrecord2 horigin2 hdg]
         cases ((state.recordAccountRead target).recordAccountRead dg).getCode
           (((state.recordAccountRead target).recordAccountRead dg).getAccount dg).codeHash <;>
@@ -525,12 +549,54 @@ private theorem readsLe_callFrame {message : Message fork} {target : Address}
       | ok m => exact (readsLe_recordAccountRead _ _).trans (readsLe_callRest _ _)
     · exact (readsLe_recordAccountRead _ _).trans (readsLe_callRest _ _)
 
+/-- A preparation of the first frame that stops keeps every read in the state that it stops with.
+
+A creation stops after its read of the new address.
+
+A call stops in its authorizations, or after them and its reads. -/
+theorem readsLe_prepareFirstFrame_error {chainId : Nat} {message : Message fork}
+    {state : TransactionState} {substate : Substate} {auths : List Authorization}
+    {paid : Std.ExtTreeSet Address} {e : EvmError} {read : TransactionState}
+    (h : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid =
+      .error (e, read)) :
+    state.ReadsLe read := by
+  cases htarget : message.target with
+  | none =>
+    have hr := readsLe_recordAccountRead state message.currentTarget
+    unfold prepareFirstFrame at h
+    rw [htarget] at h
+    dsimp only at h
+    split at h
+    · split at h
+      · rcases Base.bind_eq_error h with h | ⟨_, -, h⟩
+        · obtain ⟨_, -, h⟩ := Base.mapError_eq_error h
+          cases h
+          exact hr
+        · cases h
+      · cases h
+    · cases h
+      exact hr
+  | some target =>
+    rw [prepareFirstFrame_call htarget] at h
+    have hauth := readsLe_foldlM_applyAuthorization (Meter := Meter) (fork := fork)
+      (chainId := chainId) auths
+      ⟨state, substate.accessedAddresses, 0, GasMeter.start message.gas message.reservoir, paid, ∅⟩
+    unfold applyAuthorizations at h
+    rcases Base.bind_eq_error h with h | ⟨done, hdone, h⟩
+    · rw [h] at hauth
+      exact hauth
+    · rw [hdone] at hauth
+      have hrest := readsLe_callFrame (message := message) (target := target)
+        (substate := substate) done
+      rw [h] at hrest
+      exact hauth.trans ((readsLe_recordAccountRead _ _).trans hrest)
+
 /-- The preparation of a call after its authorizations agrees on agreeing states. -/
 private theorem callFrame_framesAgree {block : BlockState}
     (covers : CoversBlock block account code) {message : Message fork}
     {target : Address} {substate : Substate} {done : Delegations Meter}
     {other : TransactionState} (hagree : AgreesOn account slot code done.state other)
-    (horigin : CodeOrigin block done.state)
+    (horigin : CodeOrigin fork block done.state)
     (hreads : ReadsIn account slot (outState FirstFrame.state
       (callFrame message target substate done))) :
     FramesAgree account slot code (callFrame message target substate done)
@@ -538,7 +604,8 @@ private theorem callFrame_framesAgree {block : BlockState}
   have ht : account target :=
     (ReadsIn.of_readsLe (readsLe_callFrame done) hreads).account _ (mem_recordAccountRead _ _)
   have hrecord := hagree.recordAccountRead target
-  have horigin' : CodeOrigin block (done.state.recordAccountRead target) := horigin
+  have horigin' : CodeOrigin fork block (done.state.recordAccountRead target) :=
+    horigin.of_readsMore (.recordAccountRead _ _)
   unfold callFrame at hreads ⊢
   by_cases hv : message.value = 0
   · simp only [hv, ne_eq, not_true_eq_false, ↓reduceIte, false_and, and_false, pure,
@@ -565,7 +632,7 @@ private theorem prepareFirstFrame_framesAgree {block : BlockState}
     (covers : CoversBlock block account code) {chainId : Nat} {message : Message fork}
     {state other : TransactionState} {substate : Substate} {auths : List Authorization}
     {paid : Std.ExtTreeSet Address} (hagree : AgreesOn account slot code state other)
-    (hparent : state.parent = block) (horigin : CodeOrigin block state)
+    (hparent : state.parent = block) (horigin : CodeOrigin fork block state)
     (hreads : ReadsIn account slot (outState FirstFrame.state
       (prepareFirstFrame (Meter := Meter) chainId message state substate auths paid))) :
     FramesAgree (Meter := Meter) account slot code
@@ -626,7 +693,7 @@ private theorem prepareFirstFrame_framesAgree {block : BlockState}
         exact hfold.elim
     | ok done =>
       rw [hf] at hreads hfold
-      have hk : KeepsCodeOrigin state done.state := keepsCodeOrigin_applyAuthorizations hf
+      have hk : KeepsCodeOrigin fork state done.state := keepsCodeOrigin_applyAuthorizations hf
       have hfold := hfold (ReadsIn.of_readsLe
         ((readsLe_recordAccountRead _ target).trans (readsLe_callFrame done)) hreads)
       cases hf2 : List.foldlM (applyAuthorization fork chainId)
@@ -645,31 +712,65 @@ private theorem prepareFirstFrame_framesAgree {block : BlockState}
 
 /-! ## The address and the output of a frame -/
 
-/-- The first frame runs at the same address as its message. -/
-private theorem currentTarget_prepareFirstFrame {chainId : Nat} {message : Message fork}
-    {state : TransactionState} {substate : Substate} {auths : List Authorization}
-    {paid : Std.ExtTreeSet Address} {first : FirstFrame fork Meter}
-    (h : prepareFirstFrame chainId message state substate auths paid = .ok first) :
-    first.message.currentTarget = message.currentTarget := by
-  cases htarget : message.target with
-  | none =>
-    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
-    rfl
-  | some _ =>
-    obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htarget h
-    -- With or without a delegate, the frame runs at the address of the message.
-    exact run.result_of (fun _ => rfl) fun _ _ _ => rfl
-
-/-- The output of a frame with another state is the output with that state. -/
+/-- The output of a frame with another state differs from the output only in its state. -/
 private theorem ofFrame_withState (evm : Evm fork Meter) (state : TransactionState)
     (refund : Nat) (touched : Std.ExtTreeSet Address) :
     CallOutput.ofFrame { evm with state } refund touched =
-      { CallOutput.ofFrame evm refund touched with state } := by
+      { CallOutput.ofFrame evm refund touched with
+        state := (CallOutput.ofFrame { evm with state } refund touched).state } := by
   unfold CallOutput.ofFrame
   dsimp only
   split <;> rfl
 
+/-- The output of a frame has the reads of the frame. -/
+private theorem readsIn_ofFrame {evm : Evm fork Meter} {refund : Nat}
+    {touched : Std.ExtTreeSet Address}
+    (h : ReadsIn account slot (CallOutput.ofFrame evm refund touched).state) :
+    ReadsIn account slot evm.state := by
+  rw [state_ofFrame] at h
+  split at h
+  · exact h
+  · exact ReadsIn.of_readsLe (readsLe_writePendingCode _) h
+
+/-- Two frames with agreeing states give outputs with agreeing states.
+
+Each account with a pending code hash must be in the first set from Hegotá. -/
+private theorem agreesOn_ofFrame {evm : Evm fork Meter} {state : TransactionState}
+    {refund : Nat} {touched touched' : Std.ExtTreeSet Address}
+    (hagree : AgreesOn account slot code evm.state state)
+    (hpending : .hegota ≤ fork → ∀ address ∈ evm.state.pendingCode, account address) :
+    AgreesOn account slot code (CallOutput.ofFrame evm refund touched).state
+      (CallOutput.ofFrame { evm with state } refund touched').state := by
+  rw [state_ofFrame, state_ofFrame]
+  dsimp only
+  split
+  · exact hagree
+  · exact hagree.writePendingCode fork fun hf a ha => .inr (hpending hf a ha)
+
 end Helpers
+
+/-! ## The pending code hashes
+
+From Hegotá, SETSELFDELEGATE records a pending code hash for the account of its frame.
+
+The end of the message adopts each one, so each such account must be in the sets.
+
+That account was read when its frame started. -/
+
+section Pending
+
+/-- The preparation of the first frame keeps the invariant. -/
+private theorem pendingRead_prepareFirstFrame {chainId : Nat} {message : Message fork}
+    {state : TransactionState} {substate : Substate} {auths : List Authorization}
+    {paid : Std.ExtTreeSet Address} {first : FirstFrame fork Meter}
+    (h : prepareFirstFrame chainId message state substate auths paid = .ok first)
+    (hp : PendingRead state) : PendingRead first.state :=
+  PendingRead.of_readsLe
+    (rel_prepareFirstFrame (R := TransactionState.ReadsLe) .refl (fun hab hbc => hab.trans hbc)
+      readsLe_recordAccountRead readsLe_modifyState readsLe_setCode h)
+    (pendingCode_prepareFirstFrame h) hp
+
+end Pending
 
 /-! ## The first frame -/
 
@@ -682,8 +783,8 @@ theorem prepareFirstFrame_agrees {block : BlockState} {account : Address → Pro
     (covers : CoversBlock block account code) {chainId : Nat} {message : Message fork}
     {state other : TransactionState} {substate : Substate} {auths : List Authorization}
     {paid : Std.ExtTreeSet Address} (hagree : AgreesOn account slot code state other)
-    -- The code hashes of the first state must come from the block or from writes.
-    (hparent : state.parent = block) (horigin : CodeOrigin block state)
+    -- The code hashes of the first state must come from the block, from writes or from reads.
+    (hparent : state.parent = block) (horigin : CodeOrigin fork block state)
     {first : FirstFrame fork Meter}
     (h : prepareFirstFrame chainId message state substate auths paid = .ok first)
     (hreads : ReadsIn account slot first.state) :
@@ -712,8 +813,8 @@ theorem prepareFirstFrame_agrees_error {block : BlockState}
     {message : Message fork} {state other : TransactionState} {substate : Substate}
     {auths : List Authorization} {paid : Std.ExtTreeSet Address}
     (hagree : AgreesOn account slot code state other)
-    -- The code hashes of the first state must come from the block or from writes.
-    (hparent : state.parent = block) (horigin : CodeOrigin block state)
+    -- The code hashes of the first state must come from the block, from writes or from reads.
+    (hparent : state.parent = block) (horigin : CodeOrigin fork block state)
     {e : EvmError} {read : TransactionState}
     (h : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid =
       .error (e, read))
@@ -741,7 +842,11 @@ The run of a message depends only on what it records, so the two outputs agree. 
 
 /-- A message of a transaction with its reads in the sets gives the same output on agreeing states.
 
-The two outputs differ only in their states, which agree. -/
+The two outputs differ only in their states, which agree.
+
+In a frame transaction, the sets must hold what APPROVE reads.
+
+In an assertion frame, every write of the first state must be read. -/
 theorem processMessageCall_agrees [LawfulGasMeter Meter] {block : BlockState}
     {account : Address → Prop} {slot : Address → Bytes32 → Prop}
     -- The sets must cover the block, which the first state must have as its parent.
@@ -749,10 +854,15 @@ theorem processMessageCall_agrees [LawfulGasMeter Meter] {block : BlockState}
     {message : Message fork} {state other : TransactionState} {substate : Substate}
     {auths : List Authorization} {paid : Std.ExtTreeSet Address}
     (hagree : AgreesOn account slot code state other)
-    -- The code hashes of the first state must come from the block or from writes.
-    (hparent : state.parent = block) (horigin : CodeOrigin block state)
+    -- The code hashes of the first state must come from the block, from writes or from reads.
+    (hparent : state.parent = block) (horigin : CodeOrigin fork block state)
+    -- From Hegotá, the message adopts each pending code hash, so its account must be read.
+    (hpending : .hegota ≤ fork → ∀ address ∈ state.pendingCode, address ∈ state.accountReads)
     -- A call must run at its recipient.
     (recipient : ∀ target, message.target = some target → target = message.currentTarget)
+    (hframe : FrameReadsIn account slot message.txEnv)
+    -- In an assertion frame, TXTRACE reads the value before the transaction of each write.
+    (hwrites : AssertFrame message.txEnv → WritesRead fork message.txEnv.frame state)
     {output : CallOutput}
     (h : processMessageCall (Meter := Meter) chainId message state substate auths paid =
       .ok output)
@@ -780,6 +890,20 @@ theorem processMessageCall_agrees [LawfulGasMeter Meter] {block : BlockState}
   · rw [hprep] at h
     dsimp only at h
     have horigin1 := horigin.of_keepsCodeOrigin (keepsCodeOrigin_prepareFirstFrame hprep)
+    -- The first frame keeps the transaction of the message.
+    have hframe1 : FrameReadsIn account slot first.message.txEnv := by
+      rw [txEnv_prepareFirstFrame hprep]
+      exact hframe
+    -- The preparation writes only through changes of accounts and codes, which read them.
+    have hwrites1 : AssertFrame first.message.txEnv →
+        WritesRead fork first.message.txEnv.frame first.state := by
+      rw [txEnv_prepareFirstFrame hprep]
+      exact fun ha => rel_prepareFirstFrame
+        (R := fun a b => WritesRead fork message.txEnv.frame a →
+          WritesRead fork message.txEnv.frame b)
+        (fun _ w => w) (fun hab hbc w => hbc (hab w))
+        (fun s a w => w.of_readsMore (.recordAccountRead s a))
+        (fun h w => w.modifyState h) (fun h w => w.setCode h) hprep (hwrites ha)
     have hcurrent : first.message.currentTarget ∈ first.state.accountReads := by
       rw [currentTarget_prepareFirstFrame hprep]
       exact currentRead_prepareFirstFrame recipient hprep
@@ -787,11 +911,15 @@ theorem processMessageCall_agrees [LawfulGasMeter Meter] {block : BlockState}
     · rename_i htarget
       obtain ⟨⟨evm, used⟩, hrun, h⟩ := bind_ok_iff.mp h
       cases h
-      rw [state_ofFrame] at hreads
+      replace hreads := readsIn_ofFrame hreads
+      -- Each account with a pending code hash at the end was read.
+      have hpend : .hegota ≤ fork → ∀ a ∈ evm.state.pendingCode, account a := fun hf a ha =>
+        hreads.account a (((processMessage_pendingRead _).2 _ _ _ _ _ rfl _ hrun).2 hcurrent
+          (pendingRead_prepareFirstFrame hprep (hpending hf)) a ha)
       obtain ⟨first', h2, hsame, hfirst⟩ := prepareFirstFrame_agrees covers hagree hparent horigin
         hprep (ReadsIn.of_readsLe (readsLe_processCreateMessage hrun) hreads)
-      obtain ⟨⟨evm', used'⟩, hrun', hrest, hstate⟩ := processCreateMessage_agrees covers hfirst
-        horigin1 hcurrent hrun hreads
+      obtain ⟨⟨evm', used'⟩, hrun', hrest, hstate⟩ := processCreateMessage_agrees covers hframe1
+        hfirst horigin1 hcurrent hwrites1 hrun hreads
       dsimp only at hrest hstate hreads
       rw [h2]
       dsimp only
@@ -799,19 +927,22 @@ theorem processMessageCall_agrees [LawfulGasMeter Meter] {block : BlockState}
       dsimp only
       rw [hrun']
       dsimp only [bind, Except.bind, pure, Except.pure]
-      refine ⟨_, rfl, ?_, ?_⟩
-      · rw [state_ofFrame, hrest, ofFrame_withState]
-      · rw [state_ofFrame, state_ofFrame]
-        exact hstate
+      generalize evm'.state = s' at hrest hstate
+      subst hrest
+      exact ⟨_, rfl, ofFrame_withState _ _ _ _, agreesOn_ofFrame hstate hpend⟩
     · rename_i target htarget
       obtain ⟨⟨evm, used⟩, hrun, h⟩ := bind_ok_iff.mp h
       cases h
-      rw [state_ofFrame] at hreads
+      replace hreads := readsIn_ofFrame hreads
+      -- Each account with a pending code hash at the end was read.
+      have hpend : .hegota ≤ fork → ∀ a ∈ evm.state.pendingCode, account a := fun hf a ha =>
+        hreads.account a (((processMessage_pendingRead _).1 _ _ _ _ _ rfl _ hrun).2 hcurrent
+          (pendingRead_prepareFirstFrame hprep (hpending hf)) a ha)
       have hle := readsLe_processMessage hrun
       obtain ⟨first', h2, hsame, hfirst⟩ := prepareFirstFrame_agrees covers hagree hparent horigin
         hprep (ReadsIn.of_readsLe hle hreads)
-      obtain ⟨⟨evm', used'⟩, hrun', hrest, hstate⟩ := processMessage_agrees covers hfirst
-        horigin1 hcurrent hrun hreads
+      obtain ⟨⟨evm', used'⟩, hrun', hrest, hstate⟩ := processMessage_agrees covers hframe1
+        hfirst horigin1 hcurrent hwrites1 hrun hreads
       dsimp only at hrest hstate hreads hle
       have ht : account target := by
         refine hreads.account _ (hle.accountReads _ ?_)
@@ -827,8 +958,8 @@ theorem processMessageCall_agrees [LawfulGasMeter Meter] {block : BlockState}
       subst hrest
       refine ⟨_, rfl, ?_, ?_⟩
       · dsimp only
-        rw [hstate.accountExistsAndIsEmpty_eq (.inr ht), ofFrame_withState]
-      · rw [state_ofFrame, state_ofFrame]
-        exact hstate
+        rw [hstate.accountExistsAndIsEmpty_eq (.inr ht)]
+        exact ofFrame_withState _ _ _ _
+      · exact agreesOn_ofFrame hstate hpend
 
 end EthLib.Execution.Transactions

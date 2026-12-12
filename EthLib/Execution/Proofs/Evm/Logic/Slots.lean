@@ -316,7 +316,9 @@ It makes the slot warm, and pays 2100 for a cold slot and 100 for a warm one, by
 theorem sload_stored (hfork : .berlin ≤ fork) {fact : SlotFact} {rest : List U256}
     (hlt : pc < code.size) (hbyte : code[pc] = 0x54) (hfact : fact ∈ slots)
     (haddress : fact.address = message.currentTarget)
-    (hgas : (if fact.warm then 100 else 2100) ≤ gas) :
+    (hgas : (if fact.warm then 100 else 2100) ≤ gas)
+    -- A pure frame halts on SLOAD, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     Hoare fork (Stored code message pc (fact.key :: rest) size facts gas slots refund base accessed
         returnData)
       (Stored code message (pc + 1) (fact.current :: rest) size facts
@@ -332,7 +334,7 @@ theorem sload_stored (hfork : .berlin ≤ fork) {fact : SlotFact} {rest : List U
     rw [← hw]
     simp
   obtain ⟨after, hreach, hat'⟩ :=
-    sload hfork hlt hbyte hcold (by rw [hprice]; exact hgas) evm hat
+    sload hfork hlt hbyte hcold (by rw [hprice]; exact hgas) hpure evm hat
   rw [hc, hprice] at hat'
   have hm := hat'.2.2.2.2.2.1
   refine ⟨after, hreach, stored_of_known
@@ -360,7 +362,8 @@ theorem sload_stored (hfork : .berlin ≤ fork) {fact : SlotFact} {rest : List U
 theorem sstore_stored (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) {fact : SlotFact}
     {new : U256} {rest : List U256} (hlt : pc < code.size) (hbyte : code[pc] = 0x55)
     -- The frame is not static, so it may change the state.
-    (hstatic : message.isStatic = false) (hfact : fact ∈ slots)
+    (hstatic : message.isStatic = false)
+    (hfact : fact ∈ slots)
     (haddress : fact.address = message.currentTarget)
     -- The account of the frame exists in the base state.
     (hbase : (base.getAccountOptional message.currentTarget).isSome = true)
@@ -389,7 +392,7 @@ theorem sstore_stored (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) {
   have hacc : (evm.state.getAccountOptional message.currentTarget).isSome = true := by
     rw [hagree.isSome (List.not_mem_nil)]; exact hbase
   obtain ⟨state', hnew, hothers, horig, haccount, hcode, hparent, hrule⟩ := sstore_of_account
-    hfork hlt hbyte hstatic hcold hstipend
+    hfork hlt hbyte hstatic (.inl hglam) hcold hstipend
     (by rw [sstoreTotalCost_of_lt hglam, ho, hc]; exact hgas) hacc
   rw [sstoreTotalCost_of_lt hglam] at hrule
   obtain ⟨after, hreach, hat'⟩ := hrule evm hat

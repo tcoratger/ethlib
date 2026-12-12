@@ -102,7 +102,7 @@ private theorem Funded.of_balance {message message' : Message fork}
   exact funded (transfers ▸ t)
 
 /-- The first frame of a funded message is funded. -/
-private theorem funded_prepareFirstFrame {chainId : Nat} {message : Message fork}
+theorem funded_prepareFirstFrame {chainId : Nat} {message : Message fork}
     {state : TransactionState} {substate : Substate} {auths : List Authorization}
     {paid : Std.ExtTreeSet Address} {first : FirstFrame fork Meter}
     (funded : Funded message state)
@@ -227,8 +227,6 @@ theorem processTransaction_ne_insufficientBalance {fork : Fork} {env : BlockEnvi
   -- Its blob gas is that of the transaction.
   obtain ⟨run, rfl⟩ := checkInclusion_steps checked
   rw [processTransaction_unfold]
-  split
-  · nofun
   split
   · exact runTransaction_ne_insufficientBalance funds address
   · exact runTransaction_ne_insufficientBalance funds address

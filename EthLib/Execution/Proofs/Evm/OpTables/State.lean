@@ -3,14 +3,17 @@ module
 public import EthLib.Execution.Proofs.Evm.OpTables.Parts
 public import EthLib.Execution.Proofs.Evm.Gas.Prices
 public import EthLib.Execution.Proofs.Evm.Call.Reads
+public import EthLib.Execution.Proofs.Evm.Instructions.SetSelfDelegate
 import EthLib.Execution.Proofs.Evm.Instructions.SelfDestruct
 
 /-!
-# Proofs: the instructions that read accounts, use storage, log and self-destruct follow the tables
+# Proofs: the instructions on accounts, storage, logs and code follow the tables
 
 Each one takes and leaves the words of its tables, and pays its constant price.
 
-SSTORE and SELFDESTRUCT may instead halt once they have read the state, with their words taken.
+SSTORE, SELFDESTRUCT and SETSELFDELEGATE may instead halt once they read the state.
+
+Their words are taken by then.
 -/
 
 @[expose] public section
@@ -139,8 +142,8 @@ theorem sstoreStep_follows {evm after : Evm fork Meter} (h : sstoreStep evm = .o
     · cases h
     obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
     cases h
-    refine (((((m.trans (refillStateGas_moves _ _)).trans (chargeGas_moves h3)).trans
-      (chargeStateGas_moves h4)).weaken (t' := 2) (l' := 0) (p' := Op.constantGas fork .sstore)
+    refine (((((m.trans (refillSlotStateGas_moves _ _ _ _)).trans (chargeGas_moves h3)).trans
+      (chargeSlotStateGas_moves h4)).weaken (t' := 2) (l' := 0) (p' := Op.constantGas fork .sstore)
       (hp := ?_)).follows rfl rfl rfl rfl)
     simp only [Nat.add_zero, Nat.zero_add]
     exact constantGas_sstore_le _ _ _ _ _
@@ -226,5 +229,20 @@ theorem selfdestructStep_follows {evm after : Evm fork Meter}
       (l' := 0) (p' := (gasSchedule fork).OPCODE_SELFDESTRUCT_BASE)
       (hp := by simp only [selfdestructCost]; omega)).follows rfl rfl rfl rfl)
   · exact .halt m (Nat.le_refl _) he
+
+/-! ## SETSELFDELEGATE -/
+
+/-- SETSELFDELEGATE takes a word, leaves none and pays its access. -/
+theorem setselfdelegateStep_follows {evm after : Evm fork Meter}
+    (h : setselfdelegateStep fork evm = .ok after) :
+    FollowsTables 1 0 SETSELFDELEGATE_ACCESS_GAS evm after := by
+  obtain ⟨-, word, e1, e2, code, e3, h1, h2, -, -, -, h3, rfl⟩ := setselfdelegateStep_eq_ok h
+  have m := ((popWord_moves h1).trans (chargeGas_moves h2)).trans (chargeGas_moves h3)
+  -- The record of the indicator and the end of the frame keep the stack, the gas and the code.
+  have m' : Moves 0 0 0 e3 { e3 with
+      state := selfDelegateState e3.state e3.message.currentTarget (Base.toAddressMasked word)
+      output := .empty
+      running := false } := .of_eq rfl rfl rfl rfl
+  exact ((m.trans m').weaken (hp := by omega)).toFollows
 
 end EthLib.Execution.Evm

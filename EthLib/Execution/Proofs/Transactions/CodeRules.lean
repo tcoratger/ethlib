@@ -2,6 +2,7 @@ module
 
 public import EthLib.Execution.Proofs.Evm.Call.CodeRules
 public import EthLib.Execution.Proofs.Evm.Call.Delegation
+public import EthLib.Execution.Proofs.Transactions.EcdsaDisabled
 public import EthLib.Execution.Proofs.Transactions.Authorization
 public import EthLib.Execution.Proofs.Transactions.Process
 public import EthLib.Execution.Proofs.Transactions.Replay
@@ -27,9 +28,26 @@ open EthLib.Execution.State (BlockState TransactionState)
 
 /-- A code that a transaction may write at `fork`.
 
-It meets the rules of a deployed code, or from Pectra it is a delegation indicator. -/
+It meets the rules of a deployed code, or from Pectra it is a delegation indicator.
+
+That is an indicator of EIP-7702, or from Hegotá an indicator of EIP-7851.
+
+It does not delegate to the zero address.
+
+An authorization to it clears the code, and SETSELFDELEGATE to it halts. -/
 def TxCodeRules (fork : Fork) (code : ByteArray) : Prop :=
-  CodeRules fork code ∨ (.pectra ≤ fork ∧ isValidDelegation code = true)
+  CodeRules fork code ∨ (.pectra ≤ fork ∧ isDelegation fork code = true ∧
+    delegatedAddress fork code ≠ some NULL_ADDRESS)
+
+/-- A code that a message may write may be written by a transaction.
+
+From Hegotá, an indicator of EIP-7851 is a delegation. -/
+theorem txCodeRules_of_messageCodeRules {fork : Fork} {code : ByteArray}
+    (h : MessageCodeRules fork code) : TxCodeRules fork code :=
+  h.imp_right fun ⟨hf, delegate, hz, hd⟩ => ⟨Nat.le_trans (by decide) hf,
+    hd ▸ isDelegation_of_isEcdsaDisabledDelegation hf
+      (isEcdsaDisabledDelegation_ecdsaDisabledIndicator delegate),
+    by rw [hd, delegatedAddress_ecdsaDisabledIndicator hf]; exact fun e => hz (Option.some.inj e)⟩
 
 section
 
@@ -46,7 +64,10 @@ private theorem txCodeRules_delegationCode (hp : .pectra ≤ fork) (auth : Autho
   split
   -- A delegation to the null address writes the empty code, which meets the rules.
   · exact .inl ⟨fun _ _ => by simp, fun _ => by simp⟩
-  · exact .inr ⟨hp, isValidDelegation_delegationIndicator _⟩
+  · rename_i hz
+    refine .inr ⟨hp, by simp [isDelegation, isValidDelegation_delegationIndicator], ?_⟩
+    rw [delegatedAddress_delegationIndicator]
+    exact fun e => hz (Option.some.inj e)
 
 /-- From Pectra, an authorization that sets the code of its authority keeps the rules. -/
 private theorem keepsCodeRules_delegate (hp : .pectra ≤ fork) {state state' : TransactionState}
@@ -126,7 +147,8 @@ theorem keepsCodeRules_processMessageCall [LawfulGasMeter Meter] {chainId : Nat}
     (h : processMessageCall (Meter := Meter) chainId message state substate auths paid =
       .ok output) :
     KeepsCodeRules (TxCodeRules fork) state output.state := by
-  have hmono : ∀ code, CodeRules fork code → TxCodeRules fork code := fun _ => .inl
+  have hmono : ∀ code, MessageCodeRules fork code → TxCodeRules fork code :=
+    fun _ => txCodeRules_of_messageCodeRules
   rw [processMessageCall_unfold] at h
   rcases hprep : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid
     with ⟨e, read⟩ | first
@@ -139,15 +161,24 @@ theorem keepsCodeRules_processMessageCall [LawfulGasMeter Meter] {chainId : Nat}
   · rw [hprep] at h
     dsimp only at h
     have vfirst := keepsCodeRules_prepareFirstFrame hauth hprep
+    have hframe : ∀ {evm : Evm fork Meter} {r : Nat} {t : Std.ExtTreeSet Address},
+        (CallOutput.ofFrame evm r t).state.codeWrites = evm.state.codeWrites := by
+      intro evm r t
+      unfold CallOutput.ofFrame
+      dsimp only
+      split
+      · rfl
+      -- Writing the pending codes adopts code hashes and writes no code.
+      · exact (TransactionState.writePendingCode_fields fork evm.state).2.2.1
     split at h
     · obtain ⟨⟨evm, used⟩, hrun, h⟩ := Base.bind_ok_iff.mp h
       cases h
-      rw [state_ofFrame]
-      exact vfirst.trans ((keepsCodeRules_processCreateMessage hrun).mono hmono)
+      exact (vfirst.trans ((keepsCodeRules_processCreateMessage hrun).mono hmono)).trans
+        (.of_codeWrites hframe)
     · obtain ⟨⟨evm, used⟩, hrun, h⟩ := Base.bind_ok_iff.mp h
       cases h
-      rw [state_ofFrame]
-      exact vfirst.trans ((keepsCodeRules_processMessage hrun).mono hmono)
+      exact (vfirst.trans ((keepsCodeRules_processMessage hrun).mono hmono)).trans
+        (.of_codeWrites hframe)
 
 /-! ## The transaction -/
 
@@ -223,7 +254,7 @@ theorem codeWrites_deleteAccounts {state state' : TransactionState} {output : Ca
         exact hw
       · cases hmid
         rfl
-  unfold deleteAccounts at h
+  unfold deleteAccounts deleteMarkedAccounts at h
   obtain ⟨deleted, hdeleted, h⟩ := Base.bind_ok_iff.mp h
   cases h
   rw [Std.ExtTreeSet.foldlM_eq_foldlM_toList] at hdeleted
@@ -263,6 +294,8 @@ end
 
 From Pectra, it may also be a delegation indicator.
 
+From Hegotá, that includes an indicator of EIP-7851.
+
 The type of the transaction must exist at that fork, as the block checks. -/
 theorem codeRules_processTransaction {fork : Fork} {env : BlockEnvironment fork}
     {block : BlockState} {included : Included} {tx : Transaction}
@@ -279,8 +312,6 @@ theorem codeRules_processTransaction {fork : Fork} {env : BlockEnvironment fork}
   have keeps : KeepsCodeRules (TxCodeRules fork) (TransactionState.ofBlock block)
       output.state := by
     rw [processTransaction_unfold] at h
-    split at h
-    · cases h
     split at h
     · exact keepsCodeRules_runTransaction hauth h
     · exact keepsCodeRules_runTransaction hauth h

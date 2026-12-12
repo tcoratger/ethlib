@@ -3,6 +3,10 @@ module
 public import EthLib.Execution.Proofs.Transactions.Unfold
 public import EthLib.Execution.Proofs.Evm.Call.StateAborts
 public import EthLib.Execution.Proofs.Transactions.NoncesFit
+public import EthLib.Execution.Proofs.Transactions.FrameFees
+public import EthLib.Execution.Proofs.Transactions.FrameGasBound
+public import EthLib.Execution.Proofs.Transactions.FrameInclusion
+public import EthLib.Execution.Proofs.Transactions.FrameNoncesFit
 import EthLib.Execution.Proofs.Evm.Call.ContractAddress
 
 /-!
@@ -222,12 +226,12 @@ end Meter
 
 /-- A transaction that passes its inclusion check fails only with an error of the state.
 
-The fork must be before Hegotá, and every nonce of the block must fit.
+Every nonce of the block must fit.
 
 The numbers that the block pushes as words must fit them. -/
 theorem processTransaction_eq_error {env : BlockEnvironment fork} {block : BlockState}
     {chainId : UInt64} {used : BlockGas} {included : Included} {tx : Transaction}
-    {e : EvmError} (before : fork < .hegota)
+    {e : EvmError}
     (hfit : (TransactionState.ofBlock block).NoncesFit) (hwords : env.WordsFit)
     (hcheck : checkInclusion chainId env used (.ofBlock block) tx = .ok included)
     (h : processTransaction env block included tx = .error e) :
@@ -245,13 +249,81 @@ theorem processTransaction_eq_error {env : BlockEnvironment fork} {block : Block
   -- The gas price is at most the maximum fee, a word, since that fee covers the base fee.
   have hprice : included.gasPrice < 2 ^ 256 := by
     refine Nat.lt_of_le_of_lt (checkInclusion_gasPrice_le hcheck) ?_
-    cases tx <;> exact BitVec.isLt _
-  -- From Hegotá on, a transaction aborts because its fork is not yet specified.
-  have hhegota : ¬.hegota ≤ fork := Nat.not_le_of_lt before
+    cases tx <;> first | exact BitVec.isLt _ | simp [Transaction.maxFeePerGas]
   rw [processTransaction_unfold] at h
-  simp only [hhegota, ↓reduceIte] at h
   split at h
   · exact runTransaction_eq_error hfit hwords hprice hsender h
   · exact runTransaction_eq_error hfit hwords hprice hsender h
+
+/-! ## Frame transactions -/
+
+/-- The claim of a proof frame aborts only with an error of the state, or in its call.
+
+The call runs on the loop state with the read of the verifier.
+
+It runs in the block and at the gas price of the frame. -/
+private theorem proveClaim_error_call {blockEnv : BlockEnvironment fork} {env : FrameTxEnv}
+    {gasPrice : Nat} {precompiles : Base.Address → Option Base.Address} {index : Nat}
+    {frame : FrameTransactions.Frame} {run : FrameRun} {e : EvmError}
+    (h : proveClaim fork blockEnv env gasPrice precompiles index frame run = .error e) :
+    (∃ error, e = .state error) ∨
+      ∃ (message : Message fork) (substate : Substate) (meter : FrameGasMeter)
+        (held : GasMeter.gasHeld meter ≤ message.gas),
+        message.blockEnv = blockEnv ∧ message.txEnv.gasPrice = gasPrice ∧
+        processMessage fork message (run.state.recordAccountRead (env.tx.resolveTarget frame))
+          substate meter held = .error e := by
+  rcases proveClaim_error h with ⟨se, -, rfl⟩ | ⟨_, -, -, hrun⟩
+  · exact .inl ⟨se, rfl⟩
+  · exact .inr ⟨_, _, _, _, rfl, rfl, hrun⟩
+
+/-- A frame transaction aborts only with an error of the state.
+
+This holds when it passes its checks on a block whose nonces fit.
+
+The numbers that the block pushes as words must fit them. -/
+theorem processFrameTransaction_eq_error {blockEnv : BlockEnvironment fork} {chainId : UInt64}
+    {used : BlockGas} {block : BlockState} {tx : FrameTransactions.FrameTransaction}
+    {included : FrameIncluded fork} {precompiles : Base.Address → Option Base.Address}
+    {e : EvmError} (hfit : block.NoncesFit) (hwords : blockEnv.WordsFit)
+    (hcheck : checkFrameInclusion chainId blockEnv used (.ofBlock block) tx = .ok included)
+    (h : processFrameTransaction fork blockEnv included.validation (included.env tx)
+      included.fees (baseFeeOf blockEnv) (blobGasPriceOf blockEnv) included.state precompiles =
+        .error (.aborted e)) :
+    ∃ error, e = .state error := by
+  obtain ⟨hw, hp⟩ := checkFrameInclusion_sameWrites hcheck
+  have vin : FrameNoncesFit block included.state :=
+    FrameNoncesFit.of_sameWrites hw hp ⟨hfit, rfl⟩
+  -- The price per unit of gas of the frames fits a word.
+  have hbase : baseFeeOf blockEnv < 2 ^ 256 := by
+    unfold baseFeeOf
+    split
+    · exact hwords.2.2.2.1 _
+    · exact Nat.two_pow_pos 256
+  have hprice : included.fees.gasPrice < 2 ^ 256 :=
+    frameFees_gasPrice_lt (checkFrameInclusion_frameFees hcheck)
+      (checkFrameTransaction_maxFee_lt (checkFrameInclusion_ok hcheck).1) hbase
+  rcases (frameSteps_noncesFit block).processFrameTransaction_error h vin with
+    aborts | ⟨_, _, _, e', -, -, he⟩
+  · rcases aborts with aborts | ⟨_, _, _, _, vs, -, ⟨read, prepared, hab⟩ |
+      ⟨first, prepared, ran⟩⟩ | ⟨_, _, _, vs, hclaim⟩
+    · exact ⟨_, aborts.1⟩
+    · exact calm_prepareFirstFrame prepared hab
+    -- The call starts on a state whose nonces fit, in the environment of the frame.
+    · have fit := noncesFit_prepareFirstFrame prepared vs.1
+      obtain ⟨hblock, htx⟩ := env_prepareFirstFrame prepared
+      have words : WordsFit first.message.blockEnv first.message.txEnv := by
+        rw [hblock, htx]
+        exact ⟨hwords, hprice⟩
+      exact processMessage_eq_error fit words ran
+    -- The claim calls its verifier on a state whose nonces fit, after a read.
+    · rcases proveClaim_error_call hclaim with hs | ⟨message, _, _, _, hblock, hgas, ran⟩
+      · exact hs
+      · have words : WordsFit message.blockEnv message.txEnv := by
+          unfold WordsFit
+          rw [hblock, hgas]
+          exact ⟨hwords, hprice⟩
+        exact processMessage_eq_error
+          (FrameNoncesFit.of_sameWrites (SameWrites.recordAccountRead _ _) rfl vs).1 words ran
+  · exact ⟨e', he⟩
 
 end EthLib.Execution.Transactions

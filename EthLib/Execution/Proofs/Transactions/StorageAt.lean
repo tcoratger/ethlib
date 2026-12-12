@@ -1,9 +1,11 @@
 module
 
+public import EthLib.Execution.Proofs.Evm.Call.Codes
 public import EthLib.Execution.Proofs.Evm.Call.StorageAt
 public import EthLib.Execution.Proofs.Evm.Call.StorageAway
 public import EthLib.Execution.Proofs.Transactions.Deletion
 public import EthLib.Execution.Proofs.Transactions.NoninterferenceRun
+public import EthLib.Execution.Proofs.Transactions.FirstFrameRel
 
 /-!
 # Proofs: a transaction keeps the storage of an account it does not read
@@ -26,81 +28,6 @@ open EthLib.Execution.State.TransactionState
 variable {fork : Fork} {Meter : Type} [GasMeter Meter] {address : Address}
 
 /-! ## The steps outside the message -/
-
-section Rel
-
-variable {R : State.TransactionState → State.TransactionState → Prop}
-
-/-- An authorization keeps a relation of states that holds of each change of an account.
-
-The relation must be reflexive and transitive, and hold of each record of a read.
-
-It must hold of each change of an account and each new code. -/
-theorem rel_applyAuthorization (refl : ∀ s, R s s) (trans : ∀ {a b c}, R a b → R b c → R a c)
-    (read : ∀ s a, R s (s.recordAccountRead a))
-    (modify : ∀ {s s' a f}, s.modifyState fork a f = .ok s' → R s s')
-    (code : ∀ {s s' a c}, s.setCode fork a c = .ok s' → R s s') {chainId : Nat}
-    {done done' : Delegations Meter} {auth : Authorization}
-    (h : applyAuthorization fork chainId done auth = .ok done') : R done.state done'.state := by
-  rcases applyAuthorization_cases h with rfl | ⟨authority, -, -, ⟨-, rfl⟩ |
-    ⟨-, paid, state, refund, hpay, hdelegate, rfl⟩⟩
-  · exact refl _
-  · exact read _ _
-  · obtain ⟨hstate, -, -⟩ := state_payAuthorization hpay
-    rw [hstate] at hdelegate
-    obtain ⟨coded, hcode, hdelegate⟩ := bind_ok_iff.mp hdelegate
-    obtain ⟨bumped, hnonce, hdelegate⟩ := bind_ok_iff.mp hdelegate
-    cases hdelegate
-    exact trans (read _ _) (trans (code hcode) (modify hnonce))
-
-/-- Authorizations that succeed keep a relation of states that holds of each write they make.
-
-The relation must be reflexive and transitive, and hold of each record of a read.
-
-It must hold of each change of an account and each new code. -/
-theorem rel_foldlM_applyAuthorization (refl : ∀ s, R s s)
-    (trans : ∀ {a b c}, R a b → R b c → R a c) (read : ∀ s a, R s (s.recordAccountRead a))
-    (modify : ∀ {s s' a f}, s.modifyState fork a f = .ok s' → R s s')
-    (code : ∀ {s s' a c}, s.setCode fork a c = .ok s' → R s s') {chainId : Nat} :
-    ∀ {auths : List Authorization} {start done : Delegations Meter},
-      auths.foldlM (applyAuthorization fork chainId) start = .ok done →
-      R start.state done.state :=
-  fun {_ _ _} => foldlM_ok_rel (fun a b : Delegations Meter => R a.state b.state)
-    (fun a => refl a.state) trans
-    (fun _ _ _ h => rel_applyAuthorization refl trans read modify code h)
-
-/-- The first frame of a message keeps a relation of states that holds of each write it makes.
-
-The relation must be reflexive and transitive, and hold of each record of a read.
-
-It must hold of each change of an account and each new code.
-
-Only the authorizations write; the rest records reads. -/
-theorem rel_prepareFirstFrame (refl : ∀ s, R s s) (trans : ∀ {a b c}, R a b → R b c → R a c)
-    (read : ∀ s a, R s (s.recordAccountRead a))
-    (modify : ∀ {s s' a f}, s.modifyState fork a f = .ok s' → R s s')
-    (code : ∀ {s s' a c}, s.setCode fork a c = .ok s' → R s s') {chainId : Nat}
-    {message : Message fork} {state : State.TransactionState} {substate : Substate}
-    {auths : List Authorization} {paid : Std.ExtTreeSet Address} {first : FirstFrame fork Meter}
-    (h : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid =
-      .ok first) :
-    R state first.state := by
-  cases htarget : message.target with
-  | none =>
-    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
-    exact read _ _
-  | some target =>
-    obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htarget h
-    have hauth : R state run.done.state :=
-      rel_foldlM_applyAuthorization refl trans read modify code run.doneOk
-    -- After the authorizations, the first frame only records reads.
-    have base : R state run.read :=
-      run.read_of (trans hauth (read _ _)) hauth
-    -- The frame starts from the read of its code: of the recipient, or also of the delegate.
-    exact run.result_of (fun _ => trans base (read _ _))
-      fun _ _ _ => trans (trans base (read _ _)) (read _ _)
-
-end Rel
 
 /-- The first frame of a message keeps or wipes every storage of the state before it.
 
@@ -173,7 +100,7 @@ theorem keptOrWiped_deleteAccounts {state state' : State.TransactionState} {outp
       · exact keptOrWiped_clearAccountPreservingBalance hmid
       · cases hmid
         exact keptOrWiped_destroyAccount _
-  unfold deleteAccounts at h
+  unfold deleteAccounts deleteMarkedAccounts at h
   obtain ⟨deleted, hdeleted, h⟩ := bind_ok_iff.mp h
   cases h
   rw [Std.ExtTreeSet.foldlM_eq_foldlM_toList] at hdeleted
@@ -275,7 +202,7 @@ theorem keptOrWipedEmpty_deleteAccounts {state state' : State.TransactionState}
       · exact .of_sameOutside (sameOutside_clearAccountPreservingBalance hmid) hout
       · cases hmid
         exact .of_sameOutside (sameOutside_destroyAccount _ _) hout
-  unfold deleteAccounts at h
+  unfold deleteAccounts deleteMarkedAccounts at h
   obtain ⟨deleted, hdeleted, h⟩ := bind_ok_iff.mp h
   cases h
   rw [Std.ExtTreeSet.foldlM_eq_foldlM_toList] at hdeleted
@@ -457,6 +384,17 @@ theorem keptOrRead_processMessageCall {chainId : Nat} {message : Message fork}
     (h : processMessageCall (Meter := Meter) chainId message state substate auths paid =
       .ok output) :
     KeptOrRead address state output.state := by
+  -- The write of the pending code hashes keeps the storage, and every read.
+  have ofFrame : ∀ (evm : Evm fork Meter) (refund : Nat) (touched : Std.ExtTreeSet Address)
+      (t : State.TransactionState), KeptOrRead address t evm.state →
+      KeptOrRead address t (CallOutput.ofFrame evm refund touched).state := by
+    intro evm refund touched t k
+    rw [state_ofFrame]
+    split
+    · exact k
+    · rcases k with k | k
+      · exact .inl (k.trans keptOrWiped_writePendingCode)
+      · exact .inr (by rw [(writePendingCode_fields fork evm.state).2.2.2.2.2.2.1]; exact k)
   rw [processMessageCall_unfold] at h
   split at h
   · -- A halt before the first frame keeps the state, up to its reads.
@@ -475,12 +413,12 @@ theorem keptOrRead_processMessageCall {chainId : Nat} {message : Message fork}
     split at h
     · obtain ⟨⟨evm, _⟩, hrun, h⟩ := bind_ok_iff.mp h
       cases h
-      rw [state_ofFrame]
-      exact .of_keptOrWiped hstart (keptOrRead_processCreateMessage hrun hread)
+      exact ofFrame _ _ _ _
+        (.of_keptOrWiped hstart (keptOrRead_processCreateMessage hrun hread))
     · obtain ⟨⟨evm, _⟩, hrun, h⟩ := bind_ok_iff.mp h
       cases h
-      rw [state_ofFrame]
-      exact .of_keptOrWiped hstart (keptOrRead_processMessage hrun hread)
+      exact ofFrame _ _ _ _
+        (.of_keptOrWiped hstart (keptOrRead_processMessage hrun hread))
 
 /-- A transaction keeps or wipes the storage of `address`, unless it reads the account.
 
@@ -519,11 +457,8 @@ theorem keptOrRead_processTransaction {env : BlockEnvironment fork} {block : Sta
     {included : Included} {tx : Transaction} {out : TransactionOutput}
     (h : processTransaction env block included tx = .ok out) :
     KeptOrRead address (.ofBlock block) out.state := by
-  by_cases hhegota : .hegota ≤ fork
-  · rw [processTransaction_of_hegota_le hhegota] at h
-    cases h
   by_cases hglam : .glamsterdam ≤ fork
-  · rw [processTransaction_of_glamsterdam hglam (Nat.lt_of_not_le hhegota)] at h
+  · rw [processTransaction_of_glamsterdam hglam ] at h
     exact keptOrRead_runTransaction h
   · rw [processTransaction_of_lt_glamsterdam (Nat.lt_of_not_le hglam)] at h
     exact keptOrRead_runTransaction h
@@ -563,7 +498,15 @@ An authorization from `address` at nonce 0 must find no code there.
 
 An account empty at the end was empty at the start.
 
-The message marks the account for deletion only if it was marked at the start. -/
+The message marks the account for deletion only if it was marked at the start.
+
+With nonce keys, `address` must not be the nonce manager, unless the run starts with a payer.
+
+There an approval with payment writes its slots by EIP-8250, though no frame runs there.
+
+From Hegotá, the run starts with no pending code hash.
+
+From Hegotá, no indicator of EIP-7851 may have the hash of the empty code. -/
 theorem keptOrWipedEmpty_processMessageCall_of_away {chainId : Nat} {message : Message fork}
     {state : State.TransactionState} {substate : Substate} {auths : List Authorization}
     {paid : Std.ExtTreeSet Address} {output : CallOutput}
@@ -572,7 +515,10 @@ theorem keptOrWipedEmpty_processMessageCall_of_away {chainId : Nat} {message : M
     (away : CallAway (Meter := Meter) address chainId message state substate auths paid)
     (funded : SenderHasNonce address message state)
     (creates : message.target = none → message.codeAddress = none)
-    (codeless : CodelessAtZero address state auths) :
+    (codeless : CodelessAtZero address state auths)
+    (keys : KeyedNoncesElsewhere address message.txEnv ∨ substate.frame.payer.isSome)
+    (pending : .hegota ≤ fork → state.pendingCode = ∅)
+    (nonempty : .hegota ≤ fork → IndicatorsNotEmpty) :
     KeptOrWipedEmpty address state output.state ∧
       (address ∉ substate.accountsToDelete → address ∉ output.accountsToDelete) := by
   rw [processMessageCall_unfold] at h
@@ -583,6 +529,11 @@ theorem keptOrWipedEmpty_processMessageCall_of_away {chainId : Nat} {message : M
     · cases h
       exact ⟨.of_eq rfl fun _ => rfl, fun _ => by simp [CallOutput.ofHalt]⟩
   · rename_i first hfirst
+    -- The first frame keeps the transaction of the message.
+    have hkeys : KeyedNoncesElsewhere address first.message.txEnv ∨
+        first.substate.frame.payer.isSome := by
+      rw [txEnv_prepareFirstFrame hfirst, frame_prepareFirstFrame hfirst]
+      exact keys
     obtain ⟨hstart, hsame⟩ := keptOrWipedEmpty_prepareFirstFrame hfirst codeless
     obtain ⟨hcaller, hvalue, hmoves, hcreate⟩ := transfer_prepareFirstFrame hfirst
     -- The first frame moves the value from the sender, which keeps its nonce.
@@ -602,23 +553,39 @@ theorem keptOrWipedEmpty_processMessageCall_of_away {chainId : Nat} {message : M
     have hfar := away first hfirst
     unfold FirstFrame.start at hfar
     rw [htarget] at hfar
+    -- The pending code hashes of the first frame are valid: there are none.
+    have vfirst : .hegota ≤ fork → PendingCodesValid first.state := fun hf =>
+      pendingCodesValid_of_pendingCode_eq_empty
+        ((pendingCode_prepareFirstFrame hfirst).trans (pending hf))
+    -- The write of the pending code hashes of a frame that ends keeps the property.
+    have ofFrameEmpty : ∀ {evm : Evm fork Meter} {refund : Nat}
+        {touched : Std.ExtTreeSet Address} {t : State.TransactionState},
+        KeptOrWipedEmpty address t evm.state → (.hegota ≤ fork → PendingCodesValid evm.state) →
+        KeptOrWipedEmpty address t (CallOutput.ofFrame evm refund touched).state := by
+      intro evm refund touched t k valid
+      rw [state_ofFrame]
+      split
+      · exact k
+      · exact k.trans (keptOrWipedEmpty_writePendingCode fun hf _ _ hp =>
+        (valid hf).ne_empty (nonempty hf) hp)
     split at h
     · rename_i hnone
       rw [hnone] at hfar
       obtain ⟨⟨evm, _⟩, hrun, h⟩ := bind_ok_iff.mp h
       cases h
       have hcode : first.message.codeAddress = none := (hcreate hnone).trans (creates hnone)
-      obtain ⟨k, u⟩ := keptOrWipedEmpty_processCreateMessage_of_away hrun hfar hfunded hcode
-      rw [state_ofFrame]
-      exact ⟨hstart.trans k, fun hu hx =>
+      obtain ⟨k, u⟩ :=
+        keptOrWipedEmpty_processCreateMessage_of_away hrun hfar hfunded hcode hkeys
+      exact ⟨hstart.trans (ofFrameEmpty k fun hf =>
+        pendingCodesValid_processCreateMessage hrun (vfirst hf)), fun hu hx =>
         u (hunmarked hu) (accountsToDelete_ofFrame_subset _ _ _ _ hx)⟩
     · rename_i t hsome
       rw [hsome] at hfar
       obtain ⟨⟨evm, _⟩, hrun, h⟩ := bind_ok_iff.mp h
       cases h
-      obtain ⟨k, u⟩ := keptOrWipedEmpty_processMessage_of_away hrun hfar hfunded
-      rw [state_ofFrame]
-      exact ⟨hstart.trans k, fun hu hx =>
+      obtain ⟨k, u⟩ := keptOrWipedEmpty_processMessage_of_away hrun hfar hfunded hkeys
+      exact ⟨hstart.trans (ofFrameEmpty k fun hf =>
+        pendingCodesValid_processMessage hrun (vfirst hf)), fun hu hx =>
         u (hunmarked hu) (accountsToDelete_ofFrame_subset _ _ _ _ hx)⟩
 
 variable (Meter) in
@@ -648,12 +615,15 @@ An authorization from `address` at nonce 0 must find no code there.
 
 An account empty at the end was empty at the start.
 
+From Hegotá, no indicator of EIP-7851 may have the hash of the empty code.
+
 It runs with the gas meter `Meter`. -/
 theorem keptOrWipedEmpty_runTransaction_of_away {env : BlockEnvironment fork}
     {block : State.BlockState} {included : Included} {tx : Transaction} {out : TransactionOutput}
     (h : runTransaction Meter env block included tx = .ok out)
     (away : TransactionAway Meter address env block included tx out)
-    (codeless : CodelessAtZero address (.ofBlock block) tx.authorizations) :
+    (codeless : CodelessAtZero address (.ofBlock block) tx.authorizations)
+    (nonempty : .hegota ≤ fork → IndicatorsNotEmpty) :
     KeptOrWipedEmpty address (.ofBlock block) out.state := by
   obtain ⟨target, bought, message, output, settled, run⟩ := runTransaction_eq_ok h
   have far := away run
@@ -672,6 +642,8 @@ theorem keptOrWipedEmpty_runTransaction_of_away {env : BlockEnvironment fork}
     exact codeless auth ha hr hz
   obtain ⟨km, unmarked⟩ := keptOrWipedEmpty_processMessageCall_of_away houtput far hfunded
     (fun hn => codeAddress_transactionMessage (message := message) hmessage hn) hcodeless
+    (.inl (.of_none (by show message.txEnv.frame = none; rw [txEnv_transactionMessage hmessage])))
+    (fun _ => (pendingCode_buyGas hbought).trans rfl) nonempty
   -- The transaction starts with no account to delete.
   have hmarks := unmarked (by simp [startSubstate, Substate.empty])
   exact kb.trans (km.trans ((keptOrWipedEmpty_settleGas hsettle).trans
@@ -685,6 +657,8 @@ An authorization from `address` at nonce 0 must find no code there.
 
 An account empty at the end was empty at the start.
 
+From Hegotá, no indicator of EIP-7851 may have the hash of the empty code.
+
 It runs with the gas meter of its fork. -/
 theorem keptOrWipedEmpty_processTransaction_of_away {env : BlockEnvironment fork}
     {block : State.BlockState} {included : Included} {tx : Transaction} {out : TransactionOutput}
@@ -692,15 +666,14 @@ theorem keptOrWipedEmpty_processTransaction_of_away {env : BlockEnvironment fork
     (away : fork < .glamsterdam → TransactionAway Nat address env block included tx out)
     (awayState : .glamsterdam ≤ fork →
       TransactionAway StateGasMeter address env block included tx out)
-    (codeless : CodelessAtZero address (.ofBlock block) tx.authorizations) :
+    (codeless : CodelessAtZero address (.ofBlock block) tx.authorizations)
+    (nonempty : .hegota ≤ fork → IndicatorsNotEmpty) :
     KeptOrWipedEmpty address (.ofBlock block) out.state := by
-  by_cases hhegota : .hegota ≤ fork
-  · rw [processTransaction_of_hegota_le hhegota] at h
-    cases h
   by_cases hglam : .glamsterdam ≤ fork
-  · rw [processTransaction_of_glamsterdam hglam (Nat.lt_of_not_le hhegota)] at h
-    exact keptOrWipedEmpty_runTransaction_of_away h (awayState hglam) codeless
+  · rw [processTransaction_of_glamsterdam hglam ] at h
+    exact keptOrWipedEmpty_runTransaction_of_away h (awayState hglam) codeless nonempty
   · rw [processTransaction_of_lt_glamsterdam (Nat.lt_of_not_le hglam)] at h
     exact keptOrWipedEmpty_runTransaction_of_away h (away (Nat.lt_of_not_le hglam)) codeless
+      nonempty
 
 end EthLib.Execution.Transactions

@@ -172,6 +172,18 @@ def wp (fork : Fork) (runChild : MessageRunner fork Meter bound) (op : Op)
   | .tstore => .dencun ≤ fork ∧ Ends evm Q (tstoreStep evm)
   | .log n => Ends evm Q (logStep n.val evm)
   | .selfdestruct => Ends evm Q (selfdestructStep fork evm)
+  -- The opcodes of a frame transaction, from Hegotá.
+  | .approve => .hegota ≤ fork ∧ Ends evm Q (approveStep evm)
+  | .txparam => .hegota ≤ fork ∧ Ends evm Q (txparamStep evm)
+  | .framedataload => .hegota ≤ fork ∧ Ends evm Q (framedataloadStep evm)
+  | .framedatacopy =>
+    .hegota ≤ fork ∧ Ends evm Q (frameCopy OPCODE_FRAMEDATACOPY_BASE FrameTxEnv.frameData evm)
+  | .frameparam => .hegota ≤ fork ∧ Ends evm Q (frameparamStep evm)
+  | .hasclaim => .hegota ≤ fork ∧ Ends evm Q (hasclaimStep evm)
+  | .txtrace => .provisional ≤ fork ∧ Ends evm Q (txtraceStep evm)
+  | .eventdatacopy => .provisional ≤ fork ∧ Ends evm Q (eventdatacopyStep evm)
+  -- From Hegotá, the record of an indicator by EIP-7851.
+  | .setselfdelegate => Ends evm Q (setselfdelegateStep fork evm)
   -- The opcodes that send a message: the runner ends it, then the frame resumes.
   | .call => EndsBy runChild evm Q (callStep .call evm)
   | .callcode => EndsBy runChild evm Q (callStep .callcode evm)
@@ -198,25 +210,29 @@ attribute [local simp] endsBy_unspecified
 
 /-- The weakest precondition of an opcode is that of its step, at every fork.
 
-The byte at the program counter of the frame decodes to `op`.
+The byte at the program counter of the frame decodes to `op`, which a pure context admits.
 
 Then it holds exactly when the step ends in `Q`, under the runner of messages. -/
 theorem wp_iff_endsBy {runChild : MessageRunner fork Meter bound} {evm : Evm fork Meter}
     {Q : Evm fork Meter → Prop} {op : Op} (hlt : evm.pc < evm.code.size)
-    (hop : Op.ofByte fork evm.code[evm.pc] = some op) :
+    (hop : Op.ofByte fork evm.code[evm.pc] = some op)
+    (admitted : evm.message.txEnv.pure = true → op.pureAdmitted = true) :
     wp fork runChild op Q evm ↔ EndsBy runChild evm Q (step fork evm) := by
+  have pure : (evm.message.txEnv.pure && !op.pureAdmitted) = false := by
+    cases hpure : evm.message.txEnv.pure <;> simp_all
   unfold step stepWith
   dsimp (config := { zeta := false }) only [id]
-  simp only [hlt, ↓reduceDIte, hop]
-  clear hop
+  simp only [hlt, ↓reduceDIte, hop, pure, Bool.false_eq_true, ↓reduceIte]
+  clear hop pure admitted
   -- Each opcode runs one instruction, which some forks gate.
   --
   -- The weakest precondition of a gated opcode carries the same gate.
   cases op <;>
     simp only [wp, instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
       environmentStep, accountStep, storageStep, transientStorageStep, logOpStep,
-      selfdestructOpStep, messageInstruction, callInstruction, callInstructionFor,
-      createInstruction, HOrElse.hOrElse, OrElse.orElse, Option.orElse, endsBy_map_next] <;>
+      selfdestructOpStep, frameStep, setselfdelegateOpStep, messageInstruction, callInstruction,
+      callInstructionFor, createInstruction, HOrElse.hOrElse, OrElse.orElse, Option.orElse,
+      endsBy_map_next] <;>
     first
     | rfl
     | (by_cases hf : Fork.homestead ≤ fork <;> simp [hf]; done)
@@ -227,17 +243,28 @@ theorem wp_iff_endsBy {runChild : MessageRunner fork Meter bound} {evm : Evm for
     | (by_cases hf : Fork.paris ≤ fork <;> simp [hf]; done)
     | (by_cases hf : Fork.dencun ≤ fork <;> simp [hf]; done)
     | (by_cases hf : Fork.glamsterdam ≤ fork <;> simp [hf]; done)
+    | (by_cases hf : Fork.hegota ≤ fork <;> simp [hf]; done)
+    | (by_cases hp : Fork.provisional ≤ fork
+       · have hg : Fork.hegota ≤ fork := Nat.le_trans (by decide) hp
+         simp [hp, hg]
+       · by_cases hf : Fork.hegota ≤ fork <;> simp [hp, hf]
+       done)
 
 /-- The weakest precondition of the step of a frame, at every fork, for the postcondition `Q`.
 
 Past the end of its code, the frame stops as STOP does.
 
-A byte that is no opcode at the fork halts it exceptionally. -/
+A byte that is no opcode at the fork halts it exceptionally.
+
+So does an opcode that a pure context does not admit. -/
 def wpFrame (fork : Fork) (runChild : MessageRunner fork Meter bound) (Q : Evm fork Meter → Prop)
     (evm : Evm fork Meter) : Prop :=
   if h : evm.pc < evm.code.size then
     match Op.ofByte fork evm.code[evm.pc] with
-    | some op => wp fork runChild op Q evm
+    | some op =>
+      if evm.message.txEnv.pure && !op.pureAdmitted then
+        Q (exceptionalHalt evm (.impureInstruction evm.code[evm.pc]))
+      else wp fork runChild op Q evm
     | none => Q (exceptionalHalt evm (.invalidOpcode evm.code[evm.pc]))
   else Ends evm Q (stopStep evm)
 
@@ -249,7 +276,18 @@ theorem wpFrame_iff_endsBy {runChild : MessageRunner fork Meter bound} {evm : Ev
   split
   · next hlt =>
     split
-    · next op hop => exact wp_iff_endsBy hlt hop
+    · next op hop =>
+      split
+      · next impure =>
+        -- An opcode that a pure context bans is an exceptional halt, which does not abort.
+        unfold step stepWith
+        dsimp (config := { zeta := false }) only [id]
+        simp only [hlt, ↓reduceDIte, hop, impure, ↓reduceIte]
+        rw [endsBy_throw]
+        exact (and_iff_right rfl).symm
+      · next admitted =>
+        refine wp_iff_endsBy hlt hop fun pure => ?_
+        simpa [pure] using admitted
     · next hop =>
       -- An invalid opcode is an exceptional halt, which does not abort the run.
       unfold step stepWith
@@ -266,13 +304,16 @@ theorem wpFrame_iff_endsBy {runChild : MessageRunner fork Meter bound} {evm : Ev
 
 /-- A running frame reaches a frame of `Q` in one step exactly when its instruction ends in `Q`.
 
-The instruction is that of the opcode that the byte at the program counter decodes to. -/
+The instruction is that of the opcode that the byte at the program counter decodes to.
+
+A pure context must admit the opcode. -/
 theorem exists_step_iff_ends {evm : Evm fork Meter} {Q : Evm fork Meter → Prop} {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)} (running : evm.running = true)
     (hlt : evm.pc < evm.code.size) (decoded : Op.ofByte fork evm.code[evm.pc] = some op)
-    (hrun : instruction fork op = some run) :
+    (hrun : instruction fork op = some run)
+    (admitted : evm.message.txEnv.pure = true → op.pureAdmitted = true) :
     (∃ after, Step fork evm after ∧ Q after) ↔ Ends evm Q (run evm) := by
-  have hs := step_of_instruction hlt decoded hrun
+  have hs := step_of_instruction hlt decoded hrun admitted
   constructor
   · rintro ⟨after, h, hq⟩
     cases h with
@@ -295,41 +336,54 @@ theorem exists_step_iff_ends {evm : Evm fork Meter} {Q : Evm fork Meter → Prop
 
 /-- The weakest precondition of an opcode with an instruction is that its instruction ends in `Q`.
 
-It holds for every runner of messages, since the instruction sends none. -/
+It holds for every runner of messages, since the instruction sends none.
+
+A pure context must admit the opcode. -/
 theorem wp_iff_ends {runChild : MessageRunner fork Meter bound} {evm : Evm fork Meter}
     {Q : Evm fork Meter → Prop} {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)} (hlt : evm.pc < evm.code.size)
-    (decoded : Op.ofByte fork evm.code[evm.pc] = some op) (hrun : instruction fork op = some run) :
+    (decoded : Op.ofByte fork evm.code[evm.pc] = some op) (hrun : instruction fork op = some run)
+    (admitted : evm.message.txEnv.pure = true → op.pureAdmitted = true) :
     wp fork runChild op Q evm ↔ Ends evm Q (run evm) := by
-  rw [wp_iff_endsBy hlt decoded, step_of_instruction hlt decoded hrun, endsBy_map_next]
+  rw [wp_iff_endsBy hlt decoded admitted, step_of_instruction hlt decoded hrun admitted,
+    endsBy_map_next]
 
 /-- The weakest precondition of an opcode with an instruction, at every fork.
 
-The frame runs, and its byte at the program counter decodes to the opcode.
+The frame runs.
+
+Its byte at the program counter decodes to the opcode.
+
+A pure context admits it.
 
 Then it holds exactly when one step reaches a frame that `Q` holds of. -/
 theorem wp_iff_step {runChild : MessageRunner fork Meter bound} {evm : Evm fork Meter}
     {Q : Evm fork Meter → Prop} {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)} (running : evm.running = true)
     (hlt : evm.pc < evm.code.size) (decoded : Op.ofByte fork evm.code[evm.pc] = some op)
-    (hrun : instruction fork op = some run) :
+    (hrun : instruction fork op = some run)
+    (admitted : evm.message.txEnv.pure = true → op.pureAdmitted = true) :
     wp fork runChild op Q evm ↔ ∃ after, Step fork evm after ∧ Q after :=
-  (wp_iff_ends hlt decoded hrun).trans (exists_step_iff_ends running hlt decoded hrun).symm
+  (wp_iff_ends hlt decoded hrun admitted).trans
+    (exists_step_iff_ends running hlt decoded hrun admitted).symm
 
 /-- The runner of no message: its bound admits none. -/
 def noMessage : MessageRunner fork Meter 0 := fun _ _ lt => absurd lt (Nat.not_lt_zero _)
 
 /-- A triple of one step, from the weakest precondition of an opcode with an instruction.
 
-Each frame of `P` runs, decodes the opcode, and meets the weakest precondition of `Q`. -/
+Each frame of `P` runs, decodes the opcode, and meets the weakest precondition of `Q`.
+
+A pure context of a frame of `P` admits the opcode. -/
 theorem Hoare.of_wp {P Q : Evm fork Meter → Prop} {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)}
     (hrun : instruction fork op = some run)
+    (admitted : ∀ evm, P evm → evm.message.txEnv.pure = true → op.pureAdmitted = true)
     (h : ∀ evm, P evm → evm.running = true ∧ ∃ hlt : evm.pc < evm.code.size,
       Op.ofByte fork evm.code[evm.pc] = some op ∧ wp fork noMessage op Q evm) :
     Hoare fork P Q :=
   Triple.of_step fun evm hp =>
     let ⟨running, hlt, decoded, hwp⟩ := h evm hp
-    (wp_iff_step running hlt decoded hrun).mp hwp
+    (wp_iff_step running hlt decoded hrun (admitted evm hp)).mp hwp
 
 end EthLib.Execution.Evm.Logic

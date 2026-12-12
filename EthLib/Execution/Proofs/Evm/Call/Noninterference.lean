@@ -322,6 +322,8 @@ private theorem callStep_eq_resolve (kind : CallKind) (evm : Evm fork Meter) :
     let (call, evm) ← popCallOperands kind evm
     if fork ≥ .glamsterdam ∧ kind = .call ∧ evm.message.isStatic ∧ call.value ≠ 0 then
       throw .writeInStaticContext
+    if evm.message.txEnv.pure ∧ !pureCallee fork call.address then
+      throw (.impureInstruction 0xfa)
     let ranges := [(call.inputStart, call.inputSize), (call.outputStart, call.outputSize)]
     let growth := extendMemory evm.memory.size ranges
     let (cold, evm) := accessAddress evm call.address
@@ -410,7 +412,8 @@ private theorem accessDelegation_rel {g1 g2 : Evm fork Meter}
     · cases h
   | ok bytes =>
     simp only [bind, Except.bind]
-    cases (if fork ≥ .pectra then delegatedAddress bytes else none) with
+    cases (if fork ≥ .pectra ∧ !isProtocolVerifier fork address then delegatedAddress fork bytes
+        else none) with
     | none =>
       dsimp only [pure, Except.pure]
       constructor
@@ -631,6 +634,11 @@ private theorem callStep_sim {e1 e2 : Evm fork Meter}
     rw [k1, k2]
     exact ⟨fun _ h _ => h, fun _ h => by cases h⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false static)] at k1 k2
+  by_cases pure : p1.message.txEnv.pure = true ∧ (!pureCallee fork call.address) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true pure)] at k1 k2
+    rw [k1, k2]
+    exact ⟨fun _ h _ => h, fun _ h => by cases h⟩
+  rw [ite_eq_right_of_eq_false _ _ (eq_false pure)] at k1 k2
   have hqs : (accessAddress p1 call.address).2.state = e1.state := by
     rw [state_accessAddress, hpe]
   have hqm : (accessAddress p1 call.address).2.message = e1.message := by
@@ -977,11 +985,19 @@ theorem messageInstruction_agrees {account : Address → Prop}
   · exact callStep_sim hrel hcodes hcurrent _
   · exact createStep_sim hrel hcurrent _
 
-/-- Each step gives agreeing results when it starts from agreeing frames.
+/-- Each step gives agreeing results from agreeing frames.
 
-It covers every opcode: those of the instruction table, the calls and the creations. -/
+It covers every opcode: those of the instruction table, the calls and the creations.
+
+In a frame transaction, APPROVE reads the sender and its nonce domain, by EIP-8141 and EIP-8250.
+
+In an assertion frame, TXTRACE reads the value before the transaction of each write, by EIP-7906.
+
+So the sets must hold those. -/
 theorem step_agrees {account : Address → Prop}
     {slot : Address → Bytes32 → Prop} {code : Hash32 → Prop} {e1 e2 : Evm fork Meter}
+    (hframe : FrameReadsIn account slot e1.message.txEnv)
+    (hwrites : AssertFrame e1.message.txEnv → .hegota ≤ fork → WritesIn account slot e1.state)
     (hrel : FrameAgrees account slot code e1 e2)
     (hcodes : CodesIn account code e1.state)
     (hcurrent : account e1.message.currentTarget) :
@@ -998,10 +1014,14 @@ theorem step_agrees {account : Address → Prop}
     | none => exact ⟨fun _ h _ => h, fun _ h => by cases h⟩
     | some op =>
       dsimp only
+      by_cases hpure : (e1.message.txEnv.pure && !op.pureAdmitted) = true
+      · simp only [hpure, ↓reduceIte]
+        exact ⟨fun _ h _ => h, fun _ h => by cases h⟩
+      simp only [hpure, Bool.false_eq_true, ↓reduceIte]
       cases hi : instruction (Meter := Meter) fork op with
       | some run =>
         dsimp only
-        obtain ⟨herr, hok⟩ := instruction_agrees hi hrel hcodes hcurrent
+        obtain ⟨herr, hok⟩ := instruction_agrees hi hframe hwrites hrel hcodes hcurrent
         refine ⟨fun err h nab => ?_, fun r1 h reads => ?_⟩
         · cases hr : run e1 with
           | error e =>

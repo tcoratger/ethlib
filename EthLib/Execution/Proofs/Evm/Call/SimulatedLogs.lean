@@ -58,8 +58,8 @@ private theorem stepRules_logsMatch (hfork : fork ≥ .glamsterdam) :
     unfold LogsMatch at hm ⊢
     rw [h.simulatedLogs, h.logs]
     exact hm
-  sstore _ _ _ _ _ h := h
-  tstore _ _ _ _ h := h
+  sstore _ _ _ _ _ _ h := h
+  tstore _ _ _ h := h
   log _ _ hsub _ _ h := by
     unfold LogsMatch at h ⊢
     rw [hsub]
@@ -67,6 +67,10 @@ private theorem stepRules_logsMatch (hfork : fork ≥ .glamsterdam) :
     rw [h]
   selfdestruct _ _ h := logsMatch_finishSelfdestruct hfork h
   incrementNonce _ _ _ _ h := h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact fun h => h
   incorporate h hc := logsMatch_incorporateChild hc (h hc)
 
 /-- From Glamsterdam, calls and creations that start with equal lists end with equal lists. -/
@@ -80,7 +84,8 @@ private theorem logsMatch_processMessage_induction [LawfulGasMeter Meter]
       (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
         substate.simulatedLogs = substate.logs → LogsMatch ended.val) :=
-  (stepRules_logsMatch hfork).processMessage
+  (stepRules_logsMatch hfork).processMessage_of_approve
+    (fun h hm => by unfold LogsMatch at hm ⊢; rw [(approveStep_writes h).1]; exact hm)
     (M := fun _ _ substate _ ended => substate.simulatedLogs = substate.logs → LogsMatch ended)
     (fun {message _ _ substate _ _ ended} hentry hd start => by
       have h0 : LogsMatch ended := hd (by

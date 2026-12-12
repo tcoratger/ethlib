@@ -54,7 +54,7 @@ theorem ChainRun.baseFee_lt_two_pow_256 {chain : BlockChain}
     block.header.baseFeePerGas hLondon < 2 ^ 256 := by
   induction run generalizing i with
   | nil => simp at hAt
-  | @cons chain f₀ b₀ post rest checkSeal transition tail ih =>
+  | @cons chain f₀ b₀ post rest checkSeal transition _ tail ih =>
     -- The first block of the run has the base fee that the chain gives it.
     have own : ∀ hLondon : .london ≤ f₀, b₀.header.baseFeePerGas hLondon < 2 ^ 256 := by
       intro hLondon

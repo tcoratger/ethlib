@@ -169,11 +169,26 @@ theorem stepBurnLog_of_not_runsSelfdestruct {evm : Evm fork Meter}
     (other : ¬RunsSelfdestruct evm) (after : Evm fork Meter) : stepBurnLog evm after = .empty :=
   ite_eq_right other
 
-/-- A successful step that gives the next frame lowers the supply by the total of its log. -/
+/-- A successful step that gives the next frame lowers the supply by the total of its log.
+
+The fork must be before Hegotá, or the frame of the transaction must not approve payment.
+
+From Hegotá, an APPROVE with payment debits the payer by the maximal cost, by EIP-8141.
+
+That drop is not in the log.
+
+APPROVE is no instruction before Hegotá.
+
+An approval without payment keeps the state, so only frames that may approve payment are excluded.
+-/
 theorem supply_of_step_eq_next {evm after : Evm fork Meter}
+    (hp : fork < .hegota ∨ NoPayment evm.message.txEnv)
     (h : step fork evm = .ok (.next after)) :
     after.state.supply + (stepBurnLog evm after).total = evm.state.supply := by
-  rcases ordinaryStepRules_supply.step h with ⟨runs, _, next, sd⟩ | ⟨other, keeps⟩
+  have rules := ordinaryStepRules_supply (fork := fork) (Meter := Meter)
+  rcases rules.toFrameStepRules.step_of_approveSince (fun hc => rules.incorporate hc)
+      (fun hfork _ ha => rules.static (staticStep_approveStep_of_hegota hfork hp ha)) h with
+    ⟨runs, _, next, sd⟩ | ⟨other, keeps⟩
   · cases next
     rw [stepBurnLog_of_runsSelfdestruct runs]
     exact supply_selfdestructStep sd
@@ -185,10 +200,9 @@ theorem supply_of_step_eq_next {evm after : Evm fork Meter}
 theorem supply_of_step_eq_child {evm caller : Evm fork Meter} {message : Message fork}
     {resume : Evm fork Meter → Except EvmError (Evm fork Meter)}
     (h : step fork evm = .ok (.child caller message resume)) :
-    caller.state.supply = evm.state.supply := by
-  rcases ordinaryStepRules_supply.step h with ⟨-, _, next, -⟩ | ⟨-, keeps⟩
-  · cases next
-  · exact keeps.1
+    caller.state.supply = evm.state.supply :=
+  (ordinaryStepRules_supply.toFrameStepRules.step_child
+    (fun hc => ordinaryStepRules_supply.incorporate hc) h).1
 
 omit [GasMeter Meter] in
 /-- Each burn that the log of a step counts is the burn of SELFDESTRUCT from the frame before.

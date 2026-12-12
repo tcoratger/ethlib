@@ -463,9 +463,10 @@ theorem sstore_writes (hfork : .berlin ≤ fork) {pc : Nat}
     (hacc : (S.getAccountOptional message.currentTarget).isSome = true)
     -- The budget is 25,000 gas before Glamsterdam and 125,000 from Glamsterdam.
     (hgas : 25000 * storageGasScale fork ≤ gas) :
-    -- The write changes one slot.
+    -- The write changes one slot, and keeps the pending code hashes.
     ∃ S', WritesStorage message.currentTarget
         (setSlot (storageOf S message.currentTarget) key new) S S' ∧
+      S'.pendingCode = S.pendingCode ∧
       Hoare fork (At code message pc (key :: new :: rest) memory gas S substate returnData)
         -- It pays at most 22,100 gas before Glamsterdam and 110,500 from it.
         --
@@ -477,12 +478,13 @@ theorem sstore_writes (hfork : .berlin ≤ fork) {pc : Nat}
     (S.getStorageOriginal message.currentTarget (U256.toBeBytes key))
     (S.getStorage message.currentTarget (U256.toBeBytes key)) new
     (decide (U256.toBeBytes key ∉ substate.accessedStorageKeys.getD message.currentTarget ∅))
-  obtain ⟨S', hs, ho, -, ha, hc, -, h⟩ := sstore_of_account (code := code) (pc := pc)
+  -- In a frame transaction, the write also records its frame, which keeps the logs.
+  obtain ⟨S', hs, ho, -, ha, hc, -, hp, h⟩ := sstore_of_accountG_frame (code := code) (pc := pc)
     (gas := gas) (rest := rest) (key := key) (new := new) (memory := memory)
     (substate := substate) (returnData := returnData) hfork hlt hbyte hstatic rfl
     (by simp only [GasCosts.CALL_STIPEND]; omega) (by omega) hacc
-  refine ⟨S', ⟨fun slot => ?_, fun o k hne => ho o k (.inl hne), ha, hc⟩,
-    Triple.consequence h (fun _ h => h) fun evm h => by
+  refine ⟨S', ⟨fun slot => ?_, fun o k hne => ho o k (.inl hne), ha, hc⟩, hp,
+    Triple.consequence h.toHoare (fun _ h => h) fun evm ⟨_, _, _, h⟩ => by
       refine ⟨_, _, ?_, ?_, h⟩
       · omega
       · rfl⟩
@@ -493,6 +495,29 @@ theorem sstore_writes (hfork : .berlin ≤ fork) {pc : Nat}
     exact hs
   · simp only [hk, ite_false]
     exact ho _ _ (.inr fun e => hk (U256.toBeBytes_inj e))
+
+/-- SSTORE of `new` at the slot `key`, followed by a specification from the frame after it.
+
+It holds from each state that writes the slot and keeps the pending code hashes.
+
+The scaled write budget is charged. -/
+theorem sstore_then_pending (hfork : .berlin ≤ fork) {pc : Nat}
+    {key new : U256} {rest : List U256} {gas : Nat} {S : State.TransactionState}
+    {Q : Evm fork Nat → Prop} (hlt : pc < code.size) (hbyte : code[pc] = 0x55)
+    (hstatic : message.isStatic = false)
+    (hacc : (S.getAccountOptional message.currentTarget).isSome = true)
+    (hgas : 25000 * storageGasScale fork ≤ gas)
+    (next : ∀ S', WritesStorage message.currentTarget
+        (setSlot (storageOf S message.currentTarget) key new) S S' →
+      S'.pendingCode = S.pendingCode →
+      (S'.getAccountOptional message.currentTarget).isSome = true → ∀ g ss,
+      gas ≤ g + 22100 * storageGasScale fork → ss.logs = substate.logs →
+      Spec fork (At code message (pc + 1) rest memory g S' ss returnData) Q) :
+    Spec fork (At code message pc (key :: new :: rest) memory gas S substate returnData) Q := by
+  obtain ⟨S', hw, hp, h⟩ := sstore_writes (rest := rest) (memory := memory) (substate := substate)
+    (returnData := returnData) hfork hlt hbyte hstatic hacc hgas
+  exact Triple.seq h (Triple.of_gas_logs fun g ss hg hl =>
+    next S' hw hp (by rw [hw.2.2.1]; exact hacc) g ss hg hl)
 
 /-- SSTORE of `new` at the slot `key`, followed by a specification from the frame after it.
 
@@ -508,11 +533,8 @@ theorem sstore_then (hfork : .berlin ≤ fork) {pc : Nat}
       (S'.getAccountOptional message.currentTarget).isSome = true → ∀ g ss,
       gas ≤ g + 22100 * storageGasScale fork → ss.logs = substate.logs →
       Spec fork (At code message (pc + 1) rest memory g S' ss returnData) Q) :
-    Spec fork (At code message pc (key :: new :: rest) memory gas S substate returnData) Q := by
-  obtain ⟨S', hw, h⟩ := sstore_writes (rest := rest) (memory := memory) (substate := substate)
-    (returnData := returnData) hfork hlt hbyte hstatic hacc hgas
-  exact Triple.seq h (Triple.of_gas_logs fun g ss hg hl =>
-    next S' hw (by rw [hw.2.2.1]; exact hacc) g ss hg hl)
+    Spec fork (At code message pc (key :: new :: rest) memory gas S substate returnData) Q :=
+  sstore_then_pending hfork hlt hbyte hstatic hacc hgas fun S' hw _ => next S' hw
 
 /-- From Berlin, SLOAD of the slot `key`, followed by a specification from the frame after it.
 
@@ -520,13 +542,15 @@ It pushes the word of the slot, records the read, and pays at most 2,100 gas. -/
 theorem sload_then (hfork : .berlin ≤ fork) {pc : Nat} {key : U256} {rest : List U256}
     {gas : Nat} {S : State.TransactionState} {Q : Evm fork Nat → Prop}
     (hlt : pc < code.size) (hbyte : code[pc] = 0x54) (hgas : 2100 ≤ gas)
+    -- A pure frame halts on SLOAD, by EIP-8141.
+    (hpure : message.txEnv.pure = false)
     (next : ∀ g ss, gas ≤ g + 2100 → ss.logs = substate.logs →
       Spec fork (At code message (pc + 1) (storageOf S message.currentTarget key :: rest) memory g
         (S.recordStorageRead message.currentTarget (U256.toBeBytes key)) ss returnData) Q) :
     Spec fork (At code message pc (key :: rest) memory gas S substate returnData) Q := by
   have hp := sloadPrice_le (decide (U256.toBeBytes key ∉
     substate.accessedStorageKeys.getD message.currentTarget ∅))
-  exact Triple.seq (sload hfork hlt hbyte rfl (Nat.le_trans hp hgas))
+  exact Triple.seq (sload hfork hlt hbyte rfl (Nat.le_trans hp hgas) hpure)
     (next _ _ (by omega) rfl)
 
 /-- MSTORE of a word at the offset `t`, where memory of `s` bytes grows by `e` for 3 gas.
@@ -640,10 +664,14 @@ def deqGas : Nat → Nat
 
 /-- What a stopped frame holds at the end of the system call, from the state `S`.
 
-It stops with no error, returns `size` bytes of the memory `M`, and holds the storage `store`. -/
+It stops with no error, returns `size` bytes of the memory `M`, and holds the storage `store`.
+
+From Hegotá, it keeps the pending code hashes of `S`. -/
 def Returned {fork : Fork} (target : Address) (M : ByteArray) (size : Nat)
     (store : U256 → U256) (S : TransactionState) (evm : Evm fork Nat) : Prop :=
-  evm.error = none ∧ evm.output = memoryReadBytes M 0 size ∧ WritesStorage target store S evm.state
+  evm.error = none ∧ evm.output = memoryReadBytes M 0 size ∧
+    WritesStorage target store S evm.state ∧
+    (.hegota ≤ fork → evm.state.pendingCode = S.pendingCode)
 
 end Frames
 
@@ -792,8 +820,8 @@ structure RequestContract where
   size_ne_zero : code.size ≠ 0
   /-- The code passes the opcode check of Glamsterdam. -/
   supported : SupportedCode code = true
-  /-- The code is not a delegation indicator. -/
-  delegatedAddress_eq_none : delegatedAddress code = none
+  /-- The code is not a delegation indicator, at any fork. -/
+  delegatedAddress_eq_none : ∀ fork, delegatedAddress fork code = none
 
 namespace RequestContract
 
@@ -806,6 +834,11 @@ theorem requestContract? : c.entry.requestContract? = some (c.type, c.entry.addr
 /-- The address of the contract is not a precompile. -/
 theorem addedAt : Precompiles.addedAt c.entry.address.toU256.toNat = none :=
   SystemContract.addedAt_of_mem_SYSTEM_CONTRACTS c.mem
+
+/-- The address of the contract is not a protocol verifier. -/
+theorem notVerifier {fork : EthLib.Base.Fork} :
+    EthLib.Execution.Evm.isProtocolVerifier fork c.entry.address = false :=
+  SystemContract.isProtocolVerifier_of_mem_SYSTEM_CONTRACTS c.mem
 
 /-- The fee to add a request with the storage `read`, or none while the inhibitor holds. -/
 def fee (read : U256 → U256) : Option Nat :=
@@ -828,6 +861,8 @@ def Dequeues (fork : Fork) (budget : Nat) : Prop :=
   ∀ (message : Message fork) (state : TransactionState) (substate : Substate) (gas : Nat),
     -- The frame comes from the system address, and may change the state.
     message.caller = SYSTEM_ADDRESS → message.isStatic = false →
+    -- The frame is not pure: a proof frame halts on CALLER, by EIP-8141.
+    message.txEnv.pure = false →
     -- The account of the contract exists, and its counters meet the bounds of the queue.
     (state.getAccountOptional message.currentTarget).isSome = true →
     Bounded (storageOf state message.currentTarget) →
@@ -842,7 +877,9 @@ def Dequeues (fork : Fork) (budget : Nat) : Prop :=
       -- The state holds the storage after the requests are taken, and keeps the rest.
       WritesStorage message.currentTarget
         (afterDequeue c.maxPerBlock c.targetPerBlock (storageOf state message.currentTarget))
-        state evm.state
+        state evm.state ∧
+      -- From Hegotá, it keeps the pending code hashes, so the call adopts no code.
+      (.hegota ≤ fork → evm.state.pendingCode = state.pendingCode)
 
 /-- From Paris, the system call of a block to the contract takes its requests. -/
 theorem systemCall_dequeue {fork : Fork} {env : BlockEnvironment fork}
@@ -868,10 +905,10 @@ theorem systemCall_dequeue {fork : Fork} {env : BlockEnvironment fork}
         (afterDequeue c.maxPerBlock c.targetPerBlock (storageOf (.ofBlock block) c.entry.address))
         (.ofBlock block) out.state :=
   SystemContract.systemCall_of_writesStorage (P := Bounded) _ _ hfork (fun _ => c.supported)
-    hcode c.size_ne_zero c.addedAt c.delegatedAddress_eq_none hbounded
-    fun message state substate hcaller htarget hstatic _ _ hgas hacc hread => by
+    hcode c.size_ne_zero c.addedAt c.notVerifier (c.delegatedAddress_eq_none _) hbounded
+    fun message state substate hcaller htarget hstatic _ _ hpure hgas hacc hread => by
       rw [← htarget]
-      exact hdeq message state substate _ hcaller hstatic (htarget ▸ hacc) (htarget ▸ hread)
+      exact hdeq message state substate _ hcaller hstatic hpure (htarget ▸ hacc) (htarget ▸ hread)
         (hgas ▸ hbudget)
 
 end RequestContract

@@ -53,7 +53,8 @@ From Glamsterdam, the two are equal.
 
 Before Paris, the block must have at most two ommers, as the checks of the block enforce. -/
 theorem applyBody_supply {config : ChainConfig} {env : BlockEnvironment fork}
-    {block : Block fork Transaction} {start : BlockState} {output : BlockOutput fork}
+    {block : Block fork Transaction}
+    {start : BlockState} {output : BlockOutput fork}
     (hOmmers : fork < .paris → block.ommers.length ≤ 2)
     (h : applyBody config env block start = .ok output) :
     (TransactionState.ofBlock output.block).supply + burnedWei env output.toBodyOutput ≤
@@ -82,7 +83,8 @@ The bound holds at every fork that the transition runs.
 
 Before Paris, the block must have at most two ommers, as the checks of the block enforce. -/
 theorem applyBody_supply_le {config : ChainConfig} {env : BlockEnvironment fork}
-    {block : Block fork Transaction} {start : BlockState} {output : BlockOutput fork}
+    {block : Block fork Transaction}
+    {start : BlockState} {output : BlockOutput fork}
     (hOmmers : fork < .paris → block.ommers.length ≤ 2)
     (h : applyBody config env block start = .ok output) :
     (TransactionState.ofBlock output.block).supply + burnedWei env output.toBodyOutput ≤
@@ -91,11 +93,13 @@ theorem applyBody_supply_le {config : ChainConfig} {env : BlockEnvironment fork}
 
 /-- From Glamsterdam, a block body adds the ether it creates and removes the fees it burns. -/
 theorem applyBody_supply_of_glamsterdam {config : ChainConfig} {env : BlockEnvironment fork}
-    {block : Block fork Transaction} {start : BlockState} {output : BlockOutput fork}
+    {block : Block fork Transaction}
+    {start : BlockState} {output : BlockOutput fork}
     (hFork : .glamsterdam ≤ fork) (h : applyBody config env block start = .ok output) :
     (TransactionState.ofBlock output.block).supply + burnedWei env output.toBodyOutput =
       (TransactionState.ofBlock start).supply + createdWei block :=
-  (applyBody_supply (fun hlt => absurd (Nat.lt_of_lt_of_le hlt (by decide)) (Nat.not_lt.mpr hFork))
+  (applyBody_supply
+    (fun hlt => absurd (Nat.lt_of_lt_of_le hlt (by decide)) (Nat.not_lt.mpr hFork))
     h).2 hFork
 
 /-! ## The state transition -/
@@ -104,16 +108,18 @@ theorem applyBody_supply_of_glamsterdam {config : ChainConfig} {env : BlockEnvir
 
 To the supply before, it adds the ether that the block creates.
 
-The bound holds at every fork that the transition runs, which fails from Hegotá.
+The bound holds at every fork.
 
 The fees come from the body that the transition runs. -/
 theorem stateTransition_supply_le {chain : BlockChain} {block : Block fork Transaction}
     {checkSeal : Bool} {post : State} (h : stateTransition chain block checkSeal = .ok post) :
     ∃ hashes output,
       recentHashes chain.recent = .ok hashes ∧
-      applyBody chain.config (blockEnvironment chain.config hashes block.header) block
+      applyBody chain.config (blockEnvironment chain.config hashes block.header
+          chain.parentFork none chain.verifiers) block
         ⟨chain.state, ∅, ∅, ∅, ∅⟩ = .ok output ∧
-      post.supply + burnedWei (blockEnvironment chain.config hashes block.header)
+      post.supply + burnedWei (blockEnvironment chain.config hashes block.header chain.parentFork
+          none chain.verifiers)
           output.toBodyOutput ≤ chain.state.supply + createdWei block := by
   obtain ⟨hashes, output, _, hHashes, hOutput, -, hSupply⟩ := stateTransition_supply_eq h
   exact ⟨hashes, output, hHashes, hOutput, by omega⟩
@@ -124,13 +130,16 @@ It adds its created ether and removes its burned fees.
 
 The fees come from the body that the transition runs. -/
 theorem stateTransition_supply_of_glamsterdam {chain : BlockChain}
-    {block : Block fork Transaction} {checkSeal : Bool} {post : State}
+    {block : Block fork Transaction}
+    {checkSeal : Bool} {post : State}
     (hFork : .glamsterdam ≤ fork) (h : stateTransition chain block checkSeal = .ok post) :
     ∃ hashes output,
       recentHashes chain.recent = .ok hashes ∧
-      applyBody chain.config (blockEnvironment chain.config hashes block.header) block
+      applyBody chain.config (blockEnvironment chain.config hashes block.header
+          chain.parentFork none chain.verifiers) block
         ⟨chain.state, ∅, ∅, ∅, ∅⟩ = .ok output ∧
-      post.supply + burnedWei (blockEnvironment chain.config hashes block.header)
+      post.supply + burnedWei (blockEnvironment chain.config hashes block.header chain.parentFork
+          none chain.verifiers)
           output.toBodyOutput = chain.state.supply + createdWei block := by
   obtain ⟨hashes, output, _, hHashes, hOutput, certificate, hSupply⟩ :=
     stateTransition_supply_eq h
@@ -148,7 +157,8 @@ theorem stateTransition_supply_le_of_lt_glamsterdam {chain : BlockChain}
     {block : Block fork Transaction} {checkSeal : Bool} {post : State}
     (hFork : fork < .glamsterdam) (h : stateTransition chain block checkSeal = .ok post) :
     ∃ hashes, recentHashes chain.recent = .ok hashes ∧
-      post.supply + headerBurnedWei (blockEnvironment chain.config hashes block.header)
+      post.supply + headerBurnedWei (blockEnvironment chain.config hashes block.header
+          chain.parentFork none chain.verifiers)
           block.header ≤ chain.state.supply + createdWei block := by
   obtain ⟨hashes, output, hHashes, hOutput, hle⟩ := stateTransition_supply_le h
   obtain ⟨transitionRun, -⟩ := stateTransition_steps h
@@ -158,8 +168,10 @@ theorem stateTransition_supply_le_of_lt_glamsterdam {chain : BlockChain}
   have hChecks := transitionRun.outputChecksOk
   rw [Except.ok.inj (hOutput'.symm.trans hOutput)] at hChecks
   refine ⟨hashes, hHashes, ?_⟩
-  suffices burned : burnedWei (blockEnvironment chain.config hashes block.header)
-      output.toBodyOutput = headerBurnedWei (blockEnvironment chain.config hashes block.header)
+  suffices burned : burnedWei (blockEnvironment chain.config hashes block.header chain.parentFork
+      none chain.verifiers)
+      output.toBodyOutput = headerBurnedWei (blockEnvironment chain.config hashes block.header
+          chain.parentFork none chain.verifiers)
         block.header by
     rwa [← burned]
   -- The gas of the body is the gas used that its receipts add up, with no state gas.

@@ -84,6 +84,7 @@ private theorem leaves (config : ChainConfig) (env : BlockEnvironment fork)
   dao _ _ _ _ _ _ h := by cases h
   start _ _ _ _ _ _ h := by cases h
   inclusion _ _ _ _ _ _ _ _ h := by cases h
+  frameRejected _ _ _ h := by cases h
   process _ _ _ _ _ _ _ _ _ h := by cases h
   join _ _ _ _ _ _ _ h := by cases h
   withdraw _ _ _ _ _ _ _ h := by cases h
@@ -91,6 +92,17 @@ private theorem leaves (config : ChainConfig) (env : BlockEnvironment fork)
   call _ _ _ _ _ _ _ _ h := by cases h
   call_failed _ _ _ _ _ hout _ he _ _ h := by cases h; exact error_systemCall hout he
   rewards _ _ _ _ _ _ h := by cases h
+
+/-- The frame transactions of a block body fail for no system call.
+
+They fail only as invalid transactions or as aborts. -/
+private theorem frameLeaves (env : BlockEnvironment fork) (block : Block fork Transaction) :
+    FrameLeaves env block CallErrorOk (fun _ => True) (fun _ => True) where
+  inclusion _ _ _ _ _ _ _ _ _ _ h := by cases h
+  invalid _ _ _ _ _ _ _ _ _ _ _ _ h := by cases h
+  aborted _ _ _ _ _ _ _ _ _ _ _ h := by cases h
+  out _ _ _ _ _ _ _ _ _ := trivial
+  inv _ _ _ _ _ _ _ _ := trivial
 
 /-! ## The transition -/
 
@@ -101,12 +113,13 @@ theorem stateTransition_systemCallFailed {chain : BlockChain} {block : Block for
     e.aborts = false :=
   errorsMeet_stateTransition_of_plain (P := CallErrorOk)
     (fun _ _ _ hc _ address x he => absurd he (hc address x))
-    (fun _ _ _ h => by cases h) (fun _ => (leaves _ _ _).errorsMeet_applyBody trivial) _ h
+    (fun _ => (leaves _ _ _).errorsMeet_applyBody (frameLeaves _ _) trivial) _ h
     address e rfl
 
 /-- A block never fails for a system call that must succeed with an error of the state. -/
 theorem stateTransition_ne_systemCallFailed_state {chain : BlockChain}
-    {block : Block fork Transaction} {checkSeal : Bool} {address : Address}
+    {block : Block fork Transaction}
+    {checkSeal : Bool} {address : Address}
     {error : State.StateError} :
     stateTransition chain block checkSeal ≠ .error (.systemCallFailed address (.state error)) :=
   fun h => by cases stateTransition_systemCallFailed h

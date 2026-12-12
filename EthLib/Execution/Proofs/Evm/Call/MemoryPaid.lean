@@ -106,6 +106,44 @@ theorem potentialKept_chargeRules [LawfulGasMeter Meter] :
   tstore _ _ _ _ := potentialKept_of_memory rfl (Nat.le_refl _)
   log _ _ := potentialKept_of_memory rfl (Nat.le_refl _)
 
+/-- APPROVE keeps the potential.
+
+It pays for the growth of memory, as RETURN does, and then only charges state gas. -/
+private theorem potentialKept_approveStep [LawfulGasMeter Meter] {evm after : Evm fork Meter}
+    (h : approveStep evm = .ok after) : PotentialKept evm after := by
+  have rules := potentialKept_chargeRules (fork := fork) (Meter := Meter)
+  obtain ⟨⟨_, _⟩, h1, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨⟨_, _⟩, h2, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨⟨_, _⟩, h3, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨e4, h4, h⟩ := Base.bind_ok_iff.mp h
+  refine rules.trans (rules.popWord_keeps h1) (rules.trans (rules.popWord_keeps h2)
+    (rules.trans (rules.popWord_keeps h3) (rules.trans (rules.chargeGasAndMemory_keeps h4) ?_)))
+  obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+  dsimp only at h
+  -- A revert keeps the memory and the meter, and an approval only charges state gas.
+  have revert : ∀ {e e' : Evm fork Meter},
+      (pure { e with running := false, error := some .revert } : Except EvmError _) = .ok e' →
+        PotentialKept e e' := by
+    intro e e' h
+    cases h
+    exact potentialKept_of_memory rfl (Nat.le_refl _)
+  split at h
+  · cases h
+  split at h
+  · exact revert h
+  split at h
+  · exact revert h
+  split at h
+  · exact revert h
+  · cases h
+  · cases h
+  · obtain ⟨e5, h5, h⟩ := Base.bind_ok_iff.mp h
+    cases h
+    have m5 := memory_chargeStateGas h5
+    have g5 := (chargeStateGas_pays h5).gasHeld
+    exact potentialKept_of_memory m5 g5
+
 /-- Each instruction that gives the next frame keeps the potential of a running frame. -/
 private theorem potentialKept_instruction [LawfulGasMeter Meter] {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)} {evm after : Evm fork Meter}
@@ -132,11 +170,25 @@ private theorem potentialKept_instruction [LawfulGasMeter Meter] {op : Op}
       (gasHeld_le_of_measure_lt (storageStep_measure_lt hf h running))
   rcases orElse_eq_some hrun with hf | hrun
   · exact rules.transientStorageStep_keeps hf h
-  rcases orElse_eq_some hrun with hf | hf
+  rcases orElse_eq_some hrun with hf | hrun
   · exact rules.logOpStep_keeps hf h
+  rcases orElse_eq_some hrun with hf | hrun
   -- SELFDESTRUCT keeps memory and holds no more gas.
   · exact potentialKept_of_memory (memory_selfdestructOpStep hf h)
       (gasHeld_le_of_measure_lt (selfdestructOpStep_measure_lt hf h running))
+  rcases orElse_eq_some hrun with hf | hf
+  · by_cases hop : op = .approve
+    · subst hop
+      unfold frameStep at hf
+      split at hf
+      · simp only [Option.some.injEq] at hf
+        subst hf
+        exact potentialKept_approveStep h
+      · cases hf
+    · exact rules.frameStep_keeps_of_ne_approve hf hop h
+  -- SETSELFDELEGATE keeps memory and holds no more gas.
+  · exact potentialKept_of_memory (memory_setselfdelegateOpStep hf h)
+      (gasHeld_le_of_measure_lt (setselfdelegateOpStep_measure_lt hf h running))
 
 /-! ## The calls and the creations -/
 
@@ -238,6 +290,9 @@ private theorem keeps_callStep [LawfulGasMeter Meter] {kind : CallKind} {evm : E
   have m1 : e1.memory = evm.memory := by rw [popCallOperands_eq_ok h1]
   have g1 := (popCallOperands_pays h1).gasHeld
   dsimp only at h
+  split at h
+  · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+    cases h
   split at h
   · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
     cases h
@@ -353,6 +408,8 @@ private theorem keeps_step_of_mod [LawfulGasMeter Meter] {evm : Evm fork Meter}
     split at h
     · cases h
     · split at h
+      · cases h
+      split at h
       · rename_i hrun
         obtain ⟨after, hr, rfl⟩ := Base.map_ok_iff.mp h
         exact potentialKept_instruction hrun hr running
@@ -389,7 +446,7 @@ private def MessageHeld (_message : Message fork) (_state : TransactionState)
 
 /-- A precompile keeps memory and holds no more gas, so it raises no potential. -/
 private theorem framePotential_runPrecompile [LawfulGasMeter Meter] {address : Nat}
-    {evm after : Evm fork Meter} (h : runPrecompile fork address evm = some after) :
+    {evm after : Evm fork Meter} (h : runPrecompile fork address evm = .ok (some after)) :
     framePotential after ≤ framePotential evm := by
   have := gasHeld_runPrecompile_le h
   unfold framePotential
@@ -433,7 +490,7 @@ private theorem processMessage_framePotential_induction [LawfulGasMeter Meter] (
   processMessage_frame_byKind
     (F := fun a b => a.memory.size % 32 = 0 → framePotential b ≤ framePotential a)
     (Mcall := MessageHeld) (Mcreate := MessageHeld)
-    (fun runs _ h start => (rel_runFrame (R := PotentialKept) (C := ChildPotential)
+    (fun runs _ _ h start => (rel_runFrame (R := PotentialKept) (C := ChildPotential)
       (Inv := fun evm => evm.memory.size % 32 = 0)
       (fun _ ha => ⟨ha, Nat.le_refl _⟩) PotentialKept.trans (fun ha r => (r ha).1)
       (fun _ _ _ => potentialKept_exceptionalHalt rfl _)
@@ -444,8 +501,10 @@ private theorem processMessage_framePotential_induction [LawfulGasMeter Meter] (
         unfold ChildRel MessageHeld at r
         rw [LawfulGasMeter.gasHeld_start] at r
         exact r) start h start).2)
+    (fun _ _ _ _ _ => Nat.le_refl _)
+    (fun _ _ _ h _ => framePotential_runPrecompile h)
     (fun _ _ _ _ => Nat.le_refl _)
-    (fun _ _ h _ => framePotential_runPrecompile h)
+    (fun _ _ _ hm => (potentialKept_exceptionalHalt rfl _ hm).2)
     (fun {_ state _ _ _ _ ended} _ frame => by
       -- A message starts with empty memory, so its potential is the gas of its meter.
       have f := frame rfl

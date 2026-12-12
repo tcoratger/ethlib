@@ -6,7 +6,6 @@ public import EthLib.Engine.Proofs.Json
 import EthLib.Base.Proofs.Toolchain.JsonBasic
 import EthLib.Execution.Proofs.Rpc.Json
 import EthLib.Execution.Proofs.Blocks.SystemCall
-import EthLib.Execution.Proofs.Blocks.Transition
 import EthLib.Base.Proofs.CodeInjective
 
 /-!
@@ -29,7 +28,8 @@ open EthLib.Base
 open EthLib.Execution.Blocks (BlockChain RecentBlock stateTransition MAX_EXTRA_DATA_BYTES)
 open EthLib.Execution.Blocks (BodyState Log blockRequests blockRequests_eq_ok readRequests_of_pectra
   readRequests_requests requestList mem_requestList requestContracts DEPOSIT_REQUEST_TYPE
-  requestContracts_types_of_lt_glamsterdam requestContracts_types_of_glamsterdam)
+  requestContracts_types_of_lt_glamsterdam requestContracts_types_of_glamsterdam
+  requestContracts_types_of_hegota)
 open EthLib.Execution.Evm (BlockEnvironment)
 open EthLib.Serialization.JsonRpc (fields hasExactly)
 open EthLib.Cryptography.Kzg (VersionedHash)
@@ -44,50 +44,44 @@ theorem PayloadError.code_injective (e₁ e₂ : PayloadError) (h : e₁.code = 
     e₁.ctorIdx = e₂.ctorIdx := by
   code_injective PayloadError.code
 
-/-- Some version of the method takes a fork exactly when the fork is from Paris on. -/
+/-- Some version of the method takes a fork exactly when the fork is from Paris to Glamsterdam. -/
 theorem exists_acceptsNewPayloadFork_iff (fork : Fork) :
-    (∃ version, acceptsNewPayloadFork version fork = true) ↔ .paris ≤ fork := by
+    (∃ version, acceptsNewPayloadFork version fork = true) ↔ .paris ≤ fork ∧ fork < .hegota := by
   constructor
   · rintro ⟨version, h⟩
     revert h
     unfold acceptsNewPayloadFork
     split <;> cases fork <;> decide
-  · intro hLow
+  · intro ⟨hLow, hHigh⟩
     cases fork <;> first
       | exact absurd hLow (by decide)
+      | exact absurd hHigh (by decide)
       | exact ⟨1, rfl⟩
       | exact ⟨2, rfl⟩
       | exact ⟨3, rfl⟩
       | exact ⟨4, rfl⟩
       | exact ⟨5, rfl⟩
-      | exact ⟨6, rfl⟩
 
 /-- Version 5 of the method takes exactly Glamsterdam. -/
 theorem acceptsNewPayloadFork_five_iff (fork : Fork) : acceptsNewPayloadFork 5 fork = true ↔ fork =
     .glamsterdam := by
   simp [acceptsNewPayloadFork]
 
-/-- Version 6 of the method takes exactly Hegotá. -/
-theorem acceptsNewPayloadFork_six_iff (fork : Fork) : acceptsNewPayloadFork 6 fork = true ↔
-    fork = .hegota := by
-  simp [acceptsNewPayloadFork]
-
 /-- A version takes a fork exactly when its parameters are those of the fork.
 
-Versions 3 to 6 start at the forks that add their parameters: Dencun to Hegotá.
+Versions 3 to 5 start at the forks that add their parameters: Dencun, Pectra and Glamsterdam.
 
-Each ends where the next one starts, and version 6 takes Hegotá, the last fork.
+Each ends where the next one starts, and version 5 ends after Glamsterdam.
 
 Version 2 takes Paris and Shapella, and version 1 Paris alone. -/
 theorem acceptsNewPayloadFork_eq_true_iff (version : Nat) (fork : Fork) :
     acceptsNewPayloadFork version fork = true ↔
-      1 ≤ version ∧ version ≤ 6 ∧ .paris ≤ fork ∧
+      1 ≤ version ∧ version ≤ 5 ∧ .paris ≤ fork ∧ fork < .hegota ∧
         (version = 1 → fork < .shapella) ∧ (3 ≤ version ↔ .dencun ≤ fork) ∧
-        (4 ≤ version ↔ .pectra ≤ fork) ∧ (5 ≤ version ↔ .glamsterdam ≤ fork) ∧
-        (6 ≤ version ↔ .hegota ≤ fork) := by
+        (4 ≤ version ↔ .pectra ≤ fork) ∧ (5 ≤ version ↔ .glamsterdam ≤ fork) := by
   match version with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 => cases fork <;> decide
-  | n + 7 => simp [acceptsNewPayloadFork]
+  | 0 | 1 | 2 | 3 | 4 | 5 => cases fork <;> decide
+  | n + 6 => simp [acceptsNewPayloadFork]
 
 /-- The payload decoder of version 5 rejects a payload without its block access list.
 
@@ -239,8 +233,11 @@ theorem validRequests_of_blockRequests {fork : Fork} {depositContract : Address}
       rw [List.pairwise_map]
       simp only [Option.some_lt_some]
       by_cases hGlamsterdam : .glamsterdam ≤ fork
-      · rw [requestContracts_types_of_glamsterdam hGlamsterdam]
-        decide
+      · by_cases hHegota : .hegota ≤ fork
+        · rw [requestContracts_types_of_hegota hHegota]
+          decide
+        · rw [requestContracts_types_of_glamsterdam hGlamsterdam (Nat.lt_of_not_le hHegota)]
+          decide
       · rw [requestContracts_types_of_lt_glamsterdam hPectra (Nat.lt_of_not_le hGlamsterdam)]
         decide
     have hIncreasing := hSchedule.sublist hTypes
@@ -528,6 +525,69 @@ theorem newPayloadOnChain_of_not_parent {transition : TransitionConfiguration}
     cases hP : parent.header.hash <;>
       simp_all [newPayloadOnChain, bind, Except.bind, pure, Except.pure, Except.toOption]
 
+/-- A payload whose active fork this version does not take fails as an unsupported fork.
+
+The parameters must decode, and the requests must pass their check, which comes first. -/
+theorem checkNewPayload_eq_error_of_not_acceptsNewPayloadFork {config : ChainConfig} {version : Nat}
+    {params : Lean.Json} {any : Json.AnyPayload} {amsterdam hashes beacon requests} {fork : Fork}
+    (hDecode : newPayloadParams version params = .ok (any, amsterdam, hashes, beacon, requests))
+    (hValid : ∀ rs, requests = some rs → validRequests rs = true)
+    (hFork : config.activeFork any.common.blockNumber.toNat any.common.timestamp.toNat = some fork)
+    (hNot : acceptsNewPayloadFork version fork = false) :
+    checkNewPayload config version params = .error (.unsupportedFork (some fork)) := by
+  have hn : ¬acceptsNewPayloadFork version fork = true := by simp [hNot]
+  unfold checkNewPayload
+  rw [hDecode]
+  -- The requests pass their check, then the version refuses the active fork.
+  cases requests with
+  | none =>
+    dsimp only [bind, Except.bind]
+    rw [hFork]
+    exact dite_eq_right hn
+  | some rs =>
+    dsimp only [bind, Except.bind]
+    rw [ite_eq_left (hValid rs rfl), hFork]
+    exact dite_eq_right hn
+
+/-- On a chain, a payload at a fork this version does not take fails as an unsupported fork. -/
+theorem newPayloadOnChain_eq_error_of_not_acceptsNewPayloadFork
+    {transition : TransitionConfiguration} {totalDifficulty : Nat} {chain : BlockChain}
+    {version : Nat} {params : Lean.Json}
+    {any : Json.AnyPayload} {amsterdam hashes beacon requests} {fork : Fork}
+    (hDecode : newPayloadParams version params = .ok (any, amsterdam, hashes, beacon, requests))
+    (hValid : ∀ rs, requests = some rs → validRequests rs = true)
+    (hFork : chain.config.activeFork any.common.blockNumber.toNat any.common.timestamp.toNat =
+      some fork)
+    (hNot : acceptsNewPayloadFork version fork = false) :
+    newPayloadOnChain transition totalDifficulty chain version params =
+      .error (.unsupportedFork (some fork)) := by
+  unfold newPayloadOnChain
+  rw [checkNewPayload_eq_error_of_not_acceptsNewPayloadFork hDecode hValid hFork hNot]
+  rfl
+
+/-- A payload from Hegotá fails as an unsupported fork: EthLib's method has no version for it.
+
+The one version for Hegotá in the Engine API takes an inclusion list of EIP-7805.
+
+Heze, the consensus side of Hegotá, does not hold that EIP. -/
+theorem newPayloadOnChain_eq_error_of_hegota_le {transition : TransitionConfiguration}
+    {totalDifficulty : Nat} {chain : BlockChain} {version : Nat} {params : Lean.Json}
+    {any : Json.AnyPayload} {amsterdam hashes beacon requests} {fork : Fork}
+    (hDecode : newPayloadParams version params = .ok (any, amsterdam, hashes, beacon, requests))
+    (hValid : ∀ rs, requests = some rs → validRequests rs = true)
+    (hFork : chain.config.activeFork any.common.blockNumber.toNat any.common.timestamp.toNat =
+      some fork)
+    (hHegota : .hegota ≤ fork) :
+    newPayloadOnChain transition totalDifficulty chain version params =
+      .error (.unsupportedFork (some fork)) := by
+  -- No version takes a fork from Hegotá.
+  have hNot : acceptsNewPayloadFork version fork = false := by
+    cases ha : acceptsNewPayloadFork version fork
+    · rfl
+    · exact absurd ((exists_acceptsNewPayloadFork_iff fork).mp ⟨version, ha⟩).2
+        (Nat.not_lt.mpr hHegota)
+  exact newPayloadOnChain_eq_error_of_not_acceptsNewPayloadFork hDecode hValid hFork hNot
+
 /-- A payload that passes the checks before execution is invalid on a parent that is not terminal.
 
 The parent is a block of proof of work.
@@ -601,24 +661,6 @@ theorem newPayloadOnChain_of_stateTransition_error {transition : TransitionConfi
   | _ =>
     simp [newPayloadOnChain, hCheck, hParent, hHash, hTerminal, hRun, bind, Except.bind, pure,
       Except.pure, Except.toOption]
-
-/-- No payload is valid at version 6 yet: the block of a Bogota payload does not run here.
-
-Its state transition stops at Hegotá, so its answer is never valid, on any chain. -/
-theorem newPayloadOnChain_six_ne_valid {transition : TransitionConfiguration}
-    {totalDifficulty : Nat} {chain : BlockChain} {params : Lean.Json}
-    {answer : PayloadStatus × Option PayloadError × Option (RecentBlock × Execution.State.State)}
-    (h : newPayloadOnChain transition totalDifficulty chain 6 params = .ok answer) :
-    answer.1.status ≠ .valid := by
-  intro valid
-  obtain ⟨status, reason, next⟩ := answer
-  -- A valid answer comes from a block that passed the transition.
-  obtain ⟨block, post, rfl⟩ := (valid_iff_of_newPayloadOnChain h).mp valid
-  obtain ⟨-, checked, -, hRun, -⟩ := of_newPayloadOnChain_some h
-  -- Version 6 takes Hegotá alone, where the transition stops.
-  have hegota : checked.fork = .hegota := (acceptsNewPayloadFork_six_iff _).mp checked.accepted
-  rw [Execution.Blocks.stateTransition_of_hegota_le (by rw [hegota]; decide)] at hRun
-  cases hRun
 
 /-! ## The writer of the parameters -/
 
@@ -747,8 +789,6 @@ theorem newPayloadParams_json_of_structure {fork : Fork} {version : Nat}
 
 The version must take the fork of the payload, whose extra data holds at most 32 bytes.
 
-It must come before version 6, whose parameters have their own writer.
-
 The access list and the slot are given exactly from version 5.
 
 The hashes and the root read back from version 3, and the requests from version 4.
@@ -757,7 +797,7 @@ The payload reads back as one whose form at its fork is the given payload. -/
 theorem newPayloadParams_json {fork : Fork} {version : Nat} (payload : ExecutionPayload fork)
     (amsterdam : Option (ByteArray × UInt64)) (hashes : List VersionedHash) (beaconRoot : Hash32)
     (requests : List ByteArray) (accepts : acceptsNewPayloadFork version fork = true)
-    (below : version < 6) (extra : payload.extraData.size ≤ MAX_EXTRA_DATA_BYTES)
+    (extra : payload.extraData.size ≤ MAX_EXTRA_DATA_BYTES)
     (five : amsterdam.isSome ↔ 5 ≤ version) :
     ∃ any, newPayloadParams version
         (newPayloadParamsJson version payload amsterdam hashes beaconRoot requests) =
@@ -777,47 +817,6 @@ theorem newPayloadParams_json {fork : Fork} {version : Nat} (payload : Execution
     obtain rfl | rfl | rfl | rfl | rfl :
         version = 1 ∨ version = 2 ∨ version = 3 ∨ version = 4 ∨ version = 5 := by omega
     all_goals (cases fork <;> revert accepts <;> decide)
-
-open EthLib.Serialization.JsonRpc (listJson dataJson) in
-/-- The decoder of version 6 reads back the JSON of its parameters, from Dencun on.
-
-The writer gives the payload the structure of version 4, with its access list and its slot.
-
-Its extra data must hold at most 32 bytes.
-
-The first four values read back as those of version 5, and the fifth as the inclusion list.
-
-The payload reads back as one whose form at its fork is the given payload. -/
-theorem newPayloadV6Params_json {fork : Fork} (payload : ExecutionPayload fork)
-    (amsterdam : ByteArray × UInt64) (hashes : List VersionedHash) (beaconRoot : Hash32)
-    (requests : List ByteArray) (inclusionList : List ByteArray) (dencun : .dencun ≤ fork)
-    (extra : payload.extraData.size ≤ MAX_EXTRA_DATA_BYTES) :
-    ∃ any, newPayloadV6Params
-        (newPayloadV6ParamsJson payload amsterdam hashes beaconRoot requests inclusionList) =
-        .ok ((any, some amsterdam, some hashes, some beaconRoot, some requests), inclusionList) ∧
-      any.atFork fork = .ok payload := by
-  -- The payload has the structure of version 4, with its access list and its slot.
-  obtain ⟨accessList, slot⟩ := amsterdam
-  obtain ⟨any, hj, hat⟩ :=
-    Json.payloadV4_executionPayloadV4Json payload accessList slot dencun extra
-  have hp : payloadParam 6 (Json.executionPayloadV4Json payload accessList slot) =
-      .ok (any, some (accessList, slot)) :=
-    (payloadParam_eq_ok_iff_of_le (by decide)).mpr ⟨accessList, slot, hj, rfl⟩
-  refine ⟨any, ?_, hat⟩
-  -- Each later value reads back, and none of the five is null.
-  obtain ⟨hh, hb, hr⟩ := params_read_back hashes beaconRoot requests
-  have np : (Json.executionPayloadV4Json payload accessList slot).isNull = false :=
-    Base.Toolchain.Json.isNull_mkObj _
-  have nh : (listJson Execution.Rpc.versionedHashJson hashes).isNull = false :=
-    Base.Toolchain.Json.isNull_arr _
-  have nr : (listJson (dataJson ·.data.toList) requests).isNull = false :=
-    Base.Toolchain.Json.isNull_arr _
-  have nb : (dataJson beaconRoot.toList).isNull = false := Base.Toolchain.Json.isNull_str _
-  have nl : (Json.inclusionListJson inclusionList).isNull = false :=
-    Base.Toolchain.Json.isNull_arr _
-  simp [newPayloadV6Params, newPayloadV6ParamsJson, newPayloadParamsJson, newPayloadParams,
-    newPayloadParamCount, hp, hh, hr, hb, np, nh, nr, nb, nl, Json.inclusionListOfJson_json]
-  rfl
 
 /-- Decoded parameters whose first value is a payload decode that payload. -/
 private theorem payloadParam_of_newPayloadParams {version : Nat} {pj : Lean.Json}
@@ -909,5 +908,56 @@ theorem checkNewPayload_eq_ok {config : ChainConfig} {version : Nat}
   cases requests <;> cases hashes <;>
     simp [hValid, hActive, hAccepted, hPayload, hBeacon, hLists, hAccess, hSlot, hBlock,
       hHashes, bind, Except.bind, pure, Except.pure]
+
+/-- A payload that passes the checks has its block at the active fork of its decoded structure.
+
+Its requests pass the check of size and order, when given.
+
+The block comes from the payload at that fork, with the decoded root, requests, list and slot.
+
+Its blob transactions carry the decoded versioned hashes, when they are given. -/
+theorem of_checkNewPayload_ok {config : ChainConfig} {version : Nat}
+    {params : Lean.Json} {any : Json.AnyPayload} {amsterdam : Option (ByteArray × UInt64)}
+    {hashes : Option (List Cryptography.Kzg.VersionedHash)} {beaconRoot : Option Hash32}
+    {requests : Option (List ByteArray)}
+    (hDecode : newPayloadParams version params =
+      .ok (any, amsterdam, hashes, beaconRoot, requests))
+    {checked : CheckedBlock version}
+    (h : checkNewPayload config version params = .ok (.ok checked)) :
+    config.activeFork any.common.blockNumber.toNat any.common.timestamp.toNat =
+        some checked.fork ∧
+      (∀ rs, requests = some rs → validRequests rs = true) ∧
+      ∃ (payload : ExecutionPayload checked.fork) (beacon : Since .dencun checked.fork Hash32)
+        (lists : Since .pectra checked.fork (List ByteArray))
+        (accessList : Since .glamsterdam checked.fork ByteArray)
+        (slot : Since .glamsterdam checked.fork UInt64),
+        any.atFork checked.fork = .ok payload ∧
+        Json.sinceOfOption "parentBeaconBlockRoot" beaconRoot = .ok beacon ∧
+        Json.sinceOfOption "executionRequests" requests = .ok lists ∧
+        Json.sinceOfOption "blockAccessList" (amsterdam.map (·.1)) = .ok accessList ∧
+        Json.sinceOfOption "slotNumber" (amsterdam.map (·.2)) = .ok slot ∧
+        payload.toBlock beacon lists accessList slot = .ok checked.block ∧
+        ∀ hs, hashes = some hs →
+          checked.block.blobVersionedHashes = hs := by
+  unfold checkNewPayload at h
+  rw [hDecode] at h
+  dsimp only at h
+  -- Walk every step: a failing step contradicts the result, and each value read is kept.
+  repeat' (first
+    | (cases h; done)
+    | (have step := bind_ok_iff.mp h
+       clear h
+       obtain ⟨_, step, h⟩ := step
+       try cases step)
+    | split at h)
+  -- Each success gives the block of the payload, with every value read on the way.
+  all_goals
+    cases h
+    refine ⟨by assumption, fun rs e => ?_, _, _, _, _, _, by assumption, by assumption,
+      by assumption, by assumption, by assumption, by assumption, fun hs e => ?_⟩
+    -- The requests and the hashes, when given, passed their checks.
+    all_goals
+      subst e
+      simp_all
 
 end EthLib.Engine

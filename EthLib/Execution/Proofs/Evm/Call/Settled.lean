@@ -134,11 +134,33 @@ theorem settledLe_incrementNonce {tx tx' : TransactionState} {address : Address}
     (h : tx.incrementNonce fork address = .ok tx') : SettledLe fork tx tx' :=
   settledLe_modifyState_of_keeps (fun _ _ hf => by cases hf; exact ⟨Nat.le_succ _, rfl⟩) h
 
+/-- An adoption of a code hash keeps every settled account.
+
+From Paris, the account must hold a nonce, or the code hash must not be empty. -/
+theorem settledLe_adoptCode (tx : TransactionState) (address : Address)
+    (codeHash : EthLib.Base.Hash32)
+    (hn : .paris ≤ fork → (tx.getAccount address).nonce ≠ 0 ∨ codeHash ≠ EMPTY_CODE_HASH) :
+    SettledLe fork tx (tx.adoptCode address codeHash) := by
+  intro other ⟨account, ha, hp⟩
+  by_cases hne : other = address
+  · subst hne
+    refine ⟨{ account with codeHash }, by
+      rw [TransactionState.getAccountOptional_adoptCode_self, ha, Option.map_some], ?_⟩
+    rcases Nat.lt_or_ge fork.ctorIdx Fork.paris.ctorIdx with hlt | hge
+    · exact .inl hlt
+    · refine .inr ?_
+      have h := hn hge
+      unfold TransactionState.getAccount at h
+      rw [ha] at h
+      exact h
+  · exact ⟨account, (TransactionState.getAccountOptional_adoptCode_of_ne tx codeHash hne).trans ha,
+      hp⟩
+
 /-- A new code keeps every settled account when, from Paris, its address has a nonce. -/
 theorem settledLe_setCode {tx tx' : TransactionState} {address : Address} {code : ByteArray}
     (hn : .paris ≤ fork → (tx.getAccount address).nonce ≠ 0)
     (h : tx.setCode fork address code = .ok tx') : SettledLe fork tx tx' := by
-  dsimp only [TransactionState.setCode] at h
+  dsimp only [TransactionState.setCode, TransactionState.storeCode] at h
   split at h <;>
   · have hk := settledLe_modifyState ?_ h
     · exact (SettledLe.of_getAccountOptional fun _ => rfl).trans hk
@@ -210,12 +232,22 @@ theorem stepRules_settledLe :
   trans := SettledLe.trans
   static h := SettledLe.of_getAccountOptional fun address =>
     (h.state address List.not_mem_nil).1
-  sstore _ _ _ _ h := settledLe_setStorage h
-  tstore _ _ _ _ := SettledLe.of_getAccountOptional fun _ => rfl
+  sstore _ _ _ _ h _ := settledLe_setStorage h
+  tstore _ _ _ := SettledLe.of_getAccountOptional fun _ => rfl
   log _ hs _ _ _ := by rw [hs]; exact SettledLe.refl _
   selfdestruct _ _ h := settledLe_finishSelfdestruct h
   incrementNonce _ _ _ h := settledLe_incrementNonce h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact SettledLe.of_getAccountOptional fun _ => rfl
   incorporate h := by rw [state_incorporateChild]; exact h
+
+/-- A successful APPROVE keeps every settled account. -/
+theorem settledLe_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    SettledLe fork evm.state after.state :=
+  rel_approveStep SettledLe.refl SettledLe.trans settledLe_incrementNonce
+    settledLe_setAccountBalance settledLe_setStorage h
 
 /-- Whether the second frame keeps the settled accounts, the nonces and the block of the first. -/
 private abbrev SettledStep (a b : Evm fork Meter) : Prop :=
@@ -279,7 +311,8 @@ private theorem processMessage_settled_induction [LawfulGasMeter Meter] (n : Nat
     (fun _ _ => T.sameContext ⟨rfl, rfl, rfl, rfl⟩)
     (fun h _ => T.static (staticStep_runPrecompile h)) ?_ ?_ n
   · intro evm result _ h
-    have r := T.step h
+    have r := T.step_of_approve (fun _ ha => ⟨⟨⟨settledLe_approveStep ha, nonceLe_approveStep ha⟩,
+      parent_approveStep ha⟩, (approveStep_eq_ok ha).2.1, (approveStep_eq_ok ha).2.2.1⟩) h
     cases result with
     | next after => exact r
     | child caller message resume =>
@@ -322,20 +355,21 @@ private theorem processMessage_settled_induction [LawfulGasMeter Meter] (n : Nat
     have hpar : evm.state.parent = state.parent := hp.trans (parent_prepareCreation hprep)
     have hn' := (nonceLe_prepareCreation hprep).trans hn
     refine ⟨⟨?_, nonceLe_depositCode hn' hpar hdep⟩, (parent_depositCode hdep).trans hpar⟩
+    -- The deposit of code goes to a new account.
+    --
+    -- From Spurious Dragon, that account holds a nonce of at least 1.
+    have hnonce : .paris ≤ fork → (evm.state.getAccount evm.message.currentTarget).nonce ≠ 0 := by
+      intro hfork
+      have h1 := nonce_ne_zero_prepareCreation hprep (Nat.le_trans (by decide) hfork)
+      have h2 := hn message.currentTarget
+      rw [hm]
+      omega
     rcases (depositCode_cases hdep).2.2 with hst | hst | hst
     · rw [hst]
       exact settledLe_restoreTxState hpar
     · rw [hst]
       exact (settledLe_prepareCreation hprep).trans hs
-    · refine ((settledLe_prepareCreation hprep).trans hs).trans (settledLe_setCode ?_ hst)
-      intro hfork
-      -- The deposit of code goes to a new account.
-      --
-      -- From Spurious Dragon, that account holds a nonce of at least 1.
-      have h1 := nonce_ne_zero_prepareCreation hprep (Nat.le_trans (by decide) hfork)
-      have h2 := hn message.currentTarget
-      rw [hm]
-      omega
+    · exact ((settledLe_prepareCreation hprep).trans hs).trans (settledLe_setCode hnonce hst)
 
 /-- A call that returns a frame keeps every settled account, whether or not the frame fails. -/
 theorem settledLe_processMessage [LawfulGasMeter Meter] {message : Message fork}

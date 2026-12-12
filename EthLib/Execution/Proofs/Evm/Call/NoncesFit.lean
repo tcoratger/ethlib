@@ -141,13 +141,17 @@ theorem stepRules_noncesFit :
   trans hab hbc h := hbc (hab h)
   static h := NoncesFit.of_nonceLe
     (NonceLe.of_getAccountOptional fun address => (h.state address List.not_mem_nil).1.symm)
-  sstore _ _ _ _ h := NoncesFit.of_nonceLe
+  sstore _ _ _ _ h _ := NoncesFit.of_nonceLe
     (NonceLe.of_getAccountOptional fun _ => (TransactionState.getAccountOptional_setStorage h).symm)
-  tstore _ _ _ _ := NoncesFit.of_nonceLe (NonceLe.of_getAccountOptional fun _ => rfl)
+  tstore _ _ _ := NoncesFit.of_nonceLe (NonceLe.of_getAccountOptional fun _ => rfl)
   log _ hs _ _ _ h := hs ▸ h
   selfdestruct _ _ h := NoncesFit.of_nonceLe (nonceLe_finishSelfdestruct_rev h)
   -- CREATE and CREATE2 raise the nonce of the creator only when it is below the bound.
   incrementNonce _ _ hn h hfit := noncesFit_incrementNonce hfit hn h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact fun h => h
   incorporate h := by rw [state_incorporateChild]; exact h
 
 /-- The address of a creation that a launch sends has nonce at most 1 in its caller. -/
@@ -200,6 +204,8 @@ theorem step_eq_child_create_nonce_le {evm caller : Evm fork Meter} {message : M
     split at h
     · cases h
     · rename_i op hop
+      split at h
+      · cases h
       split at h
       · cases hr : ‹Evm fork Meter → Except EvmError (Evm fork Meter)› evm <;>
           simp [hr, Functor.map, Except.map] at h
@@ -259,6 +265,48 @@ private theorem noncesFit_prepareCreation_depositCode {state prepared : Transact
     exact hevm
   · exact NoncesFit.of_nonceLe (nonceLe_setCode_rev hs) hevm
 
+/-- An approval keeps every nonce within the bound.
+
+It raises the nonce of the sender only below the greatest sequence, by EIP-8250. -/
+theorem noncesFit_attemptApproval {state state' : TransactionState} {view : FrameView}
+    {pool pool' : Nat} {st st' : FrameTxState} {scope : Nat}
+    (h : attemptApproval fork state view pool st scope = .approved state' pool' st')
+    (hfit : state.NoncesFit) : state'.NoncesFit := by
+  rcases attemptApproval_approved h with hs | ⟨mid, target, value, hc, hb, -, hseq⟩
+  · rw [hs]
+    exact hfit
+  refine NoncesFit.of_nonceLe (nonceLe_setAccountBalance_rev hb) ?_
+  unfold FrameTransactions.consumeNonceSet at hc
+  split at hc
+  · refine noncesFit_incrementNonce hfit ?_ hc
+    have := hseq (List.isEmpty_iff.mp ‹_›)
+    unfold MAX_NONCE
+    unfold FrameTransactions.MAX_NONCE_SEQ at this
+    omega
+  · -- Each key of the nonce domain writes one slot, which keeps every nonce.
+    clear hb h hseq
+    dsimp only at hc
+    generalize view.env.tx.nonceKeys = keys at hc
+    induction keys generalizing state with
+    | nil =>
+      simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hc
+      subst hc
+      exact hfit
+    | cons key keys ih =>
+      rw [List.foldlM_cons] at hc
+      obtain ⟨_, hs, hc⟩ := Base.bind_ok_iff.mp hc
+      have hfit' := NoncesFit.of_nonceLe (NonceLe.of_getAccountOptional fun _ =>
+        (TransactionState.getAccountOptional_setStorage hs).symm) hfit
+      exact ih hfit' hc
+
+/-- A successful APPROVE keeps every nonce within the bound. -/
+theorem noncesFit_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after)
+    (hfit : evm.state.NoncesFit) : after.state.NoncesFit := by
+  rcases (approveStep_writes h).2 with hs | ⟨view, _, _, _, ha⟩
+  · rw [hs]
+    exact hfit
+  exact noncesFit_attemptApproval ha hfit
+
 /-- Every call and creation that returns a frame keeps every nonce within the bound.
 
 A creation must start at an address whose nonce is below the greatest.
@@ -287,7 +335,8 @@ theorem processMessage_noncesFit_induction [LawfulGasMeter Meter] (n : Nat) :
               ended.state.NoncesFit) ∧ ended.state.parent = state.parent))
         evm result := by
     intro evm result _ h
-    have r := T.step h
+    have r := T.step_of_approve
+      (fun _ ha => ⟨fun hfit => noncesFit_approveStep ha hfit, parent_approveStep ha⟩) h
     cases result with
     | next after => exact r
     | child caller message resume =>

@@ -125,6 +125,50 @@ private theorem refillStateGas_prepend (evm : Evm fork Meter) (amount : Nat) :
     refillStateGas (evm.prependSimulatedLogs logs) amount =
       (refillStateGas evm amount).prependSimulatedLogs logs := rfl
 
+/-- A refill of the state gas of a slot keeps the logs in front. -/
+private theorem refillSlotStateGas_prepend (evm : Evm fork Meter) (address : Address)
+    (key : Bytes32) (amount : Nat) :
+    refillSlotStateGas (evm.prependSimulatedLogs logs) address key amount =
+      (refillSlotStateGas evm address key amount).prependSimulatedLogs logs := by
+  unfold refillSlotStateGas Evm.prependSimulatedLogs
+  dsimp only
+  cases evm.message.txEnv.frame with
+  | none => rfl
+  | some view =>
+    dsimp only
+    by_cases hz : amount = 0
+    · simp only [hz, ↓reduceIte]
+    · by_cases ho : (evm.substate.frame.owner? address key).getD view.index = view.index
+      · simp only [hz, ho, ↓reduceIte]
+        rfl
+      · simp only [hz, ho, ↓reduceIte]
+
+/-- A charge of the state gas of a slot keeps the logs in front. -/
+private theorem chargeSlotStateGas_prepend (evm : Evm fork Meter) (address : Address)
+    (key : Bytes32) (amount : Nat) :
+    chargeSlotStateGas (evm.prependSimulatedLogs logs) address key amount =
+      (·.prependSimulatedLogs logs) <$> chargeSlotStateGas evm address key amount := by
+  unfold chargeSlotStateGas
+  rw [chargeStateGas_prepend]
+  cases chargeStateGas evm amount with
+  | error e => rfl
+  | ok mid =>
+    simp only [Functor.map, Except.map, bind, Except.bind, Evm.prependSimulatedLogs]
+    cases mid.message.txEnv.frame with
+    | none => rfl
+    | some view =>
+      dsimp only
+      by_cases hz : amount = 0
+      · simp only [hz, ↓reduceIte]
+        rfl
+      · simp only [hz, ↓reduceIte]
+        rfl
+
+omit [GasMeter Meter] in
+/-- The view of an assertion frame reads the same. -/
+private theorem assertView_prepend (evm : Evm fork Meter) :
+    assertView (evm.prependSimulatedLogs logs) = assertView evm := rfl
+
 omit [GasMeter Meter] in
 /-- A move of the program counter keeps the logs in front. -/
 private theorem advance_prepend (evm : Evm fork Meter) (n : Nat) :
@@ -156,8 +200,9 @@ private theorem prepend_proj (evm : Evm fork Meter) :
     (evm.prependSimulatedLogs logs).substate.refundCounter = evm.substate.refundCounter ∧
     (evm.prependSimulatedLogs logs).substate.accessedAddresses = evm.substate.accessedAddresses ∧
     (evm.prependSimulatedLogs logs).substate.accessedStorageKeys =
-      evm.substate.accessedStorageKeys :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      evm.substate.accessedStorageKeys ∧
+    (evm.prependSimulatedLogs logs).substate.frame = evm.substate.frame :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 omit [GasMeter Meter] in
 /-- The simulated logs start with the logs put in front. -/
@@ -235,8 +280,10 @@ macro_rules
     `(tactic| (simp only [popWord_prepend, pushWord_prepend, chargeGas_prepend,
                  chargeStateGas_prepend, chargeGasAndMemory_prepend, popTopics_prepend,
                  accessAddress_prepend, accessStorageKey_prepend, recordAccountRead_prepend,
-                 recordStorageRead_prepend, refillStateGas_prepend, advance_prepend,
-                 exceptionalHalt_prepend, accountCode_prepend, checkGas_prepend, prepend_proj,
+                 recordStorageRead_prepend, refillStateGas_prepend, refillSlotStateGas_prepend,
+                 chargeSlotStateGas_prepend, assertView_prepend, advance_prepend,
+                 exceptionalHalt_prepend, accountCode_prepend, checkGas_prepend,
+                 prepend_proj,
                  prepend_simulatedLogs, prepend_mk, incorporateChild_prepend,
                  pushSimulatedTransferLog_append, bind_map_left, map_bind, map_pure, bind_assoc,
                  pure_bind, Functor.map_map, $extra,*]
@@ -247,8 +294,10 @@ macro_rules
                  | simp only [popWord_prepend, pushWord_prepend, chargeGas_prepend,
                    chargeStateGas_prepend, chargeGasAndMemory_prepend, popTopics_prepend,
                    accessAddress_prepend, accessStorageKey_prepend, recordAccountRead_prepend,
-                   recordStorageRead_prepend, refillStateGas_prepend, advance_prepend,
-                   exceptionalHalt_prepend, accountCode_prepend, checkGas_prepend, prepend_proj,
+                   recordStorageRead_prepend, refillStateGas_prepend, refillSlotStateGas_prepend,
+                 chargeSlotStateGas_prepend, assertView_prepend, advance_prepend,
+                   exceptionalHalt_prepend, accountCode_prepend, checkGas_prepend,
+                 prepend_proj,
                    prepend_simulatedLogs, prepend_mk, incorporateChild_prepend,
                    pushSimulatedTransferLog_append, bind_map_left, map_bind, map_pure, bind_assoc,
                    pure_bind, Functor.map_map, $extra,*]
@@ -569,6 +618,11 @@ private theorem sstoreStep_keeps : Keeps (sstoreStep (fork := fork) (Meter := Me
   intro logs evm
   simp only [sstoreStep]
   prepend_free
+  all_goals refine congrArg (Bind.bind _) (funext fun a => ?_)
+  all_goals split
+  all_goals first
+    | rfl
+    | (cases a.state.setStorage _ _ _ <;> rfl)
 
 /-- Each instruction of storage keeps the logs in front. -/
 private theorem storageStep_keeps {op : Op}
@@ -625,6 +679,62 @@ private theorem selfdestructOpStep_keeps {op : Op}
   subst hstep
   exact selfdestructStep_keeps
 
+/-- The instruction of SETSELFDELEGATE keeps the logs in front. -/
+private theorem setselfdelegateOpStep_keeps {op : Op}
+    {run : Evm fork Meter → Except EvmError (Evm fork Meter)}
+    (hstep : setselfdelegateOpStep fork op = some run) : Keeps run := by
+  cases op <;> simp only [setselfdelegateOpStep, Option.some.injEq, reduceCtorEq] at hstep
+  subst hstep
+  intro logs evm
+  unfold setselfdelegateStep
+  by_cases hs : evm.message.isStatic = true
+  · simp only [prepend_proj, hs, ite_true]
+    rfl
+  simp only [prepend_proj, hs, ite_false, Bool.false_eq_true]
+  rw [popWord_prepend]
+  cases hp : popWord evm with
+  | error e => rfl
+  | ok r =>
+    obtain ⟨word, e1⟩ := r
+    simp only [Functor.map, Except.map, bind, Except.bind]
+    rw [chargeGas_prepend]
+    cases hc : chargeGas e1 GasCosts.SETSELFDELEGATE_ACCESS_GAS with
+    | error e => rfl
+    | ok e2 =>
+      simp only [Functor.map, Except.map]
+      simp only [prepend_proj, accountCode_prepend]
+      cases hk : accountCode e2 e2.message.currentTarget with
+      | error e => rfl
+      | ok code =>
+        dsimp only
+        by_cases hd : (!isDelegation fork code) = true
+        · simp only [hd, ite_true]
+          rfl
+        simp only [hd, Bool.false_eq_true, ↓reduceIte]
+        by_cases hz : Base.toAddressMasked word = NULL_ADDRESS
+        · simp only [hz, ite_true]
+          rfl
+        simp only [hz, ↓reduceIte]
+        -- The write reads only the state, and the end of the frame keeps the substate.
+        rw [chargeGas_prepend]
+        cases chargeGas e2 (selfDelegateWriteGas e2.state e2.message.currentTarget code
+          (ecdsaDisabledIndicator (Base.toAddressMasked word))) <;> rfl
+
+/-- Each instruction of a frame transaction keeps the logs in front. -/
+private theorem frameStep_keeps {op : Op}
+    {run : Evm fork Meter → Except EvmError (Evm fork Meter)}
+    (hstep : frameStep fork op = some run) : Keeps run := by
+  unfold frameStep at hstep
+  split at hstep
+  · cases op <;>
+      simp only [Option.some.injEq, reduceCtorEq, Option.ite_none_right_eq_some] at hstep <;>
+      (try replace hstep := hstep.2) <;> subst hstep <;>
+      intro logs evm <;>
+      simp only [approveStep, txparamStep, framedataloadStep, frameCopy, frameparamStep,
+        hasclaimStep, txtraceStep, eventdatacopyStep] <;>
+      prepend_free
+  · cases hstep
+
 /-- Each instruction keeps the logs in front. -/
 private theorem instruction_keeps {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)}
@@ -646,9 +756,13 @@ private theorem instruction_keeps {op : Op}
   · exact storageStep_keeps hf
   rcases orElse_eq_some hrun with hf | hrun
   · exact transientStorageStep_keeps hf
-  rcases orElse_eq_some hrun with hf | hf
+  rcases orElse_eq_some hrun with hf | hrun
   · exact logOpStep_keeps hf
+  rcases orElse_eq_some hrun with hf | hrun
   · exact selfdestructOpStep_keeps hf
+  rcases orElse_eq_some hrun with hf | hf
+  · exact frameStep_keeps hf
+  · exact setselfdelegateOpStep_keeps hf
 
 /-! ## Calls and creations keep the logs in front -/
 
@@ -803,13 +917,17 @@ theorem step_prependSimulatedLogs (logs : Array Blocks.Log) (evm : Evm fork Mete
     rcases Op.ofByte fork evm.code[evm.pc] with _ | op
     · rfl
     · dsimp only
-      rcases hi : instruction fork op with _ | run
-      · dsimp only
-        rcases hm : messageInstruction fork op with _ | run
-        · rfl
-        · exact messageInstruction_keeps hm logs evm
-      · simp only [instruction_keeps hi logs evm, Functor.map_map]
+      by_cases hp : (evm.message.txEnv.pure && !op.pureAdmitted) = true
+      · simp only [hp, ite_true]
         rfl
+      · simp only [hp, Bool.false_eq_true, ↓reduceIte]
+        rcases hi : instruction fork op with _ | run
+        · dsimp only
+          rcases hm : messageInstruction fork op with _ | run
+          · rfl
+          · exact messageInstruction_keeps hm logs evm
+        · simp only [instruction_keeps hi logs evm, Functor.map_map]
+          rfl
   · simp only [prepend_proj, h, dite_false, stopStep_keeps logs evm, Functor.map_map]
     rfl
 
@@ -889,11 +1007,13 @@ private theorem startFrame_mk (logs : Array Blocks.Log) (message : Message fork)
     (state : TransactionState) (accountsToDelete : Std.ExtTreeSet Address)
     (logs' rest : Array Blocks.Log) (touched : Std.ExtTreeSet Address) (refund : Int)
     (addresses : Std.ExtTreeSet Address)
-    (keys : Std.ExtTreeMap Address (Std.ExtTreeSet Bytes32)) (meter : Meter) :
+    (keys : Std.ExtTreeMap Address (Std.ExtTreeSet Bytes32)) (frame : FrameTxState)
+    (meter : Meter) :
     startFrame message state
-        (Substate.mk accountsToDelete logs' (logs ++ rest) touched refund addresses keys) meter =
+        (Substate.mk accountsToDelete logs' (logs ++ rest) touched refund addresses keys frame)
+        meter =
       (startFrame message state
-        (Substate.mk accountsToDelete logs' rest touched refund addresses keys)
+        (Substate.mk accountsToDelete logs' rest touched refund addresses keys frame)
         meter).prependSimulatedLogs logs := rfl
 
 /-- A map of ended frames commutes with putting the logs in front when each frame does. -/
@@ -914,17 +1034,61 @@ private theorem rollbackOnError_prepend (logs : Array Blocks.Log) (snapshot : Tr
   by_cases h : evm.error.isSome = true <;>
     simp only [prepend_proj, h, ite_true, ite_false, Bool.false_eq_true] <;> rfl
 
+/-- The check of the code of the account that signed keeps the logs in front. -/
+private theorem checkSignerCode_prepend (logs : Array Blocks.Log) (signer : Address)
+    (evm : Evm fork Meter) :
+    checkSignerCode signer (evm.prependSimulatedLogs logs) =
+      (·.prependSimulatedLogs logs) <$> checkSignerCode signer evm := by
+  unfold checkSignerCode
+  rw [accessAddress_prepend]
+  dsimp only
+  rw [chargeGas_prepend]
+  cases chargeGas (accessAddress evm signer).2 (externalBaseCost fork (accessAddress evm signer).1)
+    with
+  | error e => rfl
+  | ok paid =>
+    simp only [Functor.map, Except.map, recordAccountRead_prepend, accountCode_prepend,
+      bind, Except.bind]
+    cases accountCode (recordAccountRead paid signer) signer with
+    | error e => rfl
+    | ok code =>
+      dsimp only
+      split
+      · rfl
+      · simp only [prepend_proj]
+        split <;> rfl
+
 /-- A precompile keeps the logs in front. -/
 private theorem runPrecompile_prepend (logs : Array Blocks.Log) (address : Nat)
     (evm : Evm fork Meter) :
     runPrecompile fork address (evm.prependSimulatedLogs logs) =
-      (·.prependSimulatedLogs logs) <$> runPrecompile fork address evm := by
+      (·.map (·.prependSimulatedLogs logs)) <$> runPrecompile fork address evm := by
   unfold runPrecompile
   simp only [prepend_proj]
-  split
-  · rfl
-  · rfl
-  · split <;> rfl
+  cases Precompiles.run fork address evm.message.data (GasMeter.gasLeft evm.gas) with
+  | none => rfl
+  | some r =>
+    cases r with
+    | error _ => rfl
+    | ok output =>
+      dsimp only
+      cases GasMeter.charge evm.gas ((Precompiles.price fork address evm.message.data).getD 0)
+        with
+      | error _ => rfl
+      | ok gas =>
+        dsimp only
+        split
+        · cases Precompiles.Ecrecover.outputSigner output with
+          | none => rfl
+          | some signer =>
+            dsimp only
+            have := checkSignerCode_prepend logs signer
+              { evm with gas := gas, output := output, running := false }
+            simp only [Evm.prependSimulatedLogs] at this ⊢
+            rw [this]
+            cases checkSignerCode signer { evm with gas := gas, output := output, running := false }
+              <;> rfl
+        · rfl
 
 /-- The deposit of the code keeps the logs in front. -/
 private theorem depositCode_prepend (logs : Array Blocks.Log) (snapshot : TransactionState)
@@ -956,6 +1120,14 @@ theorem processMessage_prependSimulatedLogs [LawfulGasMeter Meter] (logs : Array
     · simp only [startFrame_mk, pure, Except.pure]
       refine Eq.trans ?_ (map_prependEnded logs _ (fun x => Subtype.ext ?_) _)
       · refine congrArg (_ <$> ·) ?_
+        rcases hw : message.codeAddress.filter (isProtocolVerifier fork) with _ | vaddr
+        case some =>
+          dsimp only
+          by_cases hd : message.disablePrecompiles = true
+          · simp only [hd, ite_true]
+            rfl
+          · simp only [hd, Bool.false_eq_true, ite_false]
+            rfl
         rcases hp : precompileAddress fork message with _ | address
         · exact runFrameWith_prepend logs _ (fun _ _ _ => rfl) _ _ _
         · dsimp only
@@ -972,6 +1144,14 @@ theorem processMessage_prependSimulatedLogs [LawfulGasMeter Meter] (logs : Array
   · simp only [ht, ite_false, pure, bind, Except.bind, Except.pure, startFrame_mk]
     refine Eq.trans ?_ (map_prependEnded logs _ (fun x => Subtype.ext ?_) _)
     · refine congrArg (_ <$> ·) ?_
+      rcases hw : message.codeAddress.filter (isProtocolVerifier fork) with _ | vaddr
+      case some =>
+        dsimp only
+        by_cases hd : message.disablePrecompiles = true
+        · simp only [hd, ite_true]
+          rfl
+        · simp only [hd, Bool.false_eq_true, ite_false]
+          rfl
       rcases hp : precompileAddress fork message with _ | address
       · exact runFrameWith_prepend logs _ (fun _ _ _ => rfl) _ _ _
       · dsimp only
@@ -981,7 +1161,7 @@ theorem processMessage_prependSimulatedLogs [LawfulGasMeter Meter] (logs : Array
         · simp only [hd, Bool.false_eq_true, ite_false]
           split <;> rename_i h1 <;> split <;> rename_i h2 <;>
             simp only [ht, ite_false, startFrame_mk, runPrecompile_prepend] at h1 h2 <;>
-            change (·.prependSimulatedLogs logs) <$> runPrecompile fork address
+            change (·.map (·.prependSimulatedLogs logs)) <$> runPrecompile fork address
               (startFrame message (startState fork message state) substate meter) = _ at h1 <;>
             rw [h2] at h1 <;> cases h1 <;> rfl
     · exact rollbackOnError_prepend logs state x.val

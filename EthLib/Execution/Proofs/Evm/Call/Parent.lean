@@ -45,6 +45,13 @@ theorem parent_finishSelfdestruct {beneficiary : Address} {refund : Nat}
   obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
   exact parent_selfdestructTransfer run.stateOk
 
+/-- A successful APPROVE keeps the block of the state. -/
+theorem parent_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    after.state.parent = evm.state.parent :=
+  rel_approveStep (P := fun a b => b.parent = a.parent) (fun _ => rfl)
+    (fun hab hbc => hbc.trans hab) TransactionState.parent_incrementNonce
+    TransactionState.parent_setAccountBalance TransactionState.parent_setStorage h
+
 /-! ## A step -/
 
 /-- Each write of a step keeps the block of the state, static frame or not. -/
@@ -52,11 +59,14 @@ theorem stepRules_parent :
     StepRules fork (fun a b : Evm fork Meter => b.state.parent = a.state.parent) where
   trans hab hbc := hbc.trans hab
   static h := h.parent
-  sstore _ _ _ _ h := TransactionState.parent_setStorage h
-  tstore _ _ _ _ := rfl
+  sstore _ _ _ _ h _ := TransactionState.parent_setStorage h
+  tstore _ _ _ := rfl
   log _ hs _ _ _ := by rw [hs]
   selfdestruct _ _ h := parent_finishSelfdestruct h
   incrementNonce _ _ _ h := TransactionState.parent_incrementNonce h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
   incorporate h := by rw [state_incorporateChild]; exact h
 
 /-- A result of a step from `evm` that keeps the block of the state.
@@ -75,7 +85,7 @@ abbrev ParentResult (evm : Evm fork Meter) : StepResult fork Meter → Prop :=
 That holds in a static frame too. -/
 theorem parentResult_step {evm : Evm fork Meter} {result : StepResult fork Meter}
     (h : step fork evm = .ok result) : ParentResult evm result :=
-  stepRules_parent.step h
+  stepRules_parent.step_of_approve (fun _ ha => parent_approveStep ha) h
 
 /-! ## A run of a frame -/
 
@@ -93,7 +103,7 @@ theorem parent_runFrame [LawfulGasMeter Meter] {bound : Nat}
     {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound}
     (h : runFrame (step fork) (step_decreases fork) bound runChild evm within = .ok after) :
     after.state.parent = evm.state.parent :=
-  stepRules_parent.runFrame runs h
+  stepRules_parent.runFrame_of_approve parent_approveStep runs h
 
 /-! ## Messages -/
 
@@ -158,7 +168,7 @@ theorem processMessage_parent [LawfulGasMeter Meter] (n : Nat) :
       (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
         ended.val.state.parent = state.parent) :=
-  stepRules_parent.processMessage
+  stepRules_parent.processMessage_of_approve parent_approveStep
     (M := fun _ state _ _ ended => ended.state.parent = state.parent)
     (fun {message state _ _ _ _ _} hentry hrun => by
       rw [parent_rollbackOnError]

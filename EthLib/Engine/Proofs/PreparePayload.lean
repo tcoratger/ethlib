@@ -3,6 +3,7 @@ module
 public import EthLib.Base.Except
 public import EthLib.Base.Proofs.MapM
 public import EthLib.Consensus.Proofs.Builders
+public import EthLib.Consensus.Proofs.ForkChoice.Store
 public import EthLib.Consensus.Proofs.HonestBuilder
 public import EthLib.Consensus.Proofs.Mutators
 public import EthLib.Consensus.Proofs.Transition.Block
@@ -588,7 +589,7 @@ theorem processBlockExecution_eq_error_of_prepareExecutionPayload
 
 section Gloas
 
-variable {checks : SignatureChecks} {store : Store preset fork} {head : ForkChoiceNode}
+variable {checks : SignatureChecks} {store : Store preset} {head : ForkChoiceNode}
   {state base : BeaconState preset fork} {gloas : .glamsterdam ≤ fork}
 
 /-- The parent on which a proposer builds does not depend on the clock of the store. -/
@@ -611,14 +612,15 @@ The state then stays, with the withdrawals that it records. -/
 theorem payloadParentGloas_eq_ok {withdrawals : Array Consensus.Withdrawal} {headBlockHash : Hash32}
     (computed : payloadParentGloas config checks store head state gloas =
       .ok (base, withdrawals, headBlockHash)) :
-    (store.shouldBuildOnFull gloas head state.slot = .ok true ∧
+    (store.shouldBuildOnFull head state.slot = .ok true ∧
         headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash ∧
-        ∃ envelope, (store.payloads gloas)[head.root]? = some envelope ∧
-          applyParentExecutionPayload config checks state gloas envelope.executionRequests =
-            .ok base ∧
+        ∃ envelope : ForkedExecutionPayloadEnvelope preset,
+          store.payloads[head.root]? = some envelope ∧
+          applyParentExecutionPayload config checks state gloas
+              (envelope.executionRequestsAt fork gloas) = .ok base ∧
           ∃ expected, getExpectedWithdrawals base (Nat.le_trans (by decide) gloas) = .ok expected ∧
             withdrawals = expected.withdrawals) ∨
-      (store.shouldBuildOnFull gloas head state.slot = .ok false ∧
+      (store.shouldBuildOnFull head state.slot = .ok false ∧
         headBlockHash = (state.latestExecutionPayloadBid gloas).parentBlockHash ∧ base = state ∧
         withdrawals = (state.payloadExpectedWithdrawals gloas).data) := by
   unfold payloadParentGloas at computed
@@ -626,15 +628,14 @@ theorem payloadParentGloas_eq_ok {withdrawals : Array Consensus.Withdrawal} {hea
   cases full with
   | true =>
     simp only [↓reduceIte] at computed
-    split at computed
-    · rename_i envelope found
-      obtain ⟨applied, appliedOk, computed⟩ := bind_ok_iff.mp computed
-      obtain ⟨expected, expectedOk, computed⟩ := bind_ok_iff.mp computed
-      simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at computed
-      obtain ⟨rfl, rfl, rfl⟩ := computed
-      exact .inl ⟨mapError_ok_iff.mp chosen, rfl, envelope, found, mapError_ok_iff.mp appliedOk,
-        expected, mapError_ok_iff.mp expectedOk, rfl⟩
-    · cases computed
+    obtain ⟨envelope, found, computed⟩ := bind_ok_iff.mp computed
+    obtain ⟨applied, appliedOk, computed⟩ := bind_ok_iff.mp computed
+    obtain ⟨expected, expectedOk, computed⟩ := bind_ok_iff.mp computed
+    simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at computed
+    obtain ⟨rfl, rfl, rfl⟩ := computed
+    exact .inl ⟨mapError_ok_iff.mp chosen, rfl, envelope,
+      Store.payload_ok_iff.mp (mapError_ok_iff.mp found), mapError_ok_iff.mp appliedOk,
+      expected, mapError_ok_iff.mp expectedOk, rfl⟩
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte, pure, Except.pure, Except.ok.injEq,
       Prod.mk.injEq] at computed
@@ -652,10 +653,7 @@ The timestamp is the time of the slot of that state, and the RANDAO mix is that 
 The fee recipient and the target of the gas limit are those given.
 
 The parent root is the root of the latest block header of that state, and the slot is its slot.
-
-From Heze the attributes carry the transactions of the inclusion lists of the slot before.
-
-They are the lists on the head, each transaction as its bytes. -/
+-/
 theorem prepareExecutionPayloadGloas_eq_ok {safe finalized : Hash32}
     {feeRecipient : ExecutionAddress} {targetGasLimit : UInt64} {update : ForkchoiceState}
     {attributes : PayloadAttributes fork}
@@ -672,21 +670,14 @@ theorem prepareExecutionPayloadGloas_eq_ok {safe finalized : Hash32}
         attributes.withdrawals capella = withdrawals.toList.map executionWithdrawal) ∧
       (∀ deneb : .dencun ≤ fork,
         hashTreeRoot base.latestBlockHeader = .ok (attributes.parentBeaconBlockRoot deneb)) ∧
-      attributes.slotNumber gloas = base.slot ∧ attributes.targetGasLimit gloas = targetGasLimit ∧
-      (∀ heze : .hegota ≤ fork, ∃ transactions,
-        getPayloadInclusionListTransactions store heze base head.root = .ok transactions ∧
-          attributes.inclusionListTransactions heze = transactions.map fun tx => ⟨tx.data⟩) := by
+      attributes.slotNumber gloas = base.slot ∧
+        attributes.targetGasLimit gloas = targetGasLimit := by
   unfold prepareExecutionPayloadGloas at prepared
   obtain ⟨⟨base, withdrawals, headBlockHash⟩, parented, built⟩ := bind_ok_iff.mp prepared
   simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at built
-  obtain ⟨timestamp, timed, mix, mixed, root, rooted, lists, listed, rfl, rfl, rfl⟩ := built
-  refine ⟨base, withdrawals, parented, rfl, rfl, mapError_ok_iff.mp timed,
-    mapError_ok_iff.mp mixed, rfl, fun _ => rfl, fun _ => mapError_ok_iff.mp rooted, rfl, rfl,
-    fun heze => ?_⟩
-  simp only [payloadInclusionListTransactions, heze, ↓reduceDIte] at listed
-  obtain ⟨found, foundOk, built⟩ := bind_ok_iff.mp listed
-  obtain rfl := Except.ok.inj built
-  exact ⟨found, mapError_ok_iff.mp foundOk, rfl⟩
+  obtain ⟨timestamp, timed, mix, mixed, root, rooted, rfl, rfl, rfl⟩ := built
+  exact ⟨base, withdrawals, parented, rfl, rfl, mapError_ok_iff.mp timed,
+    mapError_ok_iff.mp mixed, rfl, fun _ => rfl, fun _ => mapError_ok_iff.mp rooted, rfl, rfl⟩
 
 /-- A block on the update of its proposer leaves the parent step with the state of the attributes.
 
@@ -704,8 +695,9 @@ private theorem processParentExecutionPayload_of_payloadParentGloas
       (state.latestExecutionPayloadBid gloas).parentBlockHash)
     (parentHash : (body.signedExecutionPayloadBid gloas).message.parentBlockHash = headBlockHash)
     (requests : headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     (parent : processParentExecutionPayload config checks state gloas body = .ok after) :
     after = base := by
   obtain ⟨_, rfl, envelope, found, applied, _⟩ | ⟨_, rfl, rfl, _⟩ :=
@@ -740,8 +732,9 @@ private theorem withdrawals_of_prepareExecutionPayloadGloas
     (parentHash :
       (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash = headBlockHash)
     (requests : headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        block.body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        block.body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     (parent : processParentExecutionPayload config checks state gloas block.body = .ok parented)
     (headed : processBlockHeader parented block = .ok header)
     (withdrawn : processWithdrawals header capella payload = .ok after) :
@@ -798,8 +791,9 @@ theorem latestBlockHash_of_prepareExecutionPayloadGloas {safe finalized : Hash32
     (parentHash :
       (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash = update.headBlockHash)
     (requests : update.headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        block.body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        block.body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     (parent : processParentExecutionPayload config checks state gloas block.body = .ok parented)
     (headed : processBlockHeader parented block = .ok header)
     (withdrawn : processWithdrawals header capella payload = .ok after) :
@@ -831,8 +825,9 @@ theorem payloadExpectedWithdrawals_of_prepareExecutionPayloadGloas {safe finaliz
     (parentHash :
       (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash = update.headBlockHash)
     (requests : update.headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        block.body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        block.body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     (parent : processParentExecutionPayload config checks state gloas block.body = .ok parented)
     (headed : processBlockHeader parented block = .ok header)
     (withdrawn : processWithdrawals header capella payload = .ok after) :
@@ -864,8 +859,9 @@ theorem slot_of_prepareExecutionPayloadGloas {safe finalized : Hash32}
     (parentHash :
       (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash = update.headBlockHash)
     (requests : update.headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        block.body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        block.body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     (parent : processParentExecutionPayload config checks state gloas block.body = .ok parented)
     (headed : processBlockHeader parented block = .ok header)
     (withdrawn : processWithdrawals header capella payload = .ok after) :
@@ -901,8 +897,9 @@ theorem envelopePayloadForSlot_of_prepareExecutionPayloadGloas {safe finalized :
       (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash = update.headBlockHash)
     -- From a full parent it carries the requests of the payload that the store holds.
     (requests : update.headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        block.body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        block.body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     -- The block passes block processing from the state of the proposer.
     (processed : processBlock config checks engine state block = .ok post)
     -- Assumed: the payload carries the time, the slot number and the withdrawals of the attributes.
@@ -971,8 +968,9 @@ theorem parentRoot_of_prepareExecutionPayloadGloas {safe finalized : Hash32}
     (parentHash :
       (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash = update.headBlockHash)
     (requests : update.headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        block.body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        block.body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     (parent : processParentExecutionPayload config checks state gloas block.body = .ok parented)
     (headed : processBlockHeader parented block = .ok header) (deneb : .dencun ≤ fork) :
     block.parentRoot = attributes.parentBeaconBlockRoot deneb := by
@@ -1008,7 +1006,7 @@ theorem checkExecutionPayloadBid_of_prepareExecutionPayloadGloas {safe finalized
     {payload : Consensus.ExecutionPayload preset fork} {requests : ExecutionRequests preset fork}
     {commitments : BlobKZGCommitments preset fork} {slot : Slot} {recipient : ExecutionAddress}
     {builderIndex : BuilderIndex} {value : Gwei}
-    {bits : Since .hegota fork (InclusionListBits preset)} {bid : ExecutionPayloadBid preset fork}
+    {bid : ExecutionPayloadBid preset fork}
     {block : BeaconBlock preset fork} {parented header after : BeaconState preset fork}
     {capella : .shapella ≤ fork}
     {withdrawalsPayload : Until .glamsterdam fork (Consensus.ExecutionPayload preset fork)}
@@ -1020,13 +1018,14 @@ theorem checkExecutionPayloadBid_of_prepareExecutionPayloadGloas {safe finalized
     (parentHash : payload.parentHash = update.headBlockHash)
     (randao : payload.prevRandao = attributes.prevRandao)
     (built : getExecutionPayloadBid state payload requests commitments slot recipient builderIndex
-      value bits = .ok bid)
+      value = .ok bid)
     (carried : (block.body.signedExecutionPayloadBid gloas).message = bid)
     (recorded : ∀ root, Serialization.Ssz.SszType.hashTreeRoot state.latestBlockHeader = .ok root →
       getBlockRootAtSlot state (state.slot - 1) = .ok root)
     (parentRequests : update.headBlockHash = (state.latestExecutionPayloadBid gloas).blockHash →
-      ∀ envelope, (store.payloads gloas)[head.root]? = some envelope →
-        block.body.parentExecutionRequests gloas = envelope.executionRequests)
+      ∀ envelope : ForkedExecutionPayloadEnvelope preset,
+        store.payloads[head.root]? = some envelope →
+        block.body.parentExecutionRequests gloas = envelope.executionRequestsAt fork gloas)
     (parent : processParentExecutionPayload config checks state gloas block.body = .ok parented)
     (headed : processBlockHeader parented block = .ok header)
     (withdrawn : processWithdrawals header capella withdrawalsPayload = .ok after) :

@@ -30,8 +30,8 @@ theorem stepRules_accessesLe :
     StepRules fork (fun a b : Evm fork Meter => a.substate.AccessesLe b.substate) where
   trans hab hbc := hab.trans hbc
   static h := h.accesses
-  sstore _ _ _ _ _ := ⟨fun _ h => h, fun _ _ h => h⟩
-  tstore _ _ _ _ := .refl _
+  sstore _ _ _ _ _ _ := ⟨fun _ h => h, fun _ _ h => h⟩
+  tstore _ _ _ := .refl _
   log _ _ hsub _ _ := by
     rw [hsub]
     exact ⟨fun _ h => h, fun _ _ h => h⟩
@@ -40,6 +40,10 @@ theorem stepRules_accessesLe :
     obtain ⟨_, rfl⟩ := finishSelfdestruct_steps h
     exact ⟨fun _ h => h, fun _ _ h => h⟩
   incrementNonce _ _ _ _ := .refl _
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact .refl _
   -- A child that succeeds passes on its accesses, and one that fails passes on none.
   incorporate h := by
     unfold incorporateChild
@@ -59,6 +63,21 @@ theorem accessesLe_entered {message : Message fork} {state entry : TransactionSt
   rcases h with ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩
   · exact .refl _
   · exact ⟨fun _ h => h, fun _ _ h => h⟩
+
+/-- A successful APPROVE keeps every access of the substate. -/
+theorem accessesLe_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    evm.substate.AccessesLe after.substate := by
+  rw [(approveStep_writes h).1]
+  exact ⟨fun _ h => h, fun _ _ h => h⟩
+
+/-- Every successful step of every frame keeps every access of the substate.
+
+A message that the step sends must end with every access of its caller. -/
+theorem accessesLe_step {evm : Evm fork Meter} {result : StepResult fork Meter}
+    (h : step fork evm = .ok result) :
+    result.Keeps (fun a b => a.substate.AccessesLe b.substate)
+      (fun caller _ child => caller.substate.AccessesLe child.substate) evm :=
+  stepRules_accessesLe.step_of_approve (fun _ => accessesLe_approveStep) h
 
 /-- A rollback keeps every access of the frame that it undoes. -/
 theorem accessesLe_rollbackOnError (snapshot : TransactionState) (evm : Evm fork Meter) :
@@ -80,7 +99,7 @@ theorem processMessage_accessesLe [LawfulGasMeter Meter] (n : Nat) :
       (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
         substate.AccessesLe ended.val.substate) :=
-  stepRules_accessesLe.processMessage
+  stepRules_accessesLe.processMessage_of_approve accessesLe_approveStep
     (M := fun _ _ substate _ ended => substate.AccessesLe ended.substate)
     (fun hentry hrun =>
       ((accessesLe_entered hentry).trans hrun).trans (accessesLe_rollbackOnError _ _))

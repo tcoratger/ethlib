@@ -81,11 +81,11 @@ theorem stepRules_keepsPlain : StepRules fork (KeepsPlain (fork := fork) (Meter 
   trans hab hbc := ⟨stepRules_keepsNonceOrCodeFrame.trans hab.1 hbc.1,
     CreatesPlain.trans hab.1.1.1 hab.2 hbc.2⟩
   static h := ⟨stepRules_keepsNonceOrCodeFrame.static h, createsPlain_of_eq h.created⟩
-  sstore evm key value state h :=
-    ⟨stepRules_keepsNonceOrCodeFrame.sstore evm key value state h,
+  sstore evm key value state h hr :=
+    ⟨stepRules_keepsNonceOrCodeFrame.sstore evm key value state h hr,
       createsPlain_of_eq (TransactionState.createdAccounts_setStorage h)⟩
-  tstore evm address key value :=
-    ⟨stepRules_keepsNonceOrCodeFrame.tstore evm address key value, createsPlain_of_eq rfl⟩
+  tstore evm key value :=
+    ⟨stepRules_keepsNonceOrCodeFrame.tstore evm key value, createsPlain_of_eq rfl⟩
   log log hs hsub hm hc :=
     ⟨stepRules_keepsNonceOrCodeFrame.log log hs hsub hm hc, createsPlain_of_eq (by rw [hs])⟩
   selfdestruct beneficiary refund h :=
@@ -94,8 +94,18 @@ theorem stepRules_keepsPlain : StepRules fork (KeepsPlain (fork := fork) (Meter 
   incrementNonce evm state hn h :=
     ⟨stepRules_keepsNonceOrCodeFrame.incrementNonce evm state hn h,
       createsPlain_of_eq (TransactionState.createdAccounts_modifyState h)⟩
+  selfDelegate hf evm delegate code hc hd hz :=
+    ⟨stepRules_keepsNonceOrCodeFrame.selfDelegate hf evm delegate code hc hd hz,
+      createsPlain_of_eq (selfDelegateState_fields _ _ _).2.2.2.1⟩
   incorporate h :=
     ⟨stepRules_keepsNonceOrCodeFrame.incorporate h.1, by rw [state_incorporateChild]; exact h.2⟩
+
+/-- APPROVE keeps each nonce or code, the block, the message, the code and the created accounts. -/
+theorem keepsPlain_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    KeepsPlain evm after :=
+  ⟨⟨⟨keepsNonceOrCode_approveStep h, parent_approveStep h⟩, (approveStep_eq_ok h).2.1,
+      (approveStep_eq_ok h).2.2.1⟩,
+    createsPlain_of_eq (createdAccounts_approveStep h)⟩
 
 /-- A frame runs its code only at an account with a nonce or code. -/
 abbrev CodeAtNonceOrCode (evm : Evm fork Meter) : Prop :=
@@ -108,17 +118,6 @@ theorem CodeAtNonceOrCode.keeps {a b : Evm fork Meter} (ha : CodeAtNonceOrCode a
   intro hs
   rw [hab.1.2.1]
   exact hab.1.1.1.2 _ (ha (hab.1.2.2 ▸ hs))
-
-/-- A step that sends a message runs code. -/
-theorem code_size_ne_zero_of_step_child {evm caller : Evm fork Meter} {message : Message fork}
-    {resume : Evm fork Meter → Except EvmError (Evm fork Meter)}
-    (h : step fork evm = .ok (.child caller message resume)) : evm.code.size ≠ 0 := by
-  unfold Evm.step Evm.stepWith at h
-  dsimp (config := { zeta := false }) only [id] at h
-  split at h
-  · omega
-  · simp only [stopStep, Functor.map, Except.map, Except.ok.injEq] at h
-    cases h
 
 /-- A message that a step sends meets the hypothesis that its kind of message asks for.
 

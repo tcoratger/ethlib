@@ -51,6 +51,8 @@ No frame of its message may run at `address`.
 
 An account empty at the end was empty at the start.
 
+From Hegotá, no indicator of EIP-7851 may have the hash of the empty code.
+
 It runs with the gas meter of its fork. -/
 theorem keptOrWipedEmpty_systemCall_of_away {env : BlockEnvironment fork}
     {block : State.BlockState} {target : Address} {data : ByteArray} {out : SystemCallOutput}
@@ -59,7 +61,8 @@ theorem keptOrWipedEmpty_systemCall_of_away {env : BlockEnvironment fork}
       (systemMessage env target data) (.ofBlock block) (systemSubstate env target) [] ∅)
     (awayState : .glamsterdam ≤ fork → Transactions.CallAway (Meter := StateGasMeter) address
       env.chainId.toNat (systemMessage env target data) (.ofBlock block) (systemSubstate env target)
-      [] ∅) :
+      [] ∅)
+    (nonempty : .hegota ≤ fork → Transactions.IndicatorsNotEmpty) :
     KeptOrWipedEmpty address (.ofBlock block) out.state := by
   -- The message of the call moves no value, creates nothing and has no authorization.
   have funded : SenderHasNonce address (systemMessage env target data) (.ofBlock block) :=
@@ -76,11 +79,12 @@ theorem keptOrWipedEmpty_systemCall_of_away {env : BlockEnvironment fork}
     obtain ⟨call, hcall, h⟩ := bind_ok_iff.mp h
     cases h
     exact (Transactions.keptOrWipedEmpty_processMessageCall_of_away hcall (awayState hglam) funded
-      creates codeless).1
+      creates codeless (.inl (.of_none rfl)) (fun _ => rfl) nonempty).1
   · rename_i hglam
     obtain ⟨call, hcall, h⟩ := bind_ok_iff.mp h
     cases h
     exact (Transactions.keptOrWipedEmpty_processMessageCall_of_away hcall
-      (away (Nat.lt_of_not_le hglam)) funded creates codeless).1
+      (away (Nat.lt_of_not_le hglam)) funded creates codeless (.inl (.of_none rfl))
+      (fun _ => rfl) nonempty).1
 
 end EthLib.Execution.Blocks

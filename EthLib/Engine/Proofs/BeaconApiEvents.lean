@@ -44,9 +44,9 @@ theorem payloadAttributesEvent_fields (a : PayloadAttributes fork) :
   unfold payloadAttributesJson attributeFields
   congr 1
   simp only [List.map_append]
-  split <;> split <;> split <;> split <;>
+  split <;> split <;> split <;>
     simp [AttributeValue.engineJson, AttributeScalar.engineJson, Execution.Rpc.withdrawalJson,
-      engineObject, withdrawalFields, Serialization.JsonRpc.listJson, Json.inclusionListJson]
+      engineObject, withdrawalFields, Serialization.JsonRpc.listJson]
 
 /-- The proposer of the event is the one that the state gives for its slot.
 
@@ -137,7 +137,7 @@ Its parent root is the parent beacon block root of the attributes.
 
 Its slot is the slot number of the attributes, and gives their timestamp. -/
 theorem payloadAttributesEvent_prepareExecutionPayloadGloas {config : Config}
-    {checks : SignatureChecks} {store : Store preset fork} {head : ForkChoiceNode}
+    {checks : SignatureChecks} {store : Store preset} {head : ForkChoiceNode}
     {state base : BeaconState preset fork} {gloas : .glamsterdam ≤ fork}
     {safe finalized : Hash32} {feeRecipient : ExecutionAddress} {targetGasLimit : UInt64}
     {update : ForkchoiceState} {attributes : PayloadAttributes fork}
@@ -240,22 +240,23 @@ On the full parent, they are those expected after the payload of the parent appl
 
 On the empty parent, they are the withdrawals that the state records. -/
 theorem payloadAttributesEventOfHeadGloas_withdrawals {config : Config}
-    {checks : SignatureChecks} {store : Store preset fork} {node : ForkChoiceNode}
+    {checks : SignatureChecks} {store : Store preset} {node : ForkChoiceNode}
     {head : ForkedBeaconState preset} {slot : Slot} {forks : .glamsterdam ≤ fork ∧ fork < .hegota}
     {safe finalized : Hash32} {feeRecipient : ExecutionAddress} {targetGasLimit : UInt64}
     {state : BeaconState preset fork} {event : PayloadAttributesEvent fork}
     (advanced : proposalState config checks head slot = .ok state)
     (made : payloadAttributesEventOfHeadGloas config checks store node head slot forks safe
       finalized feeRecipient targetGasLimit = .ok event) :
-    (store.shouldBuildOnFull forks.1 node state.slot = .ok true ∧
-        ∃ envelope base, (store.payloads forks.1)[node.root]? = some envelope ∧
-          applyParentExecutionPayload config checks state forks.1 envelope.executionRequests =
-            .ok base ∧
+    (store.shouldBuildOnFull node state.slot = .ok true ∧
+        ∃ (envelope : ForkedExecutionPayloadEnvelope preset) (base : BeaconState preset fork),
+          store.payloads[node.root]? = some envelope ∧
+          applyParentExecutionPayload config checks state forks.1
+              (envelope.executionRequestsAt fork forks.1) = .ok base ∧
           ∃ expected,
             getExpectedWithdrawals base (Nat.le_trans (by decide) forks.1) = .ok expected ∧
             event.attributes.withdrawals (Nat.le_trans (by decide) forks.1) =
               expected.withdrawals.toList.map executionWithdrawal) ∨
-      (store.shouldBuildOnFull forks.1 node state.slot = .ok false ∧
+      (store.shouldBuildOnFull node state.slot = .ok false ∧
         event.attributes.withdrawals (Nat.le_trans (by decide) forks.1) =
           (state.payloadExpectedWithdrawals forks.1).data.toList.map executionWithdrawal) := by
   unfold payloadAttributesEventOfHeadGloas at made

@@ -12,6 +12,7 @@ public import EthLib.Execution.Proofs.Blocks.Block
 public import EthLib.Execution.Proofs.Blocks.BlockAccessList
 public import EthLib.Execution.Proofs.Blocks.BodyFollow
 public import EthLib.Execution.Proofs.Blocks.BodyGas
+public import EthLib.Execution.Proofs.Blocks.BodyRequests
 public import EthLib.Execution.Proofs.Blocks.ExcessBlobGas
 public import EthLib.Execution.Proofs.Blocks.Bloom
 public import EthLib.Execution.Proofs.Blocks.Burn
@@ -21,9 +22,13 @@ public import EthLib.Execution.Proofs.Blocks.Codes
 public import EthLib.Execution.Proofs.Blocks.DaoFork
 public import EthLib.Execution.Proofs.Blocks.Difficulty
 public import EthLib.Execution.Proofs.Blocks.Failures
+public import EthLib.Execution.Proofs.Blocks.FrameFeeBalances
+public import EthLib.Execution.Proofs.Blocks.FrameSuffixReplay
 public import EthLib.Execution.Proofs.Blocks.Funded
 public import EthLib.Execution.Proofs.Blocks.Genesis
 public import EthLib.Execution.Proofs.Blocks.Halts
+public import EthLib.Execution.Proofs.Blocks.IndicatorsKept
+public import EthLib.Execution.Proofs.Blocks.KeepsNonceOrCode
 public import EthLib.Execution.Proofs.Blocks.NeverAborts
 public import EthLib.Execution.Proofs.Blocks.NoAccount
 public import EthLib.Execution.Proofs.Blocks.NoncesFit
@@ -74,4 +79,6 @@ public import EthLib.Execution.Proofs.Blocks.WithdrawalFollow
 Machine-checked properties of headers, withdrawals, blocks, receipts and the logs Bloom filter.
 
 Also the bounds of the difficulty before Paris, and how each fork delays its bomb.
+
+The theorems hold for any checks of the protocol verifiers that the chain holds.
 -/

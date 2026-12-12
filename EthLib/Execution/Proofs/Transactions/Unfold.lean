@@ -93,15 +93,12 @@ theorem runTransaction_unfold {fork : Fork} [LawfulGasMeter Meter]
   simp only [liftExcept_except]
   rfl
 
-/-- A transaction with no observer unfolds to its run at the meter of its fork.
-
-From Hegotá it fails. -/
+/-- A transaction with no observer unfolds to its run at the meter of its fork. -/
 theorem processTransaction_unfold {fork : Fork} (env : BlockEnvironment fork)
     (block : BlockState) (included : Included) (tx : Transaction)
     (precompiles : Address → Option Address) (lifted : LiftedRules) :
     processTransaction env block included tx precompiles lifted =
-      if .hegota ≤ fork then .error (.forkNotYetSpecified fork)
-      else if fork ≥ .glamsterdam then
+      if fork ≥ .glamsterdam then
         runTransaction StateGasMeter env block included tx precompiles lifted
       else runTransaction Nat env block included tx precompiles lifted := by
   rfl
@@ -130,10 +127,13 @@ theorem transactionMessage_eq {fork : Fork} {env : BlockEnvironment fork}
 
 Most fields read the same either way. -/
 
-/-- The output of a frame has the state of that frame. -/
+/-- The output of a frame has the state of that frame.
+
+A frame that succeeds writes its pending code hashes first. -/
 theorem state_ofFrame {fork : Fork} {Meter : Type} [GasMeter Meter] (evm : Evm fork Meter)
     (refund : Nat) (touched : Std.ExtTreeSet Address) :
-    (CallOutput.ofFrame evm refund touched).state = evm.state := by
+    (CallOutput.ofFrame evm refund touched).state =
+      if evm.error.isSome then evm.state else evm.state.writePendingCode fork := by
   unfold CallOutput.ofFrame
   split <;> rfl
 
@@ -179,11 +179,13 @@ theorem ofFrame_of_error {fork : Fork} {evm : Evm fork Meter} (failed : evm.erro
 
 /-- The output of a frame that succeeds adds its refund counter, cut at zero, and keeps its logs.
 
-It also keeps its accounts to delete, and takes the given touched accounts. -/
+It also keeps its accounts to delete, and takes the given touched accounts.
+
+Its state writes the pending code hashes of the frame. -/
 theorem ofFrame_of_ok {fork : Fork} {evm : Evm fork Meter} (ok : evm.error = none)
     (refund : Nat) (touched : Std.ExtTreeSet Address) :
     CallOutput.ofFrame evm refund touched =
-      ⟨evm.state, GasMeter.gasLeft evm.gas, GasMeter.reservoir evm.gas,
+      ⟨evm.state.writePendingCode fork, GasMeter.gasLeft evm.gas, GasMeter.reservoir evm.gas,
         refund + evm.substate.refundCounter.toNat, evm.substate.logs, evm.substate.simulatedLogs,
         evm.substate.accountsToDelete, touched, none, evm.output,
         GasMeter.stateGasUsed evm.gas⟩ := by

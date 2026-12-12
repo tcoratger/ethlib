@@ -45,24 +45,45 @@ inductive MessageCallBurns [LawfulGasMeter Meter] (chainId : Nat) (message : Mes
         .ok first) (target : message.target = none)
       (run : RunBurns fork Meter (.create first.message first.state first.substate first.meter)
         evm log) :
-      MessageCallBurns chainId message state substate auths paid evm.state log
+      MessageCallBurns chainId message state substate auths paid
+        (if evm.error.isSome then evm.state else evm.state.writePendingCode fork) log
   | call {first : FirstFrame fork Meter} {evm : Evm fork Meter} {log : BurnLog} {target : Address}
       (preparation : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid =
         .ok first) (selected : message.target = some target)
       (run : RunBurns fork Meter (.call first.message first.state first.substate first.meter)
         evm log) :
-      MessageCallBurns chainId message state substate auths paid evm.state log
+      MessageCallBurns chainId message state substate auths paid
+        (if evm.error.isSome then evm.state else evm.state.writePendingCode fork) log
 
-/-- The supply after a certified message call plus the total of its log is the supply before. -/
+/-- The supply after a certified message call plus the total of its log is the supply before.
+
+The fork must be before Hegotá, or the frame of the transaction must not approve payment.
+
+From Hegotá, an APPROVE with payment debits the payer by the maximal cost, by EIP-8141.
+
+That drop is not in the log, and an approval without payment keeps the state. -/
 theorem MessageCallBurns.supply [LawfulGasMeter Meter] {chainId : Nat} {message : Message fork}
     {state : TransactionState} {substate : Substate} {auths : List Authorization}
     {paid : Std.ExtTreeSet Address} {ended : TransactionState} {log : BurnLog}
-    (h : MessageCallBurns (Meter := Meter) chainId message state substate auths paid ended log) :
+    (h : MessageCallBurns (Meter := Meter) chainId message state substate auths paid ended log)
+    (hp : fork < .hegota ∨ NoPayment message.txEnv) :
     ended.supply + log.total = state.supply := by
   cases h with
   | halt => rfl
-  | create preparation _ run => exact run.supply.trans (supply_prepareFirstFrame preparation)
-  | call preparation _ run => exact run.supply.trans (supply_prepareFirstFrame preparation)
+  | create preparation _ run =>
+    have hs := run.supply (by
+      simpa only [BurnStart.message, txEnv_prepareFirstFrame preparation] using hp)
+    refine Eq.trans ?_ (hs.trans (supply_prepareFirstFrame preparation))
+    split
+    · rfl
+    · rw [State.TransactionState.supply_writePendingCode]
+  | call preparation _ run =>
+    have hs := run.supply (by
+      simpa only [BurnStart.message, txEnv_prepareFirstFrame preparation] using hp)
+    refine Eq.trans ?_ (hs.trans (supply_prepareFirstFrame preparation))
+    split
+    · rfl
+    · rw [State.TransactionState.supply_writePendingCode]
 
 /-- From Glamsterdam, a certified message call burns nothing. -/
 theorem MessageCallBurns.total_eq_zero_of_glamsterdam [LawfulGasMeter Meter] {chainId : Nat}
@@ -76,7 +97,7 @@ theorem MessageCallBurns.total_eq_zero_of_glamsterdam [LawfulGasMeter Meter] {ch
   | create _ _ run => exact run.total_eq_zero_of_glamsterdam hfork
   | call _ _ run => exact run.total_eq_zero_of_glamsterdam hfork
 
-/-- Two certificates of a message call that end in the same state have the same total. -/
+/-- Two certificates of a message call with one end state have one total. -/
 theorem MessageCallBurns.total_eq [LawfulGasMeter Meter] {chainId : Nat}
     {message : Message fork} {state : TransactionState} {substate : Substate}
     {auths : List Authorization} {paid : Std.ExtTreeSet Address} {ended : TransactionState}
@@ -84,8 +105,12 @@ theorem MessageCallBurns.total_eq [LawfulGasMeter Meter] {chainId : Nat}
     (h : MessageCallBurns (Meter := Meter) chainId message state substate auths paid ended log)
     (h' : MessageCallBurns (Meter := Meter) chainId message state substate auths paid ended log') :
     log'.total = log.total := by
-  have := h.supply
-  have := h'.supply
+  -- From Glamsterdam, no certificate counts a burn.
+  refine eq_of_glamsterdam_of_lt_hegota (fun hfork =>
+    ⟨h'.total_eq_zero_of_glamsterdam hfork, h.total_eq_zero_of_glamsterdam hfork⟩) fun early => ?_
+  -- Before Hegotá, APPROVE is no instruction, so both totals are the drop of the supply.
+  have := h.supply (.inl early)
+  have := h'.supply (.inl early)
   omega
 
 /-- Every successful message call of a transaction has a certificate. -/
@@ -165,9 +190,10 @@ theorem TransactionBurnsWith.supply_eq [LawfulGasMeter Meter] {env : BlockEnviro
     (h : TransactionBurnsWith Meter env block included tx out log deleted) :
     out.state.supply + burnedFees env tx out.gasUsed + log.total + deleted =
       (TransactionState.ofBlock block).supply := by
-  obtain ⟨target, bought, message, output, settled, ⟨ht, hb, hm, ho, -, hs, hd⟩, trace, hdel⟩ := h
+  obtain ⟨target, bought, message, output, settled, run, trace, hdel⟩ := h
+  obtain ⟨ht, hb, hm, ho, -, hs, hd⟩ := id run
   have hfees := supply_buyGas_settleGas hMin hPrice hb hs
-  have hmsg := trace.supply
+  have hmsg := trace.supply (.inr (NoPayment.of_none (run.plain _)))
   have hdelete := supply_deleteAccounts_eq hd
   rw [hdel]
   omega
@@ -202,8 +228,6 @@ theorem processTransaction_transactionBurns {env : BlockEnvironment fork}
     (h : processTransaction env block included tx = .ok out) :
     ∃ log deleted, TransactionBurns env block included tx out log deleted := by
   rw [processTransaction_unfold] at h
-  split at h
-  · cases h
   split at h
   · rename_i hfork
     simpa only [TransactionBurns, hfork, ↓reduceIte] using runTransaction_transactionBurnsWith h

@@ -5,6 +5,9 @@ public import EthLib.Execution.Proofs.Blocks.SystemCall
 public import EthLib.Execution.Proofs.Blocks.Transition
 public import EthLib.Execution.Proofs.Transactions.CodeOrigin
 public import EthLib.Execution.Proofs.Transactions.CodeRules
+public import EthLib.Execution.Proofs.Transactions.FrameSteps
+public import EthLib.Execution.Proofs.Transactions.ProofFrame
+public import EthLib.Execution.Proofs.Transactions.Noninterference
 public import EthLib.Execution.Proofs.Blocks.Unfold
 
 /-!
@@ -44,7 +47,7 @@ variable {fork : Fork}
 
 Each code that it writes meets the rules of the fork, or is a delegation indicator from Pectra. -/
 private def Keeps (fork : Fork) (tx tx' : TransactionState) : Prop :=
-  KeepsCodeOrigin tx tx' ∧ KeepsCodeRules (TxCodeRules fork) tx tx'
+  KeepsCodeOrigin fork tx tx' ∧ KeepsCodeRules (TxCodeRules fork) tx tx'
 
 /-- A state keeps itself. -/
 private theorem Keeps.refl (tx : TransactionState) : Keeps fork tx tx :=
@@ -77,12 +80,21 @@ private theorem keeps_moveEther {tx tx' : TransactionState} {sender recipient : 
 
 The empty account has no code. -/
 private theorem keepsCodeOrigin_destroyAccount (tx : TransactionState) (address : Address) :
-    KeepsCodeOrigin tx (tx.destroyAccount address) := by
-  refine ⟨rfl, fun _ h => h, fun x => ?_⟩
+    KeepsCodeOrigin fork tx (tx.destroyAccount address) := by
+  have hr : tx.ReadsLe (tx.destroyAccount address) :=
+    ⟨fun _ h => h, fun _ _ h => TransactionState.mem_storageReads_destroyStorage_of_mem h⟩
+  refine ⟨hr, rfl, fun _ h => h, fun x => ?_, .of_sub fun _ _ h => h⟩
+  unfold HashFrom
   rw [TransactionState.getAccount_destroyAccount]
   split
   · exact .inl rfl
-  · exact .inr (.inr rfl)
+  · exact .inr (.inr (.inl rfl))
+
+/-- The write of the pending code hashes keeps the origin and the rules. -/
+private theorem keeps_writePendingCode (tx : TransactionState) :
+    Keeps fork tx (tx.writePendingCode fork) :=
+  ⟨keepsCodeOrigin_writePendingCode tx,
+    .of_codeWrites (TransactionState.writePendingCode_fields fork tx).2.2.1⟩
 
 /-! ## The message and the transaction -/
 
@@ -93,7 +105,7 @@ private theorem keepsCodeOrigin_processMessageCall {Meter : Type} [GasMeter Mete
     {paid : Std.ExtTreeSet Address} {output : Transactions.CallOutput}
     (h : Transactions.processMessageCall (Meter := Meter) chainId message state substate auths
       paid = .ok output) :
-    KeepsCodeOrigin state output.state := by
+    KeepsCodeOrigin fork state output.state := by
   rw [Transactions.processMessageCall_unfold] at h
   rcases hprep : Transactions.prepareFirstFrame (Meter := Meter) chainId message state substate
     auths paid with ⟨e, read⟩ | first
@@ -103,19 +115,28 @@ private theorem keepsCodeOrigin_processMessageCall {Meter : Type} [GasMeter Mete
     · cases h
     · cases h
       -- A halt before the first frame keeps the writes, with new reads.
-      exact ⟨rfl, fun _ h => h, fun _ => .inr (.inr rfl)⟩
+      have hr := Transactions.readsLe_prepareFirstFrame_error hprep
+      exact ⟨⟨hr.accountReads, hr.storageReads⟩, rfl, fun _ h => h,
+        fun _ => .inr (.inr (.inl rfl)), .of_sub fun _ _ h => h⟩
   · rw [hprep] at h
     dsimp only at h
     have vfirst := Transactions.keepsCodeOrigin_prepareFirstFrame hprep
+    -- A frame that succeeds then writes its pending code hashes.
+    have hframe : ∀ {evm : Evm fork Meter} {r : Nat} {t : Std.ExtTreeSet Address},
+        KeepsCodeOrigin fork evm.state (Transactions.CallOutput.ofFrame evm r t).state := by
+      intro evm r t
+      unfold Transactions.CallOutput.ofFrame
+      dsimp only
+      split
+      · exact .refl _
+      · exact keepsCodeOrigin_writePendingCode _
     split at h
     · obtain ⟨⟨evm, used⟩, hrun, h⟩ := Base.bind_ok_iff.mp h
       cases h
-      rw [Transactions.state_ofFrame]
-      exact vfirst.trans (keepsCodeOrigin_processCreateMessage hrun)
+      exact (vfirst.trans (keepsCodeOrigin_processCreateMessage hrun)).trans hframe
     · obtain ⟨⟨evm, used⟩, hrun, h⟩ := Base.bind_ok_iff.mp h
       cases h
-      rw [Transactions.state_ofFrame]
-      exact vfirst.trans (keepsCodeOrigin_processMessage hrun)
+      exact (vfirst.trans (keepsCodeOrigin_processMessage hrun)).trans hframe
 
 /-- A message keeps the origin of the code hashes and the rules of its codes.
 
@@ -134,7 +155,7 @@ private theorem keepsCodeOrigin_buyGas {env : BlockEnvironment fork}
     {state state' : TransactionState} {sender : Address} {tx : Transaction}
     {lifted : Transactions.LiftedRules}
     (h : Transactions.buyGas env state sender tx lifted = .ok state') :
-    KeepsCodeOrigin state state' := by
+    KeepsCodeOrigin fork state state' := by
   unfold Transactions.buyGas at h
   obtain ⟨mid, h1, h2⟩ := Base.bind_ok_iff.mp h
   refine (KeepsCodeOrigin.incrementNonce h1).trans ?_
@@ -147,7 +168,7 @@ private theorem keepsCodeOrigin_buyGas {env : BlockEnvironment fork}
 /-- A credit of ether keeps the origin of the code hashes. -/
 private theorem keepsCodeOrigin_creditEther {tx tx' : TransactionState} {address : Address}
     {amount : Nat} (h : Transactions.creditEther fork tx address amount = .ok tx') :
-    KeepsCodeOrigin tx tx' := by
+    KeepsCodeOrigin fork tx tx' := by
   unfold Transactions.creditEther at h
   split at h
   · exact (keeps_createEther h).1
@@ -159,7 +180,7 @@ private theorem keepsCodeOrigin_settleGas {env : BlockEnvironment fork}
     {gasLeft refundCounter used : Nat} {lifted : Transactions.LiftedRules}
     (h : Transactions.settleGas env state sender tx gasLeft refundCounter lifted =
       .ok (state', used)) :
-    KeepsCodeOrigin state state' := by
+    KeepsCodeOrigin fork state state' := by
   unfold Transactions.settleGas at h
   obtain ⟨mid, h1, h⟩ := Base.bind_ok_iff.mp h
   obtain ⟨paid, h2, h⟩ := Base.bind_ok_iff.mp h
@@ -179,9 +200,9 @@ From Glamsterdam, a deletion clears the code of an account and keeps its balance
 private theorem keepsCodeOrigin_deleteAccounts {state state' : TransactionState}
     {output : Transactions.CallOutput}
     (h : Transactions.deleteAccounts fork state output = .ok state') :
-    KeepsCodeOrigin state state' := by
+    KeepsCodeOrigin fork state state' := by
   have touched : ∀ (l : List Address) (tx : TransactionState),
-      KeepsCodeOrigin tx (l.foldl (fun tx address =>
+      KeepsCodeOrigin fork tx (l.foldl (fun tx address =>
         if tx.accountExistsAndIsEmpty address then tx.destroyAccount address else tx) tx) := by
     intro l
     induction l with
@@ -197,7 +218,7 @@ private theorem keepsCodeOrigin_deleteAccounts {state state' : TransactionState}
       l.foldlM (fun state address =>
         if fork ≥ .glamsterdam then state.clearAccountPreservingBalance fork address
         else pure (state.destroyAccount address)) init = .ok final →
-      KeepsCodeOrigin init final := by
+      KeepsCodeOrigin fork init final := by
     intro l
     induction l with
     | nil =>
@@ -210,12 +231,13 @@ private theorem keepsCodeOrigin_deleteAccounts {state state' : TransactionState}
       refine KeepsCodeOrigin.trans ?_ (ih mid final h)
       split at hmid
       · -- The wipe of the storage keeps every account, and the clear empties the code.
-        have hwipe : KeepsCodeOrigin init (init.destroyStorage address) :=
-          ⟨rfl, fun _ h => h, fun _ => .inr (.inr rfl)⟩
+        have hwipe : KeepsCodeOrigin fork init (init.destroyStorage address) :=
+          ⟨⟨fun _ h => h, fun _ _ h => TransactionState.mem_storageReads_destroyStorage_of_mem h⟩,
+            rfl, fun _ h => h, fun _ => .inr (.inr (.inl rfl)), .of_sub fun _ _ h => h⟩
         exact hwipe.trans (.modifyState (fun _ hupd => by cases hupd; exact .inl rfl) hmid)
       · cases hmid
         exact keepsCodeOrigin_destroyAccount _ _
-  unfold Transactions.deleteAccounts at h
+  unfold Transactions.deleteAccounts Transactions.deleteMarkedAccounts at h
   obtain ⟨deleted, hdeleted, h⟩ := Base.bind_ok_iff.mp h
   cases h
   rw [Std.ExtTreeSet.foldlM_eq_foldlM_toList] at hdeleted
@@ -225,6 +247,25 @@ private theorem keepsCodeOrigin_deleteAccounts {state state' : TransactionState}
   · exact .refl _
   · exact touched _ _
 
+/-- The deletion of the marked accounts keeps the origin of the code hashes and the code rules.
+
+From Glamsterdam, a deletion clears the code of an account and keeps its balance. -/
+private theorem keeps_deleteMarkedAccounts {state state' : TransactionState}
+    {marked : Std.ExtTreeSet Address}
+    (h : Transactions.deleteMarkedAccounts fork state marked = .ok state') :
+    Keeps fork state state' :=
+  Transactions.deleteMarkedAccounts_rel (R := Keeps fork) Keeps.refl
+    (fun hab hbc => hab.trans hbc)
+    (fun {s _} address _ _ hmid => by
+      -- The wipe of the storage keeps every account, and the clear empties the code.
+      have hwipe : KeepsCodeOrigin fork s (s.destroyStorage address) :=
+        ⟨⟨fun _ h => h, fun _ _ h => TransactionState.mem_storageReads_destroyStorage_of_mem h⟩,
+          rfl, fun _ h => h, fun _ => .inr (.inr (.inl rfl)), .of_sub fun _ _ h => h⟩
+      refine ⟨hwipe.trans (.modifyState (fun _ hupd => by cases hupd; exact .inl rfl) hmid), ?_⟩
+      dsimp only [TransactionState.clearAccountPreservingBalance] at hmid
+      exact .of_codeWrites ((codeWrites_modifyState hmid).trans rfl))
+    (fun _ _ _ _ => ⟨keepsCodeOrigin_destroyAccount _ _, .of_codeWrites rfl⟩) h
+
 /-- A run of a transaction keeps the origin of the code hashes of its block. -/
 private theorem keepsCodeOrigin_runTransaction {Meter : Type} [GasMeter Meter]
     [LawfulGasMeter Meter] {env : BlockEnvironment fork} {block : BlockState}
@@ -233,7 +274,7 @@ private theorem keepsCodeOrigin_runTransaction {Meter : Type} [GasMeter Meter]
     {output : Transactions.TransactionOutput}
     (h : Transactions.runTransaction Meter env block included tx precompiles lifted =
       .ok output) :
-    KeepsCodeOrigin (TransactionState.ofBlock block) output.state := by
+    KeepsCodeOrigin fork (TransactionState.ofBlock block) output.state := by
   rw [Transactions.runTransaction_unfold] at h
   obtain ⟨target, -, h⟩ := Base.bind_ok_iff.mp h
   obtain ⟨bought, hBought, h⟩ := Base.bind_ok_iff.mp h
@@ -259,8 +300,6 @@ private theorem keeps_processTransaction {env : BlockEnvironment fork} {block : 
     .inr (Transactions.codeRules_processTransaction hfork h codeHash code hc)⟩
   rw [Transactions.processTransaction_unfold] at h
   split at h
-  · cases h
-  split at h
   · exact keepsCodeOrigin_runTransaction h
   · exact keepsCodeOrigin_runTransaction h
 
@@ -281,7 +320,7 @@ private theorem keeps_systemCall {env : BlockEnvironment fork} {block : BlockSta
 
 Each code that it wrote meets the rules of the fork, or is a delegation indicator from Pectra.
 
-Each account has no code, a written code, or the code hash it had in `pre`. -/
+Each account has no code, a written code, or the code hash that it had in `pre`. -/
 private def Carried (pre : State) (fork : Fork) (block : BlockState) : Prop :=
   (∀ (codeHash : Hash32) (code : ByteArray), block.codeWrites[codeHash]? = some code →
     TxCodeRules fork code) ∧
@@ -310,7 +349,7 @@ private theorem codeWrites_incorporateTxIntoBlock (tx : TransactionState) (codeH
 private theorem Carried.incorporate {pre : State} {block : BlockState} {tx : TransactionState}
     (carried : Carried pre fork block) (keeps : Keeps fork (.ofBlock block) tx) :
     Carried pre fork tx.incorporateTxIntoBlock.parent := by
-  have hparent : tx.parent = block := keeps.1.1
+  have hparent : tx.parent = block := keeps.1.parent
   have hw : ∀ codeHash, tx.incorporateTxIntoBlock.parent.codeWrites[codeHash]? =
       tx.codeWrites[codeHash]?.or block.codeWrites[codeHash]? := fun codeHash => by
     rw [codeWrites_incorporateTxIntoBlock, hparent]
@@ -339,14 +378,16 @@ private theorem Carried.incorporate {pre : State} {block : BlockState} {tx : Tra
       rw [htx] at hc
       exact carried.1 codeHash code hc
   · rw [TransactionState.getAccount_ofBlock_incorporateTxIntoBlock]
-    rcases keeps.1.2.2 address with he | hw' | heq
+    rcases keeps.1.codeHash address with he | hw' | heq | ⟨-, other, hother⟩
     · exact .inl he
     · exact .inr (.inl (mem _ (.inl hw')))
-    · rw [heq]
-      rcases carried.2 address with he | hb | hpre
-      · exact .inl he
-      · exact .inr (.inl (mem _ (.inr hb)))
-      · exact .inr (.inr hpre)
+    -- A hash that stays is carried from the block before.
+    · rcases carried.2 address with he | hb | hpre
+      · exact .inl (heq.trans he)
+      · exact .inr (.inl (mem _ (.inr (heq ▸ hb))))
+      · exact .inr (.inr (heq.trans hpre))
+    -- The fresh state of a block has no pending code hash.
+    · simp [TransactionState.ofBlock] at hother
 
 /-- A call that keeps the origin and the rules carries the codes once it joins the body. -/
 private theorem Carried.join {pre : State} {body body' : BodyState} {tx : TransactionState}
@@ -394,9 +435,16 @@ private theorem Carried.daoTransfer {pre : State} {config : ChainConfig} {number
 
 /-- The system calls at the start of a block carry the codes. -/
 private theorem Carried.startSystemCalls {pre : State} {env : BlockEnvironment fork}
-    {parentHash : Hash32} {body body' : BodyState} (carried : Carried pre fork body.block)
-    (h : startSystemCalls env parentHash body = .ok body') : Carried pre fork body'.block := by
-  obtain ⟨mid, hFirst, hNoFirst, hSecond, hNoSecond⟩ := startSystemCalls_eq_ok h
+    {parentHash : Hash32} {body0 body' : BodyState} (carried0 : Carried pre fork body0.block)
+    (h : startSystemCalls env parentHash body0 = .ok body') : Carried pre fork body'.block := by
+  obtain ⟨body, mid, hBump, hFirst, hNoFirst, hSecond, hNoSecond⟩ := startSystemCalls_eq_ok h
+  -- The nonces of EIP-8253 change no code hash.
+  have carried : Carried pre fork body.block := by
+    rcases bumpBody_eq_ok hBump with rfl | ⟨tx, htx, hjoin⟩
+    · exact carried0
+    · exact carried0.join (bumpNonces_induction (P := Keeps fork (.ofBlock body0.block))
+        (Keeps.refl _) (fun _ _ _ hp hm => hp.trans (keeps_modifyState
+          (fun _ _ hf => by cases hf; rfl) hm)) htx) hjoin
   have first : Carried pre fork mid.block := by
     by_cases hd : .dencun ≤ fork
     · obtain ⟨out, hout, hjoin⟩ := hFirst hd
@@ -420,16 +468,84 @@ private theorem Carried.applyTransaction {pre : State} {env : BlockEnvironment f
       txRun.outOk)
     txRun.bodyOk
 
+/-- Take a change that adds reads and keeps the block, the written codes and the written accounts.
+
+It keeps the origin and the rules. -/
+private theorem keeps_of_reads {tx tx' : TransactionState} (hr : tx.ReadsLe tx')
+    (hp : tx'.parent = tx.parent) (hw : tx'.codeWrites = tx.codeWrites)
+    (ha : tx'.accountWrites = tx.accountWrites) (hpc : tx'.pendingCode = tx.pendingCode) :
+    Keeps fork tx tx' := by
+  have hacc : ∀ x, tx'.getAccount x = tx.getAccount x := fun x => by
+    simp only [TransactionState.getAccount, TransactionState.getAccountOptional, ha, hp]
+  refine ⟨⟨hr, hp, fun _ h => hw ▸ h, fun x => .inr (.inr (.inl (by rw [hacc]))),
+    .of_sub fun _ _ h => hpc ▸ h⟩, .of_codeWrites hw⟩
+
+/-- Each step of a frame transaction keeps the origin of the code hashes of its block.
+
+It also keeps the rules of its codes. -/
+private theorem frameSteps_keeps (block : BlockState) {blockEnv : BlockEnvironment fork}
+    {env : FrameTxEnv} {gasPrice : Nat} {precompiles : Address → Option Address} :
+    Transactions.FrameSteps fork blockEnv env gasPrice precompiles
+      (Keeps fork (TransactionState.ofBlock block)) where
+  read _ valid := valid.trans
+    ⟨.of_readsMore (TransactionState.ReadsMore.recordAccountRead _ _), .of_codeWrites rfl⟩
+  clearTransient valid :=
+    valid.trans (keeps_of_reads ⟨fun _ h => h, fun _ _ h => h⟩ rfl rfl rfl rfl)
+  withReads valid hprep := valid.trans (keeps_of_reads (by
+    have hr := Transactions.readsLe_prepareFirstFrame_error hprep
+    exact ⟨hr.accountReads, hr.storageReads⟩) rfl rfl rfl rfl)
+  claim valid h := by
+    -- A claim only reads.
+    obtain ⟨hw, -, -⟩ := Transactions.proveClaim_sameWrites h
+    exact valid.trans ⟨.of_readsMore (Transactions.proveClaim_readsMore h),
+      .of_codeWrites hw.codeWrites⟩
+  approve _ valid h := valid.trans (rel_of_approved (P := Keeps fork) Keeps.refl Keeps.trans
+    (fun h => ⟨.incrementNonce h, .of_codeWrites (codeWrites_modifyState h)⟩)
+    (fun h => ⟨.setAccountBalance h, .of_codeWrites (codeWrites_modifyState h)⟩)
+    (fun h => ⟨.setStorage h, .of_codeWrites (codeWrites_setStorage h)⟩) h)
+  call valid hprep hrun := by
+    -- The first frame only records reads.
+    have kfirst : Keeps fork _ _ := Transactions.framePrepare_rel (R := Keeps fork) Keeps.refl
+      Keeps.trans (fun _ _ =>
+        ⟨.of_readsMore (TransactionState.ReadsMore.recordAccountRead _ _), .of_codeWrites rfl⟩)
+      hprep
+    exact (valid.trans kfirst).trans ⟨keepsCodeOrigin_processMessage hrun,
+      (keepsCodeRules_processMessage hrun).mono
+        fun _ => Transactions.txCodeRules_of_messageCodeRules⟩
+  writePending _ _ _ _ valid := valid.trans (keeps_writePendingCode _)
+  -- The indicator of a nonzero delegate is a delegation from Hegotá.
+  setDelegate hf hz valid h := valid.trans ⟨.setCode h,
+    .setCode (Transactions.txCodeRules_of_messageCodeRules (.inr ⟨hf, _, hz, rfl⟩)) h⟩
+  restore vrun vpoint hr := vpoint.trans
+    ⟨.restoreTxState hr (vrun.1.parent.trans vpoint.1.parent.symm), .of_codeWrites rfl⟩
+
+/-- A frame transaction that enters the body carries the codes. -/
+private theorem Carried.applyFrameTransaction {pre : State} {env : BlockEnvironment fork}
+    {index : Nat} {before after : BodyOutput fork} {tx : FrameTransactions.FrameTransaction}
+    (carried : Carried pre fork before.block)
+    (h : Blocks.applyFrameTransaction (N := Except BlockError) env index before tx = .ok after) :
+    Carried pre fork after.block := by
+  obtain ⟨included, out, hcheck, hout, hjoin, -⟩ := applyFrameTransaction_eq_ok h
+  -- The checks only add reads.
+  have hrm := Transactions.checkFrameInclusion_readsMore hcheck
+  have kin : Keeps fork (TransactionState.ofBlock before.block) included.state :=
+    ⟨.of_readsMore hrm, .of_codeWrites (by rw [hrm.rest]; rfl)⟩
+  exact Carried.join (body := before.body.beginIndex (index + 1)) carried
+    ((frameSteps_keeps before.block).processFrameTransaction
+      (fun valid h => valid.trans (keeps_createEther h))
+      (fun valid h => valid.trans (keeps_deleteMarkedAccounts h)) hout kin) hjoin
+
 /-- The transactions of a block carry the codes. -/
 private theorem Carried.applyTransactions {pre : State} {env : BlockEnvironment fork}
     {body : BodyState} {transactions : List Transaction} {output : BodyOutput fork}
     (carried : Carried pre fork body.block)
     (h : applyTransactions env body transactions = .ok output) :
     Carried pre fork output.block :=
-  (applyTransactions_steps
-    (fun a b : BodyOutput fork => Carried pre fork a.block → Carried pre fork b.block)
-    (fun _ => id) (fun hab hbc fit => hbc (hab fit))
-    (fun h fit => fit.applyTransaction h) h).1 carried
+  applyTransactions_invariant (fun b : BodyOutput fork => Carried pre fork b.block)
+    (fun _ fit h => by
+      rcases applyBodyTransaction_cases h with ⟨-, h⟩ | ⟨_, rfl, -, h⟩
+      · exact fit.applyTransaction h
+      · exact fit.applyFrameTransaction h) carried h
 
 /-- The requests of a block carry the codes. -/
 private theorem Carried.blockRequests {pre : State} {depositContract : Address}
@@ -465,11 +581,12 @@ private theorem keeps_payRewards {tx tx' : TransactionState} {coinbase : Address
 Its other steps change balances, nonces and accounts, and write no code. -/
 private theorem Carried.applyBody {pre : State} {config : ChainConfig}
     {env : BlockEnvironment fork} {block : Block fork Transaction} {start : BlockState}
-    {output : BlockOutput fork} (carried : Carried pre fork start)
+    {output : BlockOutput fork}
+    (carried : Carried pre fork start)
     (h : applyBody config env block start = .ok output) : Carried pre fork output.block := by
   obtain ⟨run, rfl⟩ := applyBody_steps h
   have afterTxs : Carried pre fork run.txs.block :=
-    ((carried.daoTransfer run.transferredOk).startSystemCalls (body := .init _)
+    ((carried.daoTransfer run.transferredOk).startSystemCalls (body0 := .init _)
       run.startedOk).applyTransactions run.txsOk
   have afterWithdrawn : Carried pre fork run.withdrawn.block := by
     by_cases hShapella : .shapella ≤ fork
@@ -488,9 +605,12 @@ private theorem Carried.applyBody {pre : State} {config : ChainConfig}
 
 From Pectra, it may also be a delegation indicator.
 
+From Hegotá, that includes an indicator of EIP-7851.
+
 An account changes its code when it is new, or when its code hash differs from the one before. -/
 theorem stateTransition_codeRules {chain : BlockChain} {fork : Fork}
-    {block : Block fork Transaction} {checkSeal : Bool} {post : State}
+    {block : Block fork Transaction}
+    {checkSeal : Bool} {post : State}
     (h : stateTransition chain block checkSeal = .ok post) {address : Address} {account : Account}
     (hpost : post.getAccountOptional address = some account)
     (changed : ∀ before, chain.state.getAccountOptional address = some before →
@@ -512,17 +632,21 @@ theorem stateTransition_codeRules {chain : BlockChain} {fork : Fork}
     simp only [TransactionState.getCode, he, ↓reduceIte, Except.ok.injEq] at hcode
     subst hcode
     exact .inl ⟨fun _ _ => by simp, fun _ => by simp⟩
-  rcases carried.2 address with he | hw | hpre <;> rw [hacc] at *
-  · exact empty he
-  · by_cases he : account.codeHash = EMPTY_CODE_HASH
+  -- A code that the block wrote meets the rules, and is read first.
+  have written :
+      account.codeHash ∈ run.body.output.block.codeWrites → TxCodeRules fork code := by
+    intro hw
+    by_cases he : account.codeHash = EMPTY_CODE_HASH
     · exact empty he
-    -- A code that the block wrote is read first.
     obtain ⟨written, hwritten⟩ := Option.isSome_iff_exists.mp
       (Std.ExtTreeMap.mem_iff_isSome_getElem?.mp hw)
     simp only [TransactionState.getCode, he, ↓reduceIte, TransactionState.ofBlock,
       Std.ExtTreeMap.getElem?_empty, hwritten, Except.ok.injEq] at hcode
     subst hcode
     exact carried.1 _ _ hwritten
+  rcases carried.2 address with he | hw | hpre <;> rw [hacc] at *
+  · exact empty he
+  · exact written hw
   · -- The code hash before the block is excluded, so the account is new with no code.
     cases hbefore : chain.state.getAccountOptional address with
     | none =>

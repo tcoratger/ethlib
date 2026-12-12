@@ -174,7 +174,7 @@ theorem push_of_decodeGA {byte : UInt8} {n : Fin 33} {word : U256} (hlt : pc < c
   have hn' : n ≠ 0 := fun h => hn (by simp [h])
   apply At.ruleGA hlt hbyte
     (ofByte_of_decode decoded (by simp [Op.since, hn', Fork.frontier_le])) (instruction_push n)
-    (runMono_pushN n) (noAbort_pushN n)
+    (fun _ => rfl) (runMono_pushN n) (noAbort_pushN n)
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   have hlen : evm.stack.val.length < STACK_LIMIT := by rw [hst]; exact hstack
   rw [pushN_nat hn (by rw [hg]; exact hgas) hlen]
@@ -278,7 +278,7 @@ theorem calldataloadGA {start : U256} {rest : List U256} (hlt : pc < code.size)
       (At code message (pc + 1) (loadWord message.data start.toNat 32 :: rest) memory
         (gas - 3) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .calldataload) rfl (Fork.frontier_le _))
-    instruction_calldataload runMono_calldataload noAbort_calldataload
+    instruction_calldataload (fun _ => rfl) runMono_calldataload noAbort_calldataload
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [calldataloadStep_cons hst, charge_nat (by rw [hg]; exact hgas)]
   refine ⟨_, rfl, hcode, hj, hm, by simp [hpc], by simp [hm], hmem,
@@ -313,12 +313,15 @@ theorem push_of_readFrameGA {byte : UInt8} {op : Op} {cost : Nat} {f : Evm fork 
     {word : U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
     (hrun : instruction (Meter := Nat) fork op = some (readFrame cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true)
     (hword : ∀ evm : Evm fork Nat, evm.code = code → evm.message = message → evm.pc = pc →
       evm.memory = memory → f evm = word)
     (hgas : cost ≤ gas) (hstack : stack.length < STACK_LIMIT) :
     HoareGA fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (word :: stack) memory (gas - cost) state substate returnData) := by
   apply At.ruleGA_of_follows (never := noAbort_readFrame _ _) hlt hbyte decoded hrun
+    admitted
   · rintro _ ⟨hcode, -, hm, hpc, -, hmem, -⟩ k low rfl
     exact follows_readFrame cost f fun g =>
       (hword { low with gas := g } hcode hm hpc hmem).trans (hword low hcode hm hpc hmem).symm
@@ -340,12 +343,14 @@ theorem push_of_readFrameG {byte : UInt8} {op : Op} {cost : Nat} {f : Evm fork N
     {word : U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
     (hrun : instruction (Meter := Nat) fork op = some (readFrame cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true)
     (hword : ∀ evm : Evm fork Nat, evm.code = code → evm.message = message → evm.pc = pc →
       evm.memory = memory → f evm = word)
     (hgas : cost ≤ gas) (hstack : stack.length < STACK_LIMIT) :
     HoareG fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (word :: stack) memory (gas - cost) state substate returnData) :=
-  (push_of_readFrameGA hlt hbyte decoded hrun hword hgas hstack).toG
+  (push_of_readFrameGA hlt hbyte decoded hrun admitted hword hgas hstack).toG
 
 /-- An opcode whose instruction reads the frame pushes the word it reads, and pays its price.
 
@@ -356,12 +361,14 @@ theorem push_of_readFrame {byte : UInt8} {op : Op} {cost : Nat} {f : Evm fork Na
     {word : U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
     (hrun : instruction (Meter := Nat) fork op = some (readFrame cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true)
     (hword : ∀ evm : Evm fork Nat, evm.code = code → evm.message = message → evm.pc = pc →
       evm.memory = memory → f evm = word)
     (hgas : cost ≤ gas) (hstack : stack.length < STACK_LIMIT) :
     Hoare fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (word :: stack) memory (gas - cost) state substate returnData) :=
-  (push_of_readFrameG hlt hbyte decoded hrun hword hgas hstack).toHoare
+  (push_of_readFrameG hlt hbyte decoded hrun admitted hword hgas hstack).toHoare
 
 /-- An instruction that reads a number below `2^256` reads it as a word. -/
 private theorem readNumber_of_lt {Meter : Type} [GasMeter Meter] {cost : Nat}
@@ -376,6 +383,8 @@ theorem push_of_readNumberG {byte : UInt8} {op : Op} {cost : Nat} {value : Evm f
     {n : Nat} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
     (hrun : instruction (Meter := Nat) fork op = some (readNumber cost value))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true)
     -- The read must give `n` on every frame with the code, the message, the counter and the memory.
     (hword : ∀ evm : Evm fork Nat, evm.code = code → evm.message = message → evm.pc = pc →
       evm.memory = memory → value evm = n)
@@ -386,7 +395,7 @@ theorem push_of_readNumberG {byte : UInt8} {op : Op} {cost : Nat} {value : Evm f
     HoareG fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (BitVec.ofNat 256 n :: stack) memory (gas - cost) state substate
         returnData) := by
-  apply At.ruleG_of_follows hlt hbyte decoded hrun
+  apply At.ruleG_of_follows hlt hbyte decoded hrun admitted
   · -- The frame and the one with less gas read the same number, which fits a word.
     rintro _ ⟨hcode, -, hm, hpc, -, hmem, -⟩ k low rfl
     have same := hword low hcode hm hpc hmem
@@ -414,42 +423,50 @@ theorem push_of_readNumber {byte : UInt8} {op : Op} {cost : Nat} {value : Evm fo
     {n : Nat} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
     (hrun : instruction (Meter := Nat) fork op = some (readNumber cost value))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true)
     (hword : ∀ evm : Evm fork Nat, evm.code = code → evm.message = message → evm.pc = pc →
       evm.memory = memory → value evm = n)
     (hfit : n < 2 ^ 256) (hgas : cost ≤ gas) (hstack : stack.length < STACK_LIMIT) :
     Hoare fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (BitVec.ofNat 256 n :: stack) memory (gas - cost) state substate
         returnData) :=
-  (push_of_readNumberG hlt hbyte decoded hrun hword hfit hgas hstack).toHoare
+  (push_of_readNumberG hlt hbyte decoded hrun admitted hword hfit hgas hstack).toHoare
 
 /-- CALLER pushes the address of the caller of the message as a word, for 2 gas.
 
 It holds over the steps from frames that are monotone in gas and never abort with less gas. -/
 theorem callerGA (hlt : pc < code.size) (hbyte : code[pc] = 0x33) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on CALLER, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareGA fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.caller.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .caller) rfl (Fork.frontier_le _))
-    instruction_caller (fun _ _ hm _ _ => by rw [hm]) hgas hstack
+    instruction_caller (by simp [hpure]) (fun _ _ hm _ _ => by rw [hm]) hgas hstack
 
 /-- CALLER pushes the address of the caller of the message as a word, for 2 gas.
 
 It holds over the steps from frames that are monotone in gas. -/
 theorem callerG (hlt : pc < code.size) (hbyte : code[pc] = 0x33) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on CALLER, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareG fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.caller.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
-  (callerGA hlt hbyte hgas hstack).toG
+  (callerGA hlt hbyte hgas hstack hpure).toG
 
 /-- CALLER pushes the address of the caller of the message as a word, for 2 gas. -/
 theorem caller (hlt : pc < code.size) (hbyte : code[pc] = 0x33) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on CALLER, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     Hoare fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.caller.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
-  (callerG hlt hbyte hgas hstack).toHoare
+  (callerG hlt hbyte hgas hstack hpure).toHoare
 
 /-- CALLVALUE pushes the value that the message sends, for 2 gas.
 
@@ -460,7 +477,7 @@ theorem callvalueGA (hlt : pc < code.size) (hbyte : code[pc] = 0x34) (hgas : 2 �
       (At code message (pc + 1) (message.value :: stack) memory (gas - 2) state substate
         returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .callvalue) rfl (Fork.frontier_le _))
-    rfl (fun _ _ hm _ _ => by rw [hm]) hgas hstack
+    rfl (fun _ => rfl) (fun _ _ hm _ _ => by rw [hm]) hgas hstack
 
 /-- CALLVALUE pushes the value that the message sends, for 2 gas.
 
@@ -484,59 +501,71 @@ theorem callvalue (hlt : pc < code.size) (hbyte : code[pc] = 0x34) (hgas : 2 ≤
 
 It holds over the steps from frames that are monotone in gas and never abort with less gas. -/
 theorem addressGA (hlt : pc < code.size) (hbyte : code[pc] = 0x30) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on ADDRESS, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareGA fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.currentTarget.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .address) rfl (Fork.frontier_le _))
-    rfl (fun _ _ hm _ _ => by rw [hm]) hgas hstack
+    rfl (by simp [hpure]) (fun _ _ hm _ _ => by rw [hm]) hgas hstack
 
 /-- ADDRESS pushes the address of the current account as a word, for 2 gas.
 
 It holds over the steps from frames that are monotone in gas. -/
 theorem addressG (hlt : pc < code.size) (hbyte : code[pc] = 0x30) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on ADDRESS, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareG fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.currentTarget.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
-  (addressGA hlt hbyte hgas hstack).toG
+  (addressGA hlt hbyte hgas hstack hpure).toG
 
 /-- ADDRESS pushes the address of the current account as a word, for 2 gas. -/
 theorem address (hlt : pc < code.size) (hbyte : code[pc] = 0x30) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on ADDRESS, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     Hoare fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.currentTarget.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
-  (addressG hlt hbyte hgas hstack).toHoare
+  (addressG hlt hbyte hgas hstack hpure).toHoare
 
 /-- ORIGIN pushes the address of the sender of the transaction as a word, for 2 gas.
 
 It holds over the steps from frames that are monotone in gas and never abort with less gas. -/
 theorem originGA (hlt : pc < code.size) (hbyte : code[pc] = 0x32) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on ORIGIN, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareGA fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.txEnv.origin.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .origin) rfl (Fork.frontier_le _))
-    rfl (fun _ _ hm _ _ => by rw [hm]) hgas hstack
+    rfl (by simp [hpure]) (fun _ _ hm _ _ => by rw [hm]) hgas hstack
 
 /-- ORIGIN pushes the address of the sender of the transaction as a word, for 2 gas.
 
 It holds over the steps from frames that are monotone in gas. -/
 theorem originG (hlt : pc < code.size) (hbyte : code[pc] = 0x32) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on ORIGIN, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareG fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.txEnv.origin.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
-  (originGA hlt hbyte hgas hstack).toG
+  (originGA hlt hbyte hgas hstack hpure).toG
 
 /-- ORIGIN pushes the address of the sender of the transaction as a word, for 2 gas. -/
 theorem origin (hlt : pc < code.size) (hbyte : code[pc] = 0x32) (hgas : 2 ≤ gas)
-    (hstack : stack.length < STACK_LIMIT) :
+    (hstack : stack.length < STACK_LIMIT)
+    -- A pure frame halts on ORIGIN, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     Hoare fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (message.txEnv.origin.toU256 :: stack) memory (gas - 2) state
         substate returnData) :=
-  (originG hlt hbyte hgas hstack).toHoare
+  (originG hlt hbyte hgas hstack hpure).toHoare
 
 /-- CALLDATASIZE pushes the size of the call data, for 2 gas.
 
@@ -549,7 +578,7 @@ theorem calldatasizeGA (hlt : pc < code.size) (hbyte : code[pc] = 0x36) (hgas : 
       (At code message (pc + 1) (BitVec.ofNat 256 message.data.size :: stack) memory (gas - 2)
         state substate returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .calldatasize) rfl (Fork.frontier_le _))
-    rfl (fun _ _ hm _ _ => by rw [hm]) hgas hstack
+    rfl (fun _ => rfl) (fun _ _ hm _ _ => by rw [hm]) hgas hstack
 
 /-- CALLDATASIZE pushes the size of the call data, for 2 gas.
 
@@ -584,7 +613,7 @@ theorem codesizeGA (hlt : pc < code.size) (hbyte : code[pc] = 0x38) (hgas : 2 �
       (At code message (pc + 1) (BitVec.ofNat 256 code.size :: stack) memory (gas - 2) state
         substate returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .codesize) rfl (Fork.frontier_le _))
-    rfl (fun _ hc _ _ _ => by rw [hc]) hgas hstack
+    rfl (fun _ => rfl) (fun _ hc _ _ _ => by rw [hc]) hgas hstack
 
 /-- CODESIZE pushes the size of the code, for 2 gas.
 
@@ -617,7 +646,7 @@ theorem pc_ruleGA (hlt : pc < code.size) (hbyte : code[pc] = 0x58) (hgas : 2 ≤
       (At code message (pc + 1) (BitVec.ofNat 256 pc :: stack) memory (gas - 2) state
         substate returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .pc) rfl (Fork.frontier_le _))
-    rfl (fun _ _ _ hp _ => by rw [hp]) hgas hstack
+    rfl (fun _ => rfl) (fun _ _ _ hp _ => by rw [hp]) hgas hstack
 
 /-- PC pushes the program counter of the opcode, for 2 gas.
 
@@ -648,7 +677,7 @@ theorem msizeGA (hlt : pc < code.size) (hbyte : code[pc] = 0x59) (hgas : 2 ≤ g
       (At code message (pc + 1) (BitVec.ofNat 256 memory.size :: stack) memory (gas - 2) state
         substate returnData) :=
   push_of_readFrameGA hlt hbyte (ofByte_of_decode (op := .msize) rfl (Fork.frontier_le _))
-    rfl (fun _ _ _ _ hmem => by rw [hmem]) hgas hstack
+    rfl (fun _ => rfl) (fun _ _ _ _ hmem => by rw [hmem]) hgas hstack
 
 /-- MSIZE pushes the size of the memory, for 2 gas.
 
@@ -687,7 +716,7 @@ theorem returndatasizeGA (hfork : .byzantium ≤ fork) (hlt : pc < code.size)
   apply At.ruleGA_of_follows (never := noAbort_readFrame _ _)
     (run := readFrame OPCODE_RETURNDATASIZE fun evm => BitVec.ofNat 256 evm.returnData.size)
     hlt hbyte
-    (ofByte_of_decode (op := .returndatasize) rfl hfork) rfl
+    (ofByte_of_decode (op := .returndatasize) rfl hfork) rfl (fun _ => rfl)
   · rintro _ - k low rfl
     exact follows_readFrame _ _ fun _ => rfl
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
@@ -730,10 +759,13 @@ It holds over the steps from frames that are monotone in gas and never abort wit
 theorem binaryGA {byte : UInt8} {op : Op} {cost : Nat} {f : U256 → U256 → U256} {x y : U256}
     {rest : List U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
-    (hrun : instruction (Meter := Nat) fork op = some (binaryOp cost f)) (hgas : cost ≤ gas) :
+    (hrun : instruction (Meter := Nat) fork op = some (binaryOp cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true) (hgas : cost ≤ gas) :
     HoareGA fork (At code message pc (x :: y :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (f x y :: rest) memory (gas - cost) state substate returnData) := by
-  apply At.ruleGA hlt hbyte decoded hrun (runMono_binaryOp cost f) (noAbort_binaryOp cost f)
+  apply At.ruleGA hlt hbyte decoded hrun admitted (runMono_binaryOp cost f)
+    (noAbort_binaryOp cost f)
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [binaryOp_cons hst, charge_nat (by rw [hg]; exact hgas)]
   exact ⟨_, rfl, hcode, hj, hm, by simp [hpc], rfl, hmem, by simp [hg], hrun, herr, hout, hs, hss,
@@ -745,19 +777,23 @@ It holds over the steps from frames that are monotone in gas. -/
 theorem binaryG {byte : UInt8} {op : Op} {cost : Nat} {f : U256 → U256 → U256} {x y : U256}
     {rest : List U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
-    (hrun : instruction (Meter := Nat) fork op = some (binaryOp cost f)) (hgas : cost ≤ gas) :
+    (hrun : instruction (Meter := Nat) fork op = some (binaryOp cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true) (hgas : cost ≤ gas) :
     HoareG fork (At code message pc (x :: y :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (f x y :: rest) memory (gas - cost) state substate returnData) :=
-  (binaryGA hlt hbyte decoded hrun hgas).toG
+  (binaryGA hlt hbyte decoded hrun admitted hgas).toG
 
 /-- A two-operand instruction of the stack, on `x` then `y`, puts `f x y` in their place. -/
 theorem binary {byte : UInt8} {op : Op} {cost : Nat} {f : U256 → U256 → U256} {x y : U256}
     {rest : List U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
-    (hrun : instruction (Meter := Nat) fork op = some (binaryOp cost f)) (hgas : cost ≤ gas) :
+    (hrun : instruction (Meter := Nat) fork op = some (binaryOp cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true) (hgas : cost ≤ gas) :
     Hoare fork (At code message pc (x :: y :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (f x y :: rest) memory (gas - cost) state substate returnData) :=
-  (binaryG hlt hbyte decoded hrun hgas).toHoare
+  (binaryG hlt hbyte decoded hrun admitted hgas).toHoare
 
 /-- A one-operand instruction of the stack, on `x`, puts `f x` in its place.
 
@@ -765,10 +801,12 @@ It holds over the steps from frames that are monotone in gas and never abort wit
 theorem unaryGA {byte : UInt8} {op : Op} {cost : Nat} {f : U256 → U256} {x : U256}
     {rest : List U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
-    (hrun : instruction (Meter := Nat) fork op = some (unaryOp cost f)) (hgas : cost ≤ gas) :
+    (hrun : instruction (Meter := Nat) fork op = some (unaryOp cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true) (hgas : cost ≤ gas) :
     HoareGA fork (At code message pc (x :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (f x :: rest) memory (gas - cost) state substate returnData) := by
-  apply At.ruleGA hlt hbyte decoded hrun (runMono_unaryOp cost f) (noAbort_unaryOp cost f)
+  apply At.ruleGA hlt hbyte decoded hrun admitted (runMono_unaryOp cost f) (noAbort_unaryOp cost f)
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [unaryOp_cons hst, charge_nat (by rw [hg]; exact hgas)]
   exact ⟨_, rfl, hcode, hj, hm, by simp [hpc], rfl, hmem, by simp [hg], hrun, herr, hout, hs, hss,
@@ -780,19 +818,23 @@ It holds over the steps from frames that are monotone in gas. -/
 theorem unaryG {byte : UInt8} {op : Op} {cost : Nat} {f : U256 → U256} {x : U256}
     {rest : List U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
-    (hrun : instruction (Meter := Nat) fork op = some (unaryOp cost f)) (hgas : cost ≤ gas) :
+    (hrun : instruction (Meter := Nat) fork op = some (unaryOp cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true) (hgas : cost ≤ gas) :
     HoareG fork (At code message pc (x :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (f x :: rest) memory (gas - cost) state substate returnData) :=
-  (unaryGA hlt hbyte decoded hrun hgas).toG
+  (unaryGA hlt hbyte decoded hrun admitted hgas).toG
 
 /-- A one-operand instruction of the stack, on `x`, puts `f x` in its place. -/
 theorem unary {byte : UInt8} {op : Op} {cost : Nat} {f : U256 → U256} {x : U256}
     {rest : List U256} (hlt : pc < code.size) (hbyte : code[pc] = byte)
     (decoded : Op.ofByte fork byte = some op)
-    (hrun : instruction (Meter := Nat) fork op = some (unaryOp cost f)) (hgas : cost ≤ gas) :
+    (hrun : instruction (Meter := Nat) fork op = some (unaryOp cost f))
+    -- A pure context admits the opcode, by EIP-8141.
+    (admitted : message.txEnv.pure = true → op.pureAdmitted = true) (hgas : cost ≤ gas) :
     Hoare fork (At code message pc (x :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (f x :: rest) memory (gas - cost) state substate returnData) :=
-  (unaryG hlt hbyte decoded hrun hgas).toHoare
+  (unaryG hlt hbyte decoded hrun admitted hgas).toHoare
 
 /-- JUMP to a JUMPDEST of the code goes there, for 8 gas.
 
@@ -803,7 +845,7 @@ theorem jumpGA {destination : U256} {rest : List U256} (hlt : pc < code.size)
     HoareGA fork (At code message pc (destination :: rest) memory gas state substate returnData)
       (At code message destination.toNat rest memory (gas - 8) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .jump) rfl (Fork.frontier_le _))
-    instruction_jump runMono_jump noAbort_jump
+    instruction_jump (fun _ => rfl) runMono_jump noAbort_jump
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [jumpStep_of_isValidJumpDest hst (charge_nat (by rw [hg]; exact hgas))
     (by rw [hj]; exact valid)]
@@ -844,7 +886,7 @@ theorem mloadGA {start : U256} {rest : List U256} (hlt : pc < code.size)
         (memoryExtend memory (extendMemory memory.size [(start, 32)]).expandBy)
         (gas - (3 + (extendMemory memory.size [(start, 32)]).cost)) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .mload) rfl (Fork.frontier_le _))
-    instruction_mload runMono_mload noAbort_mload
+    instruction_mload (fun _ => rfl) runMono_mload noAbort_mload
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   subst hmem hg
   have hcost : OPCODE_MLOAD_BASE = 3 := rfl
@@ -905,7 +947,7 @@ theorem dup_of_decodeGA {byte : UInt8} {n : Fin 16} {x : U256} (hlt : pc < code.
     HoareGA fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) (x :: stack) memory (gas - 3) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode decoded (Fork.frontier_le _)) (instruction_dup n)
-    (runMono_dupN n) (noAbort_dupN n)
+    (fun _ => rfl) (runMono_dupN n) (noAbort_dupN n)
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   have hlen : evm.stack.val.length < STACK_LIMIT := by rw [hst]; exact hstack
   rw [dupN_of_getElem? (x := x) (by rw [hst]; exact hx) hlen,
@@ -995,7 +1037,7 @@ theorem jumpdestGA (hlt : pc < code.size) (hbyte : code[pc] = 0x5b) (hgas : 1 �
     HoareGA fork (At code message pc stack memory gas state substate returnData)
       (At code message (pc + 1) stack memory (gas - 1) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .jumpdest) rfl (Fork.frontier_le _))
-    instruction_jumpdest runMono_jumpdest noAbort_jumpdest
+    instruction_jumpdest (fun _ => rfl) runMono_jumpdest noAbort_jumpdest
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [jumpdestStep_eq, charge_nat (by rw [hg]; exact hgas)]
   exact ⟨_, rfl, hcode, hj, hm, by simp [hpc], hst, hmem, by simp [hg, OPCODE_JUMPDEST], hrun,
@@ -1024,7 +1066,7 @@ theorem jumpi_zeroGA {destination : U256} {rest : List U256} (hlt : pc < code.si
       (At code message pc (destination :: 0 :: rest) memory gas state substate returnData)
       (At code message (pc + 1) rest memory (gas - 10) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .jumpi) rfl (Fork.frontier_le _))
-    instruction_jumpi runMono_jumpi noAbort_jumpi
+    instruction_jumpi (fun _ => rfl) runMono_jumpi noAbort_jumpi
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [jumpiStep_zero hst, charge_nat (by rw [hg]; exact hgas)]
   exact ⟨_, rfl, hcode, hj, hm, by simp [hpc], rfl, hmem, by simp [hg, OPCODE_JUMPI, HIGH],
@@ -1085,7 +1127,7 @@ theorem jumpi_takenGA {destination condition : U256} {rest : List U256} (hlt : p
       (At code message pc (destination :: condition :: rest) memory gas state substate returnData)
       (At code message destination.toNat rest memory (gas - 10) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .jumpi) rfl (Fork.frontier_le _))
-    instruction_jumpi runMono_jumpi noAbort_jumpi
+    instruction_jumpi (fun _ => rfl) runMono_jumpi noAbort_jumpi
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [jumpiStep_of_isValidJumpDest hst nonzero (charge_nat (by rw [hg]; exact hgas))
     (by rw [hj]; exact valid)]
@@ -1126,7 +1168,7 @@ theorem mstoreGA {start value : U256} {rest : List U256} (hlt : pc < code.size)
           start.toNat (wordBytes value))
         (gas - (3 + (extendMemory memory.size [(start, 32)]).cost)) state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .mstore) rfl (Fork.frontier_le _))
-    instruction_mstore runMono_mstore noAbort_mstore
+    instruction_mstore (fun _ => rfl) runMono_mstore noAbort_mstore
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   subst hmem hg
   have hcost : OPCODE_MSTORE_BASE = 3 := rfl
@@ -1185,7 +1227,7 @@ theorem keccak256GA {start size : U256} {rest : List U256} (hlt : pc < code.size
         (gas - (keccak256Cost size + (extendMemory memory.size [(start, size)]).cost))
         state substate returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .keccak256) rfl (Fork.frontier_le _))
-    instruction_keccak256 runMono_keccak256 noAbort_keccak256
+    instruction_keccak256 (fun _ => rfl) runMono_keccak256 noAbort_keccak256
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   subst hmem hg
   rw [keccak256Step_cons hst]
@@ -1245,7 +1287,9 @@ theorem sloadGA (hfork : .berlin ≤ fork) {key : U256} {rest : List U256} {cold
     (hlt : pc < code.size) (hbyte : code[pc] = 0x54)
     (hcold : decide (U256.toBeBytes key ∉
       substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
-    (hgas : (if cold then 2100 else 100) ≤ gas) :
+    (hgas : (if cold then 2100 else 100) ≤ gas)
+    -- A pure frame halts on SLOAD, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareGA fork (At code message pc (key :: rest) memory gas state substate returnData)
       (At code message (pc + 1)
         (state.getStorage message.currentTarget (U256.toBeBytes key) :: rest) memory
@@ -1256,7 +1300,7 @@ theorem sloadGA (hfork : .berlin ≤ fork) {key : U256} {rest : List U256} {cold
             ((substate.accessedStorageKeys.getD message.currentTarget ∅).insert
               (U256.toBeBytes key))) } returnData) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .sload) rfl (Fork.frontier_le _))
-    instruction_sload runMono_sload noAbort_sload
+    instruction_sload (by simp [hpure]) runMono_sload noAbort_sload
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   subst hm hg hs hss
   rw [sloadStep_cons hst]
@@ -1278,7 +1322,9 @@ theorem sloadG (hfork : .berlin ≤ fork) {key : U256} {rest : List U256} {cold 
     (hlt : pc < code.size) (hbyte : code[pc] = 0x54)
     (hcold : decide (U256.toBeBytes key ∉
       substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
-    (hgas : (if cold then 2100 else 100) ≤ gas) :
+    (hgas : (if cold then 2100 else 100) ≤ gas)
+    -- A pure frame halts on SLOAD, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareG fork (At code message pc (key :: rest) memory gas state substate returnData)
       (At code message (pc + 1)
         (state.getStorage message.currentTarget (U256.toBeBytes key) :: rest) memory
@@ -1288,7 +1334,7 @@ theorem sloadG (hfork : .berlin ≤ fork) {key : U256} {rest : List U256} {cold 
           accessedStorageKeys := (substate.accessedStorageKeys.insert message.currentTarget
             ((substate.accessedStorageKeys.getD message.currentTarget ∅).insert
               (U256.toBeBytes key))) } returnData) :=
-  (sloadGA hfork hlt hbyte hcold hgas).toG
+  (sloadGA hfork hlt hbyte hcold hgas hpure).toG
 
 /-- From Berlin, SLOAD puts the word of a slot of the current account in place of its key.
 
@@ -1299,7 +1345,9 @@ theorem sload (hfork : .berlin ≤ fork) {key : U256} {rest : List U256} {cold :
     (hlt : pc < code.size) (hbyte : code[pc] = 0x54)
     (hcold : decide (U256.toBeBytes key ∉
       substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
-    (hgas : (if cold then 2100 else 100) ≤ gas) :
+    (hgas : (if cold then 2100 else 100) ≤ gas)
+    -- A pure frame halts on SLOAD, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     Hoare fork (At code message pc (key :: rest) memory gas state substate returnData)
       (At code message (pc + 1)
         (state.getStorage message.currentTarget (U256.toBeBytes key) :: rest) memory
@@ -1309,7 +1357,7 @@ theorem sload (hfork : .berlin ≤ fork) {key : U256} {rest : List U256} {cold :
           accessedStorageKeys := (substate.accessedStorageKeys.insert message.currentTarget
             ((substate.accessedStorageKeys.getD message.currentTarget ∅).insert
               (U256.toBeBytes key))) } returnData) :=
-  (sloadG hfork hlt hbyte hcold hgas).toHoare
+  (sloadG hfork hlt hbyte hcold hgas hpure).toHoare
 
 /-- What a stopped frame holds: whether it reverted, its output, its gas, state and substate. -/
 def Halted (reverted : Bool) (output : ByteArray) (gas : Nat) (state : State.TransactionState)
@@ -1324,7 +1372,7 @@ theorem stopGA (hlt : pc < code.size) (hbyte : code[pc] = 0x00) :
     SpecGA fork (At code message pc stack memory gas state substate returnData)
       (Halted false .empty gas state substate) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .stop) rfl (Fork.frontier_le _)) rfl
-    runMono_stop noAbort_stop
+    (fun _ => rfl) runMono_stop noAbort_stop
   rintro evm ⟨-, -, -, -, -, -, hg, -, herr, hout, hs, hss, -⟩
   exact ⟨_, stopStep_eq evm, rfl, rfl, herr, hout, hg, hs, hss⟩
 
@@ -1373,7 +1421,7 @@ theorem returnGA {start size : U256} {rest : List U256} (hlt : pc < code.size)
           start.toNat size.toNat)
         (gas - (extendMemory memory.size [(start, size)]).cost) state substate) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .«return») rfl (Fork.frontier_le _))
-    instruction_return runMono_return noAbort_return
+    instruction_return (fun _ => rfl) runMono_return noAbort_return
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, -⟩
   subst hmem hg
   rw [returnStep_cons hst]
@@ -1417,7 +1465,7 @@ theorem revertGA (hfork : .byzantium ≤ fork) {start size : U256} {rest : List 
           start.toNat size.toNat)
         (gas - (extendMemory memory.size [(start, size)]).cost) state substate) := by
   apply At.ruleGA hlt hbyte (ofByte_of_decode (op := .revert) rfl hfork)
-    (instruction_revert hfork) runMono_revert noAbort_revert
+    (instruction_revert hfork) (fun _ => rfl) runMono_revert noAbort_revert
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, -⟩
   subst hmem hg
   rw [revertStep_eq, returnStep_cons hst]
@@ -1467,13 +1515,39 @@ theorem instruction_sstore : instruction (Meter := Nat) fork .sstore = some ssto
   simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
     environmentStep, accountStep, storageStep, HOrElse.hOrElse, OrElse.orElse, Option.orElse]
 
+/-- A refill of no state gas for a slot leaves a frame with one counter of gas as it is. -/
+theorem refillSlotStateGas_zero (evm : Evm fork Nat) (address : Address) (key : Bytes32) :
+    refillSlotStateGas evm address key 0 = evm := by
+  unfold refillSlotStateGas
+  split
+  · rfl
+  · rfl
+
+/-- A charge of no state gas for a slot records nothing of the frame. -/
+theorem chargeSlotStateGas_zero (evm : Evm fork Nat) (address : Address) (key : Bytes32) :
+    chargeSlotStateGas evm address key 0 = chargeStateGas evm 0 := by
+  unfold chargeSlotStateGas
+  cases chargeStateGas evm 0 with
+  | error e => rfl
+  | ok mid =>
+    show (match mid.message.txEnv.frame with
+      | some view => if 0 = 0 then pure mid else _
+      | none => pure mid) = Except.ok mid
+    split <;> rfl
+
 /-- The step of SSTORE from Berlin, with one counter of gas.
 
-It pops a key and a word, marks the slot of the current account accessed, and records its read. -/
+It pops a key and a word, marks the slot of the current account accessed, and records its read.
+
+From Glamsterdam, a frame transaction falls outside this exact substate.
+
+There a slot charge of state gas records the frame of the slot, by EIP-8141. -/
 theorem sstoreStep_eq (hfork : .berlin ≤ fork)
     {evm : Evm fork Nat} {key new : U256} {rest : List U256} {state' : State.TransactionState}
     -- The frame is not static, so it may change the state.
     (hst : evm.stack.val = key :: new :: rest) (hstatic : evm.message.isStatic = false)
+    -- From Glamsterdam, a frame transaction records the frame of each slot charge, by EIP-8141.
+    (plain : fork < .glamsterdam ∨ evm.message.txEnv.frame = none)
     (hstipend : CALL_STIPEND < evm.gas)
     (hgas : sstoreTotalCost fork
       (evm.state.getStorageOriginal evm.message.currentTarget (U256.toBeBytes key))
@@ -1520,7 +1594,7 @@ theorem sstoreStep_eq (hfork : .berlin ≤ fork)
   have hist : Fork.istanbul ≤ fork := Nat.le_trans (by decide) hfork
   rcases evm with ⟨pc, ⟨l, hl⟩, memory, code, valid, gas, running, message, output, returnData,
     state, substate, error⟩
-  simp only at hst hstatic hstipend hgas hset ⊢
+  simp only at hst hstatic plain hstipend hgas hset ⊢
   subst hst
   let original := state.getStorageOriginal message.currentTarget (U256.toBeBytes key)
   let current := state.getStorage message.currentTarget (U256.toBeBytes key)
@@ -1533,19 +1607,120 @@ theorem sstoreStep_eq (hfork : .berlin ≤ fork)
   have hs : sstoreStateGas fork original current new ≤
       gas - sstoreCost fork original current new cold := by omega
   dsimp only [original, current, cold] at he hs
-  simp [sstoreStep, popWord, Stack.pop, bind, Except.bind, pure, Except.pure, hist,
-    GasMeter.gasLeft, Nat.not_le.mpr hstipend, accessStorageKey, hfork, recordStorageRead,
-    keepReads, refillStateGas, GasMeter.refill, chargeGas, GasMeter.charge, Nat.not_lt.mpr he,
-    chargeStateGas, GasMeter.chargeState, Nat.not_lt.mpr hs, hstatic, hset,
-    Except.mapError, advance, sstoreTotalCost, Nat.sub_sub]
+  rcases plain with hglam | plain
+  · -- Before Glamsterdam, the refill and the charge of state gas are 0.
+    have hg : ¬fork ≥ .glamsterdam := Nat.not_le_of_lt hglam
+    have h0 : sstoreStateGas fork
+        (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+        (state.getStorage message.currentTarget (U256.toBeBytes key)) new = 0 := by
+      simp [sstoreStateGas_eq, hg]
+    have h1 : sstoreStateRefill fork
+        (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+        (state.getStorage message.currentTarget (U256.toBeBytes key)) new = 0 := by
+      simp [sstoreStateRefill_eq, hg]
+    simp [sstoreStep, popWord, Stack.pop, bind, Except.bind, pure, Except.pure, hist,
+      GasMeter.gasLeft, Nat.not_le.mpr hstipend, accessStorageKey, hfork, recordStorageRead,
+      keepReads, h0, h1, refillSlotStateGas_zero, chargeSlotStateGas_zero,
+      chargeGas, GasMeter.charge, Nat.not_lt.mpr he, chargeStateGas, GasMeter.chargeState,
+      hstatic, hset, Except.mapError, advance, sstoreTotalCost]
+  · simp [sstoreStep, popWord, Stack.pop, bind, Except.bind, pure, Except.pure, hist,
+      GasMeter.gasLeft, Nat.not_le.mpr hstipend, accessStorageKey, hfork, recordStorageRead,
+      keepReads, refillSlotStateGas, chargeSlotStateGas, plain, refillStateGas, GasMeter.refill,
+      chargeGas, GasMeter.charge, Nat.not_lt.mpr he, chargeStateGas, GasMeter.chargeState,
+      Nat.not_lt.mpr hs, hstatic, hset,
+      Except.mapError, advance, sstoreTotalCost, Nat.sub_sub]
+
+/-- The step of SSTORE from Berlin, with one counter of gas, in any transaction.
+
+It is the step outside a frame transaction, but leaves open the record of the frame transaction.
+
+That record keeps the payer and the approval of the sender.
+
+In a frame transaction, the charge and refill of a slot record their frame, by EIP-8141. -/
+theorem sstoreStep_eq_frame (hfork : .berlin ≤ fork)
+    {evm : Evm fork Nat} {key new : U256} {rest : List U256} {state' : State.TransactionState}
+    (hst : evm.stack.val = key :: new :: rest) (hstatic : evm.message.isStatic = false)
+    (hstipend : CALL_STIPEND < evm.gas)
+    (hgas : sstoreTotalCost fork
+      (evm.state.getStorageOriginal evm.message.currentTarget (U256.toBeBytes key))
+      (evm.state.getStorage evm.message.currentTarget (U256.toBeBytes key)) new
+      (decide (U256.toBeBytes key ∉
+        evm.substate.accessedStorageKeys.getD evm.message.currentTarget ∅)) ≤ evm.gas)
+    (hset : (evm.state.recordStorageRead evm.message.currentTarget (U256.toBeBytes key)).setStorage
+      evm.message.currentTarget (U256.toBeBytes key) new = .ok state') :
+    ∃ after frame, sstoreStep evm = .ok after ∧
+      -- The record keeps the payer and the approval of the sender.
+      frame.payer = evm.substate.frame.payer ∧
+      frame.senderApproved = evm.substate.frame.senderApproved ∧
+      after.code = evm.code ∧ after.validJumpDestinations = evm.validJumpDestinations ∧
+      after.message = evm.message ∧ after.pc = evm.pc + 1 ∧ after.stack.val = rest ∧
+      after.memory = evm.memory ∧
+      after.gas = evm.gas - sstoreTotalCost fork
+        (evm.state.getStorageOriginal evm.message.currentTarget (U256.toBeBytes key))
+        (evm.state.getStorage evm.message.currentTarget (U256.toBeBytes key)) new
+        (decide (U256.toBeBytes key ∉
+          evm.substate.accessedStorageKeys.getD evm.message.currentTarget ∅)) ∧
+      after.running = evm.running ∧ after.error = evm.error ∧ after.output = evm.output ∧
+      after.state = state' ∧ after.substate = { evm.substate with
+        accessedStorageKeys := evm.substate.accessedStorageKeys.insert evm.message.currentTarget
+          ((evm.substate.accessedStorageKeys.getD evm.message.currentTarget ∅).insert
+            (U256.toBeBytes key))
+        refundCounter := evm.substate.refundCounter + sstoreRefund fork
+          (evm.state.getStorageOriginal evm.message.currentTarget (U256.toBeBytes key))
+          (evm.state.getStorage evm.message.currentTarget (U256.toBeBytes key)) new
+        frame } ∧
+      after.returnData = evm.returnData := by
+  cases hframe : evm.message.txEnv.frame with
+  | none =>
+    obtain ⟨after, h, rest⟩ := sstoreStep_eq hfork hst hstatic (.inr hframe) hstipend hgas hset
+    exact ⟨after, evm.substate.frame, h, rfl, rfl, rest⟩
+  | some view =>
+    have hist : Fork.istanbul ≤ fork := Nat.le_trans (by decide) hfork
+    rcases evm with ⟨pc, ⟨l, hl⟩, memory, code, valid, gas, running, message, output, returnData,
+      state, substate, error⟩
+    simp only at hst hstatic hframe hstipend hgas hset ⊢
+    subst hst
+    let original := state.getStorageOriginal message.currentTarget (U256.toBeBytes key)
+    let current := state.getStorage message.currentTarget (U256.toBeBytes key)
+    let cold := !decide (U256.toBeBytes key ∈
+      substate.accessedStorageKeys.getD message.currentTarget ∅)
+    have hgas' : sstoreCost fork original current new cold +
+        sstoreStateGas fork original current new ≤ gas := by
+      simpa [sstoreTotalCost, original, current, cold] using hgas
+    have he : sstoreCost fork original current new cold ≤ gas := by omega
+    have hs : sstoreStateGas fork original current new ≤
+        gas - sstoreCost fork original current new cold := by omega
+    dsimp only [original, current, cold] at he hs
+    simp [sstoreStep, popWord, Stack.pop, bind, Except.bind, pure, Except.pure, hist,
+      GasMeter.gasLeft, Nat.not_le.mpr hstipend, accessStorageKey, hfork, recordStorageRead,
+      keepReads, refillSlotStateGas, chargeSlotStateGas, hframe, refillStateGas, GasMeter.refill,
+      chargeGas, GasMeter.charge, chargeStateGas, GasMeter.chargeState, hstatic,
+      Except.mapError, advance, sstoreTotalCost]
+    -- The refill and the charge of the slot each take one of a few branches of the record.
+    by_cases h1 : sstoreStateRefill fork
+        (state.getStorageOriginal message.currentTarget key.toBeBytes)
+        (state.getStorage message.currentTarget key.toBeBytes) new = 0 <;>
+      by_cases h2 : (substate.frame.owner? message.currentTarget key.toBeBytes).getD view.index =
+        view.index <;>
+      by_cases h3 : sstoreStateGas fork
+        (state.getStorageOriginal message.currentTarget key.toBeBytes)
+        (state.getStorage message.currentTarget key.toBeBytes) new = 0 <;>
+      simp [h1, h2, h3, hframe, Nat.not_lt.mpr he, Nat.not_lt.mpr hs, hstatic, hset, Nat.sub_sub,
+        FrameTxState.setOwner, FrameTxState.eraseOwner, FrameTxState.addRefund]
 
 /-- From Berlin, with one counter of gas, SSTORE writes a word to a slot of the current account.
 
-It holds over the steps from frames that are monotone in gas. -/
+It holds over the steps from frames that are monotone in gas.
+
+From Glamsterdam, a frame transaction falls outside this exact substate.
+
+There a slot charge of state gas records the frame of the slot, by EIP-8141. -/
 theorem sstoreG (hfork : .berlin ≤ fork) {key new : U256}
     {rest : List U256} {cold : Bool} {state' : State.TransactionState}
     -- The frame is not static, so it may change the state.
     (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    -- From Glamsterdam, a frame transaction records the frame of each slot charge, by EIP-8141.
+    (plain : fork < .glamsterdam ∨ message.txEnv.frame = none)
     -- The slot is cold when the transaction has not accessed it yet, by EIP-2929.
     (hcold : decide (U256.toBeBytes key ∉
       substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
@@ -1575,19 +1750,78 @@ theorem sstoreG (hfork : .berlin ≤ fork) {key new : U256}
             (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
             (state.getStorage message.currentTarget (U256.toBeBytes key)) new } returnData) := by
   apply At.ruleG hlt hbyte (ofByte_of_decode (op := .sstore) rfl (Fork.frontier_le _))
-    instruction_sstore runMono_sstore
+    instruction_sstore (fun _ => rfl) runMono_sstore
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   subst hm hg hs hss hcold
   obtain ⟨after, h, a1, a2, a3, a4, a5, a6, a7, a8, a9, ao, a10, a11, a12⟩ :=
-    sstoreStep_eq hfork hst hstatic hstipend hgas hset
+    sstoreStep_eq hfork hst hstatic plain hstipend hgas hset
   exact ⟨after, h, by rw [a1, hcode], by rw [a2, hj], a3, by rw [a4, hpc], a5, by rw [a6, hmem],
     a7, by rw [a8, hrun], by rw [a9, herr], by rw [ao, hout], a10, a11, by rw [a12, hrd]⟩
 
-/-- From Berlin, with one counter of gas, SSTORE writes a word to a slot of the current account. -/
+/-- From Berlin, with one counter of gas, SSTORE writes a word to a slot of the current account.
+
+This holds in any transaction, and leaves open the record of the frame transaction.
+
+That record keeps the payer and the approval of the sender.
+
+It holds over the steps from frames that are monotone in gas. -/
+theorem sstoreG_frame (hfork : .berlin ≤ fork) {key new : U256}
+    {rest : List U256} {cold : Bool} {state' : State.TransactionState}
+    -- The frame is not static, so it may change the state.
+    (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    -- The slot is cold when the transaction has not accessed it yet, by EIP-2929.
+    (hcold : decide (U256.toBeBytes key ∉
+      substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
+    -- The frame holds more than the stipend of 2300 gas, by EIP-2200.
+    (hstipend : CALL_STIPEND < gas)
+    -- The frame pays execution gas and state gas.
+    --
+    -- Before Glamsterdam, the state gas is zero.
+    (hgas : sstoreTotalCost fork
+      (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+      (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold ≤ gas)
+    -- The write needs the account of the current address, and gives the state `state'`.
+    (hset : (state.recordStorageRead message.currentTarget (U256.toBeBytes key)).setStorage
+      message.currentTarget (U256.toBeBytes key) new = .ok state') :
+    HoareG fork (At code message pc (key :: new :: rest) memory gas state substate returnData)
+      fun evm => ∃ frame, frame.payer = substate.frame.payer ∧
+        frame.senderApproved = substate.frame.senderApproved ∧
+        At code message (pc + 1) rest memory
+          (gas - sstoreTotalCost fork
+            (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+            (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold)
+          state'
+          { substate with
+            accessedStorageKeys := substate.accessedStorageKeys.insert message.currentTarget
+              ((substate.accessedStorageKeys.getD message.currentTarget ∅).insert
+                (U256.toBeBytes key))
+            -- It adds the refund of the write.
+            refundCounter := substate.refundCounter + sstoreRefund fork
+              (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+              (state.getStorage message.currentTarget (U256.toBeBytes key)) new
+            -- A frame transaction records the frame of the slot charge, by EIP-8141.
+            frame } returnData evm := by
+  apply At.ruleG hlt hbyte (ofByte_of_decode (op := .sstore) rfl (Fork.frontier_le _))
+    instruction_sstore (fun _ => rfl) runMono_sstore
+  rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
+  subst hm hg hs hss hcold
+  obtain ⟨after, frame, h, hp, ha, a1, a2, a3, a4, a5, a6, a7, a8, a9, ao, a10, a11, a12⟩ :=
+    sstoreStep_eq_frame hfork hst hstatic hstipend hgas hset
+  exact ⟨after, h, frame, hp, ha, by rw [a1, hcode], by rw [a2, hj], a3, by rw [a4, hpc], a5,
+    by rw [a6, hmem], a7, by rw [a8, hrun], by rw [a9, herr], by rw [ao, hout], a10, a11,
+    by rw [a12, hrd]⟩
+
+/-- From Berlin, with one counter of gas, SSTORE writes a word to a slot of the current account.
+
+From Glamsterdam, a frame transaction falls outside this exact substate.
+
+There a slot charge of state gas records the frame of the slot, by EIP-8141. -/
 theorem sstore (hfork : .berlin ≤ fork) {key new : U256}
     {rest : List U256} {cold : Bool} {state' : State.TransactionState}
     -- The frame is not static, so it may change the state.
     (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    -- From Glamsterdam, a frame transaction records the frame of each slot charge, by EIP-8141.
+    (plain : fork < .glamsterdam ∨ message.txEnv.frame = none)
     -- The slot is cold when the transaction has not accessed it yet, by EIP-2929.
     (hcold : decide (U256.toBeBytes key ∉
       substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
@@ -1616,16 +1850,65 @@ theorem sstore (hfork : .berlin ≤ fork) {key new : U256}
           refundCounter := substate.refundCounter + sstoreRefund fork
             (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
             (state.getStorage message.currentTarget (U256.toBeBytes key)) new } returnData) :=
-  (sstoreG hfork hlt hbyte hstatic hcold hstipend hgas hset).toHoare
+  (sstoreG hfork hlt hbyte hstatic plain hcold hstipend hgas hset).toHoare
+
+/-- From Berlin, with one counter of gas, SSTORE writes a word to a slot of the current account.
+
+This holds in any transaction, and leaves open the record of the frame transaction.
+
+That record keeps the payer and the approval of the sender. -/
+theorem sstore_frame (hfork : .berlin ≤ fork) {key new : U256}
+    {rest : List U256} {cold : Bool} {state' : State.TransactionState}
+    -- The frame is not static, so it may change the state.
+    (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    -- The slot is cold when the transaction has not accessed it yet, by EIP-2929.
+    (hcold : decide (U256.toBeBytes key ∉
+      substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
+    -- The frame holds more than the stipend of 2300 gas, by EIP-2200.
+    (hstipend : CALL_STIPEND < gas)
+    -- The frame pays execution gas and state gas.
+    --
+    -- Before Glamsterdam, the state gas is zero.
+    (hgas : sstoreTotalCost fork
+      (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+      (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold ≤ gas)
+    -- The write needs the account of the current address, and gives the state `state'`.
+    (hset : (state.recordStorageRead message.currentTarget (U256.toBeBytes key)).setStorage
+      message.currentTarget (U256.toBeBytes key) new = .ok state') :
+    Hoare fork (At code message pc (key :: new :: rest) memory gas state substate returnData)
+      fun evm => ∃ frame, frame.payer = substate.frame.payer ∧
+        frame.senderApproved = substate.frame.senderApproved ∧
+        At code message (pc + 1) rest memory
+          (gas - sstoreTotalCost fork
+            (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+            (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold)
+          state'
+          { substate with
+            accessedStorageKeys := substate.accessedStorageKeys.insert message.currentTarget
+              ((substate.accessedStorageKeys.getD message.currentTarget ∅).insert
+                (U256.toBeBytes key))
+            -- It adds the refund of the write.
+            refundCounter := substate.refundCounter + sstoreRefund fork
+              (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+              (state.getStorage message.currentTarget (U256.toBeBytes key)) new
+            -- A frame transaction records the frame of the slot charge, by EIP-8141.
+            frame } returnData evm :=
+  (sstoreG_frame hfork hlt hbyte hstatic hcold hstipend hgas hset).toHoare
 
 /-- From Berlin, with one counter of gas, SSTORE to a slot of the current account, which exists.
 
 The rest is as for SSTORE: a frame that may change the state, more than 2300 gas, and the charge.
 
-It holds over the steps from frames that are monotone in gas. -/
+It holds over the steps from frames that are monotone in gas.
+
+From Glamsterdam, a frame transaction falls outside this exact substate.
+
+There a slot charge of state gas records the frame of the slot, by EIP-8141. -/
 theorem sstore_of_accountG (hfork : .berlin ≤ fork)
     {key new : U256} {rest : List U256} {cold : Bool}
     (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    -- From Glamsterdam, a frame transaction records the frame of each slot charge, by EIP-8141.
+    (plain : fork < .glamsterdam ∨ message.txEnv.frame = none)
     (hcold : decide (U256.toBeBytes key ∉
       substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
     (hstipend : CALL_STIPEND < gas)
@@ -1665,7 +1948,77 @@ theorem sstore_of_accountG (hfork : .berlin ≤ fork)
   refine ⟨state', State.TransactionState.getStorage_setStorage_self hset, fun other slot hne => ?_,
     ?_, fun other => ?_, fun codeHash => ?_,
     by rw [State.TransactionState.parent_setStorage hset]; rfl,
-    sstoreG hfork hlt hbyte hstatic hcold hstipend hgas hset⟩
+    sstoreG hfork hlt hbyte hstatic plain hcold hstipend hgas hset⟩
+  · rw [State.TransactionState.getStorage_setStorage_of_ne hset hne]
+    exact (State.TransactionState.recordStorageRead_reads state _ other _ slot default).2.1
+  · rw [State.TransactionState.getStorageOriginal_setStorage hset]
+    funext other slot
+    exact (State.TransactionState.recordStorageRead_reads state _ other _ slot default).2.2.1
+  · rw [State.TransactionState.getAccountOptional_setStorage hset]
+    exact (State.TransactionState.recordStorageRead_reads state _ other _
+      (U256.toBeBytes key) default).1
+  · rw [State.TransactionState.getCode_setStorage hset]
+    exact (State.TransactionState.recordStorageRead_reads state _ message.currentTarget _
+      (U256.toBeBytes key) codeHash).2.2.2.1
+
+/-- From Berlin, with one counter of gas, SSTORE to a slot of the current account.
+
+This holds in any transaction.
+
+It is as outside a frame transaction, but leaves open the record of the frame transaction.
+
+That record keeps the payer and the approval of the sender.
+
+It holds over the steps from frames that are monotone in gas. -/
+theorem sstore_of_accountG_frame (hfork : .berlin ≤ fork)
+    {key new : U256} {rest : List U256} {cold : Bool}
+    (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    (hcold : decide (U256.toBeBytes key ∉
+      substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
+    (hstipend : CALL_STIPEND < gas)
+    (hgas : sstoreTotalCost fork
+      (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+      (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold ≤ gas)
+    (hacc : (state.getAccountOptional message.currentTarget).isSome = true) :
+    ∃ state' : State.TransactionState,
+      -- The write then gives a state that holds `new` in the slot.
+      state'.getStorage message.currentTarget (U256.toBeBytes key) = new ∧
+      -- That state keeps every other slot of every address.
+      (∀ other slot, other ≠ message.currentTarget ∨ slot ≠ U256.toBeBytes key →
+        state'.getStorage other slot = state.getStorage other slot) ∧
+      -- It also keeps the words before the transaction, the accounts, the codes and the block.
+      state'.getStorageOriginal = state.getStorageOriginal ∧
+      (∀ other, state'.getAccountOptional other = state.getAccountOptional other) ∧
+      (∀ codeHash, state'.getCode codeHash = state.getCode codeHash) ∧
+      state'.parent = state.parent ∧
+      -- It keeps the pending code hashes.
+      state'.pendingCode = state.pendingCode ∧
+      HoareG fork (At code message pc (key :: new :: rest) memory gas state substate returnData)
+        fun evm => ∃ frame, frame.payer = substate.frame.payer ∧
+          frame.senderApproved = substate.frame.senderApproved ∧
+          At code message (pc + 1) rest memory
+            (gas - sstoreTotalCost fork
+              (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+              (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold)
+            state'
+            { substate with
+              accessedStorageKeys := substate.accessedStorageKeys.insert message.currentTarget
+                ((substate.accessedStorageKeys.getD message.currentTarget ∅).insert
+                  (U256.toBeBytes key))
+              refundCounter := substate.refundCounter + sstoreRefund fork
+                (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+                (state.getStorage message.currentTarget (U256.toBeBytes key)) new
+              frame } returnData evm := by
+  -- Recording the read keeps the account, so the write succeeds.
+  obtain ⟨state', hset⟩ := State.TransactionState.exists_setStorage (U256.toBeBytes key) new
+    (tx := state.recordStorageRead message.currentTarget (U256.toBeBytes key))
+    (by rw [(State.TransactionState.recordStorageRead_reads state _ message.currentTarget _
+      (U256.toBeBytes key) default).1]; exact hacc)
+  refine ⟨state', State.TransactionState.getStorage_setStorage_self hset, fun other slot hne => ?_,
+    ?_, fun other => ?_, fun codeHash => ?_,
+    by rw [State.TransactionState.parent_setStorage hset]; rfl,
+    (State.TransactionState.pendingCode_setStorage hset).trans rfl,
+    sstoreG_frame hfork hlt hbyte hstatic hcold hstipend hgas hset⟩
   · rw [State.TransactionState.getStorage_setStorage_of_ne hset hne]
     exact (State.TransactionState.recordStorageRead_reads state _ other _ slot default).2.1
   · rw [State.TransactionState.getStorageOriginal_setStorage hset]
@@ -1680,10 +2033,16 @@ theorem sstore_of_accountG (hfork : .berlin ≤ fork)
 
 /-- From Berlin, with one counter of gas, SSTORE to a slot of the current account, which exists.
 
-The rest is as for SSTORE: a frame that may change the state, more than 2300 gas, and the charge. -/
+The rest is as for SSTORE: a frame that may change the state, more than 2300 gas, and the charge.
+
+From Glamsterdam, a frame transaction falls outside this exact substate.
+
+There a slot charge of state gas records the frame of the slot, by EIP-8141. -/
 theorem sstore_of_account (hfork : .berlin ≤ fork)
     {key new : U256} {rest : List U256} {cold : Bool}
     (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    -- From Glamsterdam, a frame transaction records the frame of each slot charge, by EIP-8141.
+    (plain : fork < .glamsterdam ∨ message.txEnv.frame = none)
     (hcold : decide (U256.toBeBytes key ∉
       substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
     (hstipend : CALL_STIPEND < gas)
@@ -1716,8 +2075,58 @@ theorem sstore_of_account (hfork : .berlin ≤ fork)
               (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
               (state.getStorage message.currentTarget (U256.toBeBytes key)) new } returnData) := by
   obtain ⟨state', h1, h2, h3, h4, h5, h6, h⟩ :=
-    sstore_of_accountG hfork hlt hbyte hstatic hcold hstipend hgas hacc
+    sstore_of_accountG hfork hlt hbyte hstatic plain hcold hstipend hgas hacc
   exact ⟨state', h1, h2, h3, h4, h5, h6, h.toHoare⟩
+
+/-- From Berlin, with one counter of gas, SSTORE to a slot of the current account, which exists.
+
+This holds in any transaction, and leaves open the record of the frame transaction.
+
+That record keeps the payer and the approval of the sender.
+
+The rest is as for SSTORE: a frame that may change the state, more than 2300 gas, and the charge. -/
+theorem sstore_of_account_frame (hfork : .berlin ≤ fork)
+    {key new : U256} {rest : List U256} {cold : Bool}
+    (hlt : pc < code.size) (hbyte : code[pc] = 0x55) (hstatic : message.isStatic = false)
+    (hcold : decide (U256.toBeBytes key ∉
+      substate.accessedStorageKeys.getD message.currentTarget ∅) = cold)
+    (hstipend : CALL_STIPEND < gas)
+    (hgas : sstoreTotalCost fork
+      (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+      (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold ≤ gas)
+    (hacc : (state.getAccountOptional message.currentTarget).isSome = true) :
+    ∃ state' : State.TransactionState,
+      -- The write then gives a state that holds `new` in the slot.
+      state'.getStorage message.currentTarget (U256.toBeBytes key) = new ∧
+      -- That state keeps every other slot of every address.
+      (∀ other slot, other ≠ message.currentTarget ∨ slot ≠ U256.toBeBytes key →
+        state'.getStorage other slot = state.getStorage other slot) ∧
+      -- It also keeps the words before the transaction, the accounts, the codes and the block.
+      state'.getStorageOriginal = state.getStorageOriginal ∧
+      (∀ other, state'.getAccountOptional other = state.getAccountOptional other) ∧
+      (∀ codeHash, state'.getCode codeHash = state.getCode codeHash) ∧
+      state'.parent = state.parent ∧
+      -- It keeps the pending code hashes.
+      state'.pendingCode = state.pendingCode ∧
+      Hoare fork (At code message pc (key :: new :: rest) memory gas state substate returnData)
+        fun evm => ∃ frame, frame.payer = substate.frame.payer ∧
+          frame.senderApproved = substate.frame.senderApproved ∧
+          At code message (pc + 1) rest memory
+            (gas - sstoreTotalCost fork
+              (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+              (state.getStorage message.currentTarget (U256.toBeBytes key)) new cold)
+            state'
+            { substate with
+              accessedStorageKeys := substate.accessedStorageKeys.insert message.currentTarget
+                ((substate.accessedStorageKeys.getD message.currentTarget ∅).insert
+                  (U256.toBeBytes key))
+              refundCounter := substate.refundCounter + sstoreRefund fork
+                (state.getStorageOriginal message.currentTarget (U256.toBeBytes key))
+                (state.getStorage message.currentTarget (U256.toBeBytes key)) new
+              frame } returnData evm := by
+  obtain ⟨state', h1, h2, h3, h4, h5, h6, h7, h⟩ :=
+    sstore_of_accountG_frame hfork hlt hbyte hstatic hcold hstipend hgas hacc
+  exact ⟨state', h1, h2, h3, h4, h5, h6, h7, h.toHoare⟩
 
 /-- Recording the access of a slot twice records it once. -/
 theorem insert_insert_getD_self (substate : Substate) (address : Address) (key : Bytes32) :
@@ -1773,6 +2182,7 @@ theorem gas_rule (hlt : pc < code.size) (hbyte : code[pc] = 0x5a) (hgas : 2 ≤ 
       (At code message (pc + 1) (BitVec.ofNat 256 (gas - 2) :: stack) memory (gas - 2) state
         substate returnData) := by
   apply At.rule hlt hbyte (ofByte_of_decode (op := .gas) rfl (Fork.frontier_le _)) rfl
+    (fun _ => rfl)
   rintro evm ⟨hcode, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   rw [readFrame_of_length_lt (by rw [hst]; exact hstack),
     charge_nat (by rw [hg, show OPCODE_GAS = 2 from rfl]; exact hgas)]
@@ -1802,7 +2212,9 @@ theorem extcodesize_of_berlin_leG (hfork : .berlin ≤ fork) {word : U256} {rest
     -- From Glamsterdam it pays the access to the address and a warm access to read the code.
     --
     -- That price is from EIP-8038.
-    (hgas : externalBaseCost fork cold ≤ gas) :
+    (hgas : externalBaseCost fork cold ≤ gas)
+    -- A pure frame halts on EXTCODESIZE, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareG fork (At code message pc (word :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (BitVec.ofNat 256 c.size :: rest) memory
         (gas - externalBaseCost fork cold)
@@ -1812,7 +2224,7 @@ theorem extcodesize_of_berlin_leG (hfork : .berlin ≤ fork) {word : U256} {rest
           accessedAddresses :=
             substate.accessedAddresses.insert (Base.toAddressMasked word) } returnData) := by
   apply At.ruleG hlt hbyte (ofByte_of_decode (op := .extcodesize) rfl (Fork.frontier_le _)) rfl
-    runMono_extcodesize
+    (by simp [hpure]) runMono_extcodesize
   rintro evm ⟨hc, hj, hm, hpc, hst, hmem, hg, hrun, herr, hout, hs, hss, hrd⟩
   have found : accountCode evm (Base.toAddressMasked word) = .ok c := by
     simp [accountCode, hs, hcode, Except.mapError]
@@ -1833,7 +2245,9 @@ theorem extcodesize_of_berlin_le (hfork : .berlin ≤ fork) {word : U256} {rest 
     -- From Glamsterdam it pays the access to the address and a warm access to read the code.
     --
     -- That price is from EIP-8038.
-    (hgas : externalBaseCost fork cold ≤ gas) :
+    (hgas : externalBaseCost fork cold ≤ gas)
+    -- A pure frame halts on EXTCODESIZE, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     Hoare fork (At code message pc (word :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (BitVec.ofNat 256 c.size :: rest) memory
         (gas - externalBaseCost fork cold)
@@ -1842,7 +2256,7 @@ theorem extcodesize_of_berlin_le (hfork : .berlin ≤ fork) {word : U256} {rest 
         { substate with
           accessedAddresses :=
             substate.accessedAddresses.insert (Base.toAddressMasked word) } returnData) :=
-  (extcodesize_of_berlin_leG hfork hlt hbyte hcode hcold hgas).toHoare
+  (extcodesize_of_berlin_leG hfork hlt hbyte hcode hcold hgas hpure).toHoare
 
 /-- From Berlin to before Glamsterdam, EXTCODESIZE pushes the size of the code of an account.
 
@@ -1855,7 +2269,9 @@ theorem extcodesizeG (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) {w
     -- The address is cold when the transaction has not accessed it yet, by EIP-2929.
     (hcold : decide (Base.toAddressMasked word ∉ substate.accessedAddresses) = cold)
     -- The frame pays 2600 for a cold address and 100 for a warm one.
-    (hgas : (if cold then 2600 else 100) ≤ gas) :
+    (hgas : (if cold then 2600 else 100) ≤ gas)
+    -- A pure frame halts on EXTCODESIZE, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareG fork (At code message pc (word :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (BitVec.ofNat 256 c.size :: rest) memory
         (gas - if cold then 2600 else 100)
@@ -1865,7 +2281,7 @@ theorem extcodesizeG (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) {w
           accessedAddresses :=
             substate.accessedAddresses.insert (Base.toAddressMasked word) } returnData) := by
   rw [← externalBaseCost_of_berlin hfork hglam cold] at hgas ⊢
-  exact extcodesize_of_berlin_leG hfork hlt hbyte hcode hcold hgas
+  exact extcodesize_of_berlin_leG hfork hlt hbyte hcode hcold hgas hpure
 
 /-- From Berlin to before Glamsterdam, EXTCODESIZE pushes the size of the code of an account. -/
 theorem extcodesize (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) {word : U256}
@@ -1876,7 +2292,9 @@ theorem extcodesize (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) {wo
     -- The address is cold when the transaction has not accessed it yet, by EIP-2929.
     (hcold : decide (Base.toAddressMasked word ∉ substate.accessedAddresses) = cold)
     -- The frame pays 2600 for a cold address and 100 for a warm one.
-    (hgas : (if cold then 2600 else 100) ≤ gas) :
+    (hgas : (if cold then 2600 else 100) ≤ gas)
+    -- A pure frame halts on EXTCODESIZE, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     Hoare fork (At code message pc (word :: rest) memory gas state substate returnData)
       (At code message (pc + 1) (BitVec.ofNat 256 c.size :: rest) memory
         (gas - if cold then 2600 else 100)
@@ -1885,6 +2303,6 @@ theorem extcodesize (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) {wo
         { substate with
           accessedAddresses :=
             substate.accessedAddresses.insert (Base.toAddressMasked word) } returnData) :=
-  (extcodesizeG hfork hglam hlt hbyte hcode hcold hgas).toHoare
+  (extcodesizeG hfork hglam hlt hbyte hcode hcold hgas hpure).toHoare
 
 end EthLib.Execution.Evm.Logic

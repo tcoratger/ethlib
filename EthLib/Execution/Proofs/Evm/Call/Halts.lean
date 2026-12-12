@@ -2,6 +2,8 @@ module
 
 public import EthLib.Execution.Proofs.Evm.Call.Run
 public import EthLib.Base.Proofs.Except
+public import EthLib.Execution.Proofs.Evm.Instructions.SetSelfDelegate
+import EthLib.Execution.Proofs.Evm.Step
 
 /-!
 # Proofs: a frame that ends a call or a creation halts only with an error that does not abort
@@ -105,7 +107,10 @@ local macro "errkept_tac" : tactic => `(tactic| (
     calldataloadStep, copyToMemory, returndatacopyStep, haltWithOutput, returnStep, revertStep,
     blockhashStep, blobhashStep, balanceStep, extcodesizeStep, extcodecopyStep, extcodehashStep,
     accessAddress, accessStorageKey, accountCode, sloadStep, sstoreStep, tloadStep, tstoreStep,
-    logStep, selfdestructStep, finishSelfdestruct, checkGas, bind_assoc, pure_bind] at h
+    logStep, selfdestructStep, finishSelfdestruct, checkGas, txparamStep, framedataloadStep,
+    frameCopy, frameparamStep, hasclaimStep,
+    assertView, txtraceStep, eventdatacopyStep, approveStep, available, setselfdelegateStep,
+    bind_assoc, pure_bind] at h
   repeat' (first
     | (obtain ⟨_, _, h⟩ := Base.bind_ok_iff.mp h)
     | (rcases keepReads_ok h with h | ⟨_, _, rfl⟩)
@@ -171,8 +176,43 @@ private theorem errKept_account {op : Op}
 private theorem errKept_storage {op : Op}
     {f : Evm fork Meter → Except EvmError (Evm fork Meter)} (hf : storageStep op = some f)
     {evm after : Evm fork Meter} (h : f evm = .ok after) : ErrKept evm after := by
-  pick_tac storageStep
-  all_goals errkept_tac
+  cases op <;> simp only [storageStep, Option.some.injEq, reduceCtorEq] at hf <;> subst hf
+  case sload => errkept_tac
+  case sstore =>
+    unfold sstoreStep at h
+    split at h
+    · cases h
+    obtain ⟨⟨word, e1⟩, h1, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨⟨new, e2⟩, h2, h⟩ := Base.bind_ok_iff.mp h
+    dsimp only at h
+    split at h
+    · cases h
+    have er1 : e1.error = evm.error := by
+      obtain ⟨⟨_, _⟩, -, h1⟩ := Base.bind_ok_iff.mp h1
+      cases h1
+      rfl
+    have er2 : e2.error = e1.error := by
+      obtain ⟨⟨_, _⟩, -, h2⟩ := Base.bind_ok_iff.mp h2
+      cases h2
+      rfl
+    rcases keepReads_ok h with h | ⟨e, he, rfl⟩
+    · obtain ⟨m3, h3, h⟩ := Base.bind_ok_iff.mp h
+      obtain ⟨m4, h4, h⟩ := Base.bind_ok_iff.mp h
+      split at h
+      · cases h
+      obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+      cases h
+      obtain ⟨mid, st, h5, rfl⟩ := chargeSlotStateGas_eq_ok h4
+      obtain ⟨_, -, h3⟩ := Base.bind_ok_iff.mp h3
+      cases h3
+      obtain ⟨_, -, h5⟩ := Base.bind_ok_iff.mp h5
+      cases h5
+      left
+      show (refillSlotStateGas _ _ _ _).error = evm.error
+      rw [error_refillSlotStateGas]
+      unfold recordStorageRead accessStorageKey
+      split <;> exact er2.trans er1
+    · exact .inr ⟨_, rfl, he⟩
 
 /-- TLOAD and TSTORE keep the error. -/
 private theorem errKept_transient {op : Op}
@@ -206,6 +246,43 @@ private theorem errKept_selfdestruct {op : Op}
   pick_tac selfdestructOpStep
   all_goals errkept_tac
 
+/-- Each instruction of a frame transaction keeps the error, or reverts. -/
+private theorem errKept_frame {op : Op}
+    {f : Evm fork Meter → Except EvmError (Evm fork Meter)} (hf : frameStep fork op = some f)
+    {evm after : Evm fork Meter} (h : f evm = .ok after) : ErrKept evm after := by
+  unfold frameStep at hf
+  split at hf
+  · cases op <;>
+      simp only [Option.some.injEq, reduceCtorEq, Option.ite_none_right_eq_some] at hf <;>
+      (try replace hf := hf.2) <;> (try subst hf)
+    all_goals errkept_tac
+  · cases hf
+
+omit [GasMeter Meter] in
+/-- A pop keeps the error. -/
+private theorem error_popWord {evm : Evm fork Meter} {r : Base.U256 × Evm fork Meter}
+    (h : popWord evm = .ok r) : r.2.error = evm.error := by
+  simp only [popWord] at h
+  obtain ⟨_, _, h⟩ := Base.bind_ok_iff.mp h
+  cases h
+  rfl
+
+/-- SETSELFDELEGATE keeps the error. -/
+private theorem errKept_setselfdelegate {op : Op}
+    {f : Evm fork Meter → Except EvmError (Evm fork Meter)}
+    (hf : setselfdelegateOpStep fork op = some f) {evm after : Evm fork Meter}
+    (h : f evm = .ok after) : ErrKept evm after := by
+  cases op <;> simp only [setselfdelegateOpStep, Option.some.injEq, reduceCtorEq] at hf
+  subst hf
+  obtain ⟨-, word, e1, e2, code, e3, h1, h2, -, -, -, h3, rfl⟩ := setselfdelegateStep_eq_ok h
+  -- The pop, the charges and the end of the frame keep the error.
+  left
+  obtain ⟨_, -, h3⟩ := Base.bind_ok_iff.mp h3
+  cases h3
+  obtain ⟨_, -, h2⟩ := Base.bind_ok_iff.mp h2
+  cases h2
+  exact error_popWord h1
+
 /-- Each instruction that gives the next frame keeps the error, or halts without abort. -/
 private theorem errKept_instruction {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)}
@@ -228,9 +305,13 @@ private theorem errKept_instruction {op : Op}
   · exact errKept_storage hf h
   rcases orElse_eq_some hrun with hf | hrun
   · exact errKept_transient hf h
-  rcases orElse_eq_some hrun with hf | hf
+  rcases orElse_eq_some hrun with hf | hrun
   · exact errKept_log hf h
+  rcases orElse_eq_some hrun with hf | hrun
   · exact errKept_selfdestruct hf h
+  rcases orElse_eq_some hrun with hf | hf
+  · exact errKept_frame hf h
+  · exact errKept_setselfdelegate hf h
 
 /-! ## Calls and creations -/
 
@@ -253,15 +334,6 @@ local macro "errkept_msg_tac" : tactic => `(tactic| (
          bind_assoc, pure_bind] at h
        repeat' (first | (obtain ⟨_, _, h⟩ := Base.bind_ok_iff.mp h) | split at h)
        all_goals first | (cases h; done) | (cases h; exact .inl rfl))))
-
-omit [GasMeter Meter] in
-/-- A pop keeps the error. -/
-private theorem error_popWord {evm : Evm fork Meter} {r : Base.U256 × Evm fork Meter}
-    (h : popWord evm = .ok r) : r.2.error = evm.error := by
-  simp only [popWord] at h
-  obtain ⟨_, _, h⟩ := Base.bind_ok_iff.mp h
-  cases h
-  rfl
 
 omit [GasMeter Meter] in
 /-- The pops of the operands of a call keep the error. -/
@@ -306,6 +378,9 @@ private theorem resultKept_callStep {kind : CallKind} {evm : Evm fork Meter}
   obtain ⟨⟨call, e1⟩, h1, h⟩ := Base.bind_ok_iff.mp h
   have err1 : e1.error = evm.error := error_popCallOperands h1
   dsimp only at h
+  split at h
+  · obtain ⟨_, h, -⟩ := Base.bind_ok_iff.mp h
+    cases h
   split at h
   · obtain ⟨_, h, -⟩ := Base.bind_ok_iff.mp h
     cases h
@@ -379,6 +454,8 @@ private theorem resultKept_step {evm : Evm fork Meter} {result : StepResult fork
   · dsimp only at h
     split at h
     · cases h
+    split at h
+    · cases h
     · split at h
       · rename_i hrun
         obtain ⟨after, hr, rfl⟩ := Base.map_ok_iff.mp h
@@ -428,9 +505,11 @@ private theorem noAbort_runFrame [LawfulGasMeter Meter] {bound : Nat}
     exact ih (((resultKept_step hchild).2 _ _ resumed).noAbort start) h
   case case8 => cases h; exact start
 
-/-- A precompile fails only for its own failure or for lack of gas, which do not abort. -/
+/-- A precompile that gives a frame fails only for its own failure or for lack of gas.
+
+Neither aborts. -/
 private theorem noAbort_runPrecompile [LawfulGasMeter Meter] {address : Nat}
-    {evm after : Evm fork Meter} (h : runPrecompile fork address evm = some after)
+    {evm after : Evm fork Meter} (h : runPrecompile fork address evm = .ok (some after))
     (start : NoAbort evm) : NoAbort after := by
   -- A failed precompile halts its frame with its own error.
   unfold runPrecompile at h
@@ -448,8 +527,29 @@ private theorem noAbort_runPrecompile [LawfulGasMeter Meter] {address : Nat}
       -- A lawful meter that cannot charge halts the frame for lack of gas.
       rw [LawfulGasMeter.charge_error hc]
       rfl
-    · cases h
-      exact start
+    · -- The check of the code of the account that signed halts only for lack of gas.
+      have checked : ∀ {signer : Base.Address} {base : Evm fork Meter} {after : Evm fork Meter},
+          checkSignerCode signer base = .ok after → base.error = evm.error → NoAbort after := by
+        intro signer base after hk hb
+        rcases checkSignerCode_eq_ok hk with ⟨e, hc, rfl⟩ | ⟨_, _, _, _, rfl⟩
+        · intro e' he
+          cases he
+          rw [LawfulGasMeter.charge_error hc]
+          rfl
+        · intro e he
+          exact start e (hb ▸ he)
+      split at h
+      · split at h
+        · simp only [Functor.map, Except.map] at h
+          split at h
+          · cases h
+          · rename_i v hk
+            cases h
+            exact checked hk rfl
+        · cases h
+          exact start
+      · cases h
+        exact start
 
 /-- The rollback of a message keeps its error. -/
 private theorem noAbort_rollbackOnError {snapshot : TransactionState} {evm : Evm fork Meter}
@@ -524,9 +624,11 @@ private theorem processMessage_noAbort [LawfulGasMeter Meter] (n : Nat) :
         NoAbort ended.val) :=
   processMessage_frame_byKind (F := fun a b => NoAbort a → NoAbort b)
     (Mcall := fun _ _ _ _ ended => NoAbort ended) (Mcreate := fun _ _ _ _ ended => NoAbort ended)
-    (fun _ _ h start => noAbort_runFrame start h)
+    (fun _ _ _ h start => noAbort_runFrame start h)
+    (fun _ _ _ _ start => start)
+    (fun _ _ _ h start => noAbort_runPrecompile h start)
     (fun _ _ _ start => start)
-    (fun _ _ h start => noAbort_runPrecompile h start)
+    (fun _ _ _ _ e he => by cases he; rfl)
     (fun _ hF => noAbort_rollbackOnError (hF fun _ he => by cases he))
     (fun _ hm hd => noAbort_depositCode hm hd) n
 
