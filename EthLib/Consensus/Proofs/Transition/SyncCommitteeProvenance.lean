@@ -1364,6 +1364,32 @@ theorem processEpoch_ptcWindow_cut (gloas : .glamsterdam ≤ fork)
   simp only [EpochStage.Edge, gloas, ↓reduceDIte] at moveEdge
   exact ⟨m, next, kept.1, kept.2, moveEdge, later.1, later.2⟩
 
+/-- From Gloas to Heze, the window update gives the whole state at the end of an epoch.
+
+The state before that update has the slot and the window of the epoch's start. -/
+theorem processEpoch_ptcWindow_cut_of_lt_pq (gloas : .glamsterdam ≤ fork) (before : fork < .pq)
+    (ok : Consensus.processEpoch config checks state = .ok after) :
+    ∃ m : BeaconState preset fork, m.slot = state.slot ∧ m.ptcWindow = state.ptcWindow ∧
+      processPtcWindow config m gloas = .ok after := by
+  have altair : .altair ≤ fork := Nat.le_trans (by decide) gloas
+  obtain ⟨m, next, early, move, rest⟩ := processEpoch_cut .ptcWindow ok
+  -- Before PQ, the two stages after the window update return their state.
+  obtain rfl : after = next := by
+    have stages :
+        EpochStage.stagesAfter .ptcWindow = [.aggregationWindow, .preregistrationExpiry] := by
+      decide
+    rw [stages] at rest
+    have notPq : ¬ Fork.pq ≤ fork := Nat.not_le.mpr before
+    rcases rest with _ | ⟨one, rest⟩
+    rcases rest with _ | ⟨two, rest⟩
+    rcases rest with _ | _
+    simp only [EpochStage.action, notPq, ↓reduceDIte, ↓reduceIte] at one two
+    cases one; cases two; rfl
+  have kept := stages_ptcWindow altair (by decide) early
+  have moveEdge := EpochStage.action_cases.mp move
+  simp only [EpochStage.Edge, gloas, ↓reduceDIte] at moveEdge
+  exact ⟨m, kept.1, kept.2, moveEdge⟩
+
 /-- Block execution leaves the proposer lookahead unchanged. -/
 theorem processBlockExecution_proposerLookahead {body : BeaconBlockBody preset fork}
     {engine : ExecutionEngine preset fork} {bellatrix : .bellatrix ≤ fork}

@@ -532,9 +532,10 @@ The committees come from the head state, and the range and those slots cover an 
 
 The excess is what the total exceeds the stake of all active validators by.
 
-The committee counts of the configuration must be valid. -/
+From the PQ rules on, the committee counts of the configuration must be valid. -/
 theorem sub_computeCommitteeWeightBetweenSlots_le_remaining
-    (valid : config.CommitteeCountsValid preset) {head : Root} {headFork balanceFork : Fork}
+    (valid : .pq ≤ fork → config.CommitteeCountsValid preset)
+    {head : Root} {headFork balanceFork : Fork}
     {headState : BeaconState preset headFork}
     {balanceSource : BeaconState preset balanceFork} {epoch : Epoch}
     {startSlot endSlot nextSlot lastSlot : Slot}

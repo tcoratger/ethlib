@@ -127,7 +127,8 @@ private theorem windowExitBoundWith_of_activeKept {config : Config}
     have nextNat := (addChecked_ok_iff.mp nextOk).2
     have endNat := (subChecked_ok_iff.mp endOk)
     simp only [UInt64.toNat_one] at endNat
-    exact absurd (Store.mem_getCommitteesBetweenSlots_of_active valid (store := store) positive
+    exact absurd (Store.mem_getCommitteesBetweenSlots_of_active (fun _ => valid) (store := store)
+      positive
       membersOk (Store.blockState_ok_iff.mp headOk) (by omega) (by rw [Nat.succ_mul]; omega)
       (mem_getActiveValidatorIndices_of_isActiveAt active)) member.2
 

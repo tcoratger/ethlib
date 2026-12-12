@@ -155,7 +155,7 @@ They fit in 64 bits, when `2^40 + 1` keys times a bound on the committees of an 
 
 The state is before PQ, whose committee bound differs. -/
 theorem shuffleRoom_of_size_le {fork : Base.Fork} (state : BeaconState preset fork)
-    (valid : config.CommitteeCountsValid preset) (before : fork < .pq)
+    (before : fork < .pq)
     -- Assume the preset meets the committee bounds.
     (fit : preset.ContinuationCommitteesFit)
     -- Assume the registry has at most `2^40` keys.
@@ -163,13 +163,14 @@ theorem shuffleRoom_of_size_le {fork : Base.Fork} (state : BeaconState preset fo
     (getActiveValidatorIndices state (getCurrentEpoch state)).length *
       ((getCommitteeCountPerSlot config state (getCurrentEpoch state)).toNat *
         preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64 :=
-  (committeeCount_fits valid _ (committeeRoom_of_size_le before fit few)).2
+  (committeeCount_fits (fun pq => absurd pq (Nat.not_le_of_lt before)) _
+    (committeeRoom_of_size_le before fit few)).2
 
 /-- With at most `2^40` keys, every committee of each slot of the current epoch has a value.
 
 It needs bounds on the preset, and the state is before PQ. -/
 theorem committees_of_size_le {fork : Base.Fork} (state : BeaconState preset fork)
-    (valid : config.CommitteeCountsValid preset) (before : fork < .pq)
+    (before : fork < .pq)
     -- Assume the preset meets the parameters of accountable safety and the committee bounds.
     (parameters : DirectSafety.Parameters preset) (fit : preset.ContinuationCommitteesFit)
     -- Assume the registry has at most `2^40` keys.
@@ -195,7 +196,8 @@ theorem committees_of_size_le {fork : Base.Fork} (state : BeaconState preset for
     have := parameters.lookahead
     omega
   rw [← epochEq]
-  exact getBeaconCommittees_exists valid seedRoom lookahead few room parameters.slots
+  exact getBeaconCommittees_exists (fun pq => absurd pq (Nat.not_le_of_lt before)) seedRoom
+    lookahead few room parameters.slots
 
 /-- The bounds on the preset that let a count of active validators bound every committee.
 
@@ -285,7 +287,6 @@ theorem ContinuationSteps.toConditions {honest : Finset ValidatorIndex}
     {payloadVote : Slot → UInt64} {key : ValidatorIndex → Signatures.SecretKey}
     {vrfSeed : ValidatorIndex → Bytes32}
     {proposals : Set Slot} {gap : Nat} {w : ForkedBeaconState preset}
-    (valid : config.CommitteeCountsValid preset)
     -- Assume the preset meets the parameters of accountable safety and the committee bounds.
     (parameters : DirectSafety.Parameters preset) (fit : preset.ContinuationCommitteesFit)
     (steps : ContinuationSteps config honest payloadVote key vrfSeed proposals gap w) :
@@ -293,8 +294,8 @@ theorem ContinuationSteps.toConditions {honest : Finset ValidatorIndex}
   have few := Nat.le_trans (BeaconState.registryWithinLimit_of_lt steps.beforeGloas w.state)
     fit.registry
   have before : w.fork < .pq := Nat.lt_trans steps.beforeGloas (by decide)
-  ⟨steps.beforeGloas, steps.slot, shuffleRoom_of_size_le w.state valid before fit few,
-    committees_of_size_le w.state valid before parameters fit few, steps.propose⟩
+  ⟨steps.beforeGloas, steps.slot, shuffleRoom_of_size_le w.state before fit few,
+    committees_of_size_le w.state before parameters fit few, steps.propose⟩
 
 /-- The steps of a state give its conditions at every fork before PQ.
 
@@ -303,7 +304,6 @@ theorem ForkContinuationSteps.toConditions {honest : Finset ValidatorIndex}
     {payloadVote : Slot → UInt64} {key : ValidatorIndex → Signatures.SecretKey}
     {vrfSeed : ValidatorIndex → Bytes32}
     {proposals : Set Slot} {gap : Nat} {w : ForkedBeaconState preset}
-    (valid : config.CommitteeCountsValid preset)
     -- Assume the preset meets the parameters of accountable safety and the committee bounds.
     (parameters : DirectSafety.Parameters preset) (fit : preset.ContinuationCommitteesFit)
     (steps : ForkContinuationSteps config honest payloadVote key vrfSeed proposals gap w) :
@@ -314,8 +314,8 @@ theorem ForkContinuationSteps.toConditions {honest : Finset ValidatorIndex}
     · exact Nat.le_trans
         (BeaconState.registryWithinLimit_of_lt (Nat.lt_of_not_le gloas) w.state) fit.registry
   exact ⟨steps.beforePq, steps.room, steps.slot,
-    shuffleRoom_of_size_le w.state valid steps.beforePq fit few,
-    committees_of_size_le w.state valid steps.beforePq parameters fit few, steps.propose⟩
+    shuffleRoom_of_size_le w.state steps.beforePq fit few,
+    committees_of_size_le w.state steps.beforePq parameters fit few, steps.propose⟩
 
 /-- An honest continuation through a later epoch, from its first state, reaches its last slot.
 
@@ -939,7 +939,7 @@ theorem plausible_liveness_beacon_of_steps
     incrementLe inclusion committeesPositive lookahead shared genesis altair late
     guard active unslashed margin safe fresh covered
     (fun w run honestRun blocksRun within =>
-      (continuation w run honestRun blocksRun within).toConditions valid parameters fit)
+      (continuation w run honestRun blocksRun within).toConditions parameters fit)
 
 /-- Plausible liveness from Altair before PQ, with the committee conditions from the preset.
 
@@ -1035,6 +1035,6 @@ theorem plausible_liveness_beacon_fork_of_steps
     incrementLe inclusion committeesPositive lookahead shared genesis altair late gloasRoots
     guard active unslashed margin safe fresh covered
     (fun w run honestRun blocksRun within =>
-      (continuation w run honestRun blocksRun within).toConditions valid parameters fit)
+      (continuation w run honestRun blocksRun within).toConditions parameters fit)
 
 end EthLib.Consensus

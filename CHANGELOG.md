@@ -9,6 +9,10 @@ Not yet released.
 
 ### Proof additions
 
+- In Lean on the PQ branch, from Gloas to Heze, the window update gives the whole state at the end of an epoch.
+  `processEpoch_ptcWindow_cut_of_lt_pq` (new, `Consensus/Proofs/Transition/SyncCommitteeProvenance.lean`) states it, as `processEpoch_ptcWindow_cut` did before the PQ stages.
+  From PQ the two stages after the window update change the state, so `processEpoch_ptcWindow_cut` keeps only the slot and the window.
+
 - In Lean on the PQ branch, from Electra, the registry updates give each validator one of five outcomes (`Consensus/Proofs/Transition/RegistryOutcomes.lean`).
   `processRegistryUpdates_cases_of_electra` (new): the tests read the record, the epoch and the finalized checkpoint before the updates.
   `ElectraRegistry.Outcome` (new) lists them in the order of the checks: the validator joins the activation queue, is ejected with an exit already started, is ejected and starts to exit, is activated, or stays the same.
@@ -1110,7 +1114,11 @@ Not yet released.
   It holds under the assumptions of SOUNDNESS.md, A4, on the accepted checks of the run from genesis.
   From PQ it also allows a collision of Keccak-256 in the legacy keys of the upgrade, and needs the upgrade in the shared run.
   `signedConflict_of_slashed_of_lt_pq` (new, same file) states it for a run that ends before PQ, under the two BLS assumptions only.
-  `signedConflict_of_slashingEvidence` (new, same file) is the step from a slashing in a tail to those signatures, which `signedConflict_of_accountable` now reads; its statement is unchanged.
+  `signedConflict_of_slashingEvidence` (new, same file) is the step from a slashing in a tail to those signatures, which `signedConflict_of_accountable` now reads.
+  On the PQ branch it also takes distinct keys at `x` and the two leanXMSS assumptions.
+  When the tail reaches PQ, it takes that `x` is at PQ or later.
+  Its tail's vote signings must lie among those of the two runs, proof checks included.
+  `signedConflict_of_slashingEvidence_of_lt_pq` (new, same file) states it for a tail that ends before PQ, under the two BLS assumptions only.
 
 - In Lean, `TargetCountBounds.of_committees_to_come` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/TargetCount.lean`) derives the second bound of the fast confirmation target count, on the honest validators of the slots still to come, from Assumption 2 on the committees still to come, read from the head (part of [#3636](https://github.com/ethereum/EthLib/issues/3636)).
   It takes the first bound, on the committees so far, as a premise.
@@ -4215,6 +4223,14 @@ Not yet released.
   No statement that stays changes.
 
 ### Changes that break callers
+
+- In Lean on the PQ branch, the committee lemmas ask for valid committee counts only from PQ, since no earlier rule reads them.
+  `one_le_getCommitteeCountPerSlot`, `getCommitteeCountPerSlot_le`, `committeeCount_fits`, `getBeaconCommittee_exists`, `getBeaconCommittees_exists` and `exists_mem_getBeaconCommittee` (`Consensus/Proofs/Accessors.lean`) take `valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset`.
+  The fork of the rules of the first two was explicit, with the state's fork as default, and is now implicit; a caller without an expected type passes `(rulesFork := fork)`.
+  `Store.not_mem_getCommitteesBetweenSlots_of_mem`, `Store.mem_getCommitteesBetweenSlots_of_active` and `Store.mem_getCommitteesBetweenSlots_of_not_mem` (`Consensus/Proofs/ForkChoice/FastConfirmation/Basic.lean`) and `Store.sub_computeCommitteeWeightBetweenSlots_le_remaining` (`Indicators.lean`, same folder) take it for the fork of the rules.
+  A caller with the old premise passes `fun _ => valid`.
+  `shuffleRoom_of_size_le`, `committees_of_size_le`, `ContinuationSteps.toConditions` and `ForkContinuationSteps.toConditions` (`Consensus/Proofs/PlausibleLiveness.lean`) drop the premise, since their state is before PQ.
+  `signedConflict_of_slashed_of_lt_pq` (`Consensus/Proofs/DirectSafety/SignedSafety.lean`) fixes its leanXMSS relation to the empty one, which its conclusion does not read before PQ.
 
 - In Lean on the PQ branch, `EthLib.Execution.Evm.Logic.extendMemory_of_le` moves from `Execution/Proofs/Evm/Logic/Region.lean` to `Execution/Proofs/Evm/Gas/Memory.lean`, as `EthLib.Execution.Evm.extendMemory_of_le`, so that the instruction proofs use it.
   Its statement does not change.

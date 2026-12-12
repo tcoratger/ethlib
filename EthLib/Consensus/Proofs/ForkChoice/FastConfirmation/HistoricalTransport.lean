@@ -541,7 +541,7 @@ public theorem Execution.votersInHeadWindow_of_newlyActive
       have := Nat.div_mul_le_self current.toNat preset.SLOTS_PER_EPOCH.toNat
       rw [← currentNat] at this
       exact Nat.le_trans (Nat.mul_le_mul_right _ targetLe) this
-    exact Store.mem_getCommitteesBetweenSlots_of_active valid positive window
+    exact Store.mem_getCommitteesBetweenSlots_of_active (fun _ => valid) positive window
       (Store.blockState_ok_iff.mp headFound)
       (by omega) (by rw [previousNat]; omega) active
   · exact newVoters w honest k after time parent members v attestation targetState voter inWindow

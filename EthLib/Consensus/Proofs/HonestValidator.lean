@@ -671,7 +671,7 @@ theorem committeePositions_ne_nil (valid : config.CommitteeCountsValid preset)
   have slotsPos : 0 < preset.SLOTS_PER_EPOCH.toNat :=
     Nat.pos_of_ne_zero fun zero => positive (UInt64.toNat_inj.mp (by simpa using zero))
   have committeesPos : 0 < (getCommitteeCountPerSlot config state epoch).toNat :=
-    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot valid state epoch)
+    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot (fun _ => valid) state epoch)
   intro empty
   have nil := List.flatMap_eq_nil_iff.mp empty
   have slotMem : epoch * preset.SLOTS_PER_EPOCH ∈
@@ -725,7 +725,8 @@ theorem getCommitteeAssignment_ne_none (valid : config.CommitteeCountsValid pres
     rw [firstEpoch] at shuffleOk
     have indicesFit := getActiveValidatorIndicesChecked_of_attesterShuffle shuffleOk
     obtain ⟨slot, index, committee, slotEpoch, indexLt, computed, mem⟩ :=
-      exists_mem_getBeaconCommittee valid indicesFit seedOk positive slotsFit small fits active
+      exists_mem_getBeaconCommittee (fun _ => valid) indicesFit seedOk positive slotsFit small fits
+        active
     have step := forall_of_findSomeM?_eq_ok_none found (slot, index)
       (mem_committeePositions_of_epoch positive positioned slotEpoch indexLt)
     simp [computed, mem, Except.mapError, bind, Except.bind, pure, Except.pure] at step
@@ -842,7 +843,8 @@ theorem getCommitteeAssignment_exists (valid : config.CommitteeCountsValid prese
   have slotsOk := epochSlots_eq_ok_iff.mpr ⟨slotsEnd, rfl⟩
   obtain ⟨shuffled, shuffleOk⟩ := attesterShuffle_ok_of_le (state := state) (epoch := epoch)
     seedRoom lookahead few
-  obtain ⟨countFits, activeFits⟩ := committeeCount_fits valid (state := state) epoch committeeRoom
+  obtain ⟨countFits, activeFits⟩ :=
+    committeeCount_fits (fun _ => valid) (state := state) epoch committeeRoom
   cases positioned : committeePositions config state epoch with
   | error fault =>
     simp [committeePositions, slotsOk, Except.mapError, bind, Except.bind, pure,

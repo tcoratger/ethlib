@@ -528,7 +528,7 @@ theorem TargetCountBounds.of_committees_to_come [DecidablePred (· ∈ J)]
     startOk endNat laterOk
   -- What the rule counts as still to vote is at most the stake still to come, plus the excess.
   obtain ⟨indices, checked, -⟩ := bind_ok_iff.mp totalOk
-  have toVote := Store.sub_computeCommitteeWeightBetweenSlots_le_remaining fit.valid
+  have toVote := Store.sub_computeCommitteeWeightBetweenSlots_le_remaining (fun _ => fit.valid)
     (epoch := getCurrentEpoch state) total.toNat headStateOk checked
     (fun v active => Store.mem_getActiveValidatorIndices_of_getPulledUpHeadState stateOk
       headStateOk epochOk (near headState _ headStateOk epochOk) active)
@@ -540,7 +540,8 @@ theorem TargetCountBounds.of_committees_to_come [DecidablePred (· ∈ J)]
     intro v member
     simp only [Finset.mem_filter] at member ⊢
     refine ⟨member.1, fun inParticipants => ?_, member.2.2⟩
-    exact Store.not_mem_getCommitteesBetweenSlots_of_mem fit.valid headStateOk within committeeRoom
+    exact Store.not_mem_getCommitteesBetweenSlots_of_mem (fun _ => fit.valid) headStateOk within
+      committeeRoom
       participantsOk laterOk (UInt64.lt_iff_toNat_lt.mpr (by omega))
       (by rw [endEpoch, startEpoch]) inParticipants member.2.1
   -- The honest members still to come are honest members outside the committees so far.

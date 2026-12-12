@@ -467,7 +467,8 @@ private theorem getSlotCommittee_exists (valid : config.CommitteeCountsValid pre
         getCommitteeCountPerSlot config headState (computeEpochAtSlot preset slot) fork :=
       Base.Uint64.toUInt64_lt_of_lt indexLt
     obtain ⟨committee, committeeOk⟩ :=
-      getBeaconCommittee_exists valid seedRoom lookahead few committeeRoom positive below
+      getBeaconCommittee_exists (fun _ => valid) seedRoom lookahead few committeeRoom positive
+        below
     exact ⟨committee.foldl (·.insert ·) acc,
       by simp only [committeeOk, Except.mapError, pure, Except.pure], trivial⟩
   · trivial
@@ -569,13 +570,15 @@ That state is of the fork of the rules, and its registry stays within its limit.
 
 Its validators plus one, times a bound on the committees of an epoch, fit in 64 bits.
 
-The committee counts of the configuration must be valid. -/
-theorem not_mem_getCommitteesBetweenSlots_of_mem (valid : config.CommitteeCountsValid preset)
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem not_mem_getCommitteesBetweenSlots_of_mem
+    (valid : .pq ≤ fork → config.CommitteeCountsValid preset)
     {head : Root} {first last next final : Slot}
     {participants later : Std.TreeSet ValidatorIndex} {headState : BeaconState preset fork}
     {validator : ValidatorIndex}
     (stateOk : store.blockStates[head]? = some ⟨fork, headState⟩)
     (within : headState.RegistryWithinLimit)
+    -- From PQ an empty registry can have several committees a slot, so this adds one validator.
     (committeeRoom : (headState.validators.data.size + 1) *
       ((maxCommitteesPerSlot preset fork).toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64)
     (participantsOk :
@@ -620,8 +623,9 @@ Every committee of the last slot of the epoch has a value.
 
 So the checked products of the epoch fit, and its committees hold all its active validators.
 
-The committee counts of the configuration must be valid, though only PQ reads them. -/
-theorem mem_getCommitteesBetweenSlots_of_active (valid : config.CommitteeCountsValid preset)
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem mem_getCommitteesBetweenSlots_of_active
+    (valid : .pq ≤ fork → config.CommitteeCountsValid preset)
     {head : Root} {startSlot endSlot : Slot}
     {participants : Std.TreeSet ValidatorIndex}
     {stateFork : Fork} {headState : BeaconState preset stateFork}
@@ -665,7 +669,8 @@ theorem mem_getCommitteesBetweenSlots_of_active (valid : config.CommitteeCountsV
     getSlotCommittee_ok_of_getCommitteesBetweenSlots computed lastLow lastHigh
   simp only [getSlotCommittee, forkedBlockState_ok_iff.mpr stateOk, bind, Except.bind] at membersOk
   have perPos := UInt64.le_iff_toNat_le.mp
-    (one_le_getCommitteeCountPerSlot valid headState (computeEpochAtSlot preset lastSlot) fork)
+    (one_le_getCommitteeCountPerSlot (rulesFork := fork) valid headState
+      (computeEpochAtSlot preset lastSlot))
   obtain ⟨committee, committeeOk⟩ := foldlM_forall_of_ok
     (P := fun index : Nat => ∃ committee, getBeaconCommittee config headState lastSlot
       index.toUInt64 fork = .ok committee)
@@ -737,8 +742,9 @@ The committees and the active validators come from the state of the head.
 
 The range and the slots after it, together, hold every slot of the epoch.
 
-The committee counts of the configuration must be valid. -/
-theorem mem_getCommitteesBetweenSlots_of_not_mem (valid : config.CommitteeCountsValid preset)
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem mem_getCommitteesBetweenSlots_of_not_mem
+    (valid : .pq ≤ fork → config.CommitteeCountsValid preset)
     {head : Root} {startSlot endSlot nextSlot lastSlot : Slot}
     {participants remaining : Std.TreeSet ValidatorIndex}
     {stateFork : Fork} {headState : BeaconState preset stateFork}

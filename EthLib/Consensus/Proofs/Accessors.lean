@@ -869,27 +869,30 @@ theorem getCommitteeCountPerSlot_of_static (pq : .pq ≤ fork)
 
 /-- Each slot has at least one committee.
 
-The committee counts of the configuration must be valid, though only PQ reads them. -/
-theorem one_le_getCommitteeCountPerSlot (valid : config.CommitteeCountsValid preset)
-    (state : BeaconState preset fork) (epoch : Epoch) (rulesFork : Fork := fork) :
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem one_le_getCommitteeCountPerSlot {rulesFork : Fork}
+    (valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset)
+    (state : BeaconState preset fork) (epoch : Epoch) :
     1 ≤ getCommitteeCountPerSlot config state epoch rulesFork := by
   simp only [getCommitteeCountPerSlot, committeeCountOf]
   split
   · rcases listed : config.X_COMMITTEE_COUNTS with _ | ⟨first, rest⟩
     · rw [UInt64.le_iff_toNat_le, UInt64.toNat_max]; exact Nat.le_max_left _ _
-    · exact (committeeCountOf_rotation valid (epoch / 8).toNat listed).1
+    · exact (committeeCountOf_rotation (valid ‹_›) (epoch / 8).toNat listed).1
   · rw [UInt64.le_iff_toNat_le, UInt64.toNat_max]; exact Nat.le_max_left _ _
 
 /-- A slot has at most the most committees of its fork, or one if that is zero.
 
-The committee counts of the configuration must be valid, though only PQ reads them. -/
-theorem getCommitteeCountPerSlot_le (valid : config.CommitteeCountsValid preset)
-    (state : BeaconState preset fork) (epoch : Epoch) (rulesFork : Fork := fork) :
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem getCommitteeCountPerSlot_le {rulesFork : Fork}
+    (valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset)
+    (state : BeaconState preset fork) (epoch : Epoch) :
     getCommitteeCountPerSlot config state epoch rulesFork ≤
       max 1 (maxCommitteesPerSlot preset rulesFork) := by
   simp only [getCommitteeCountPerSlot, committeeCountOf, maxCommitteesPerSlot]
   by_cases pq : .pq ≤ rulesFork
   · simp only [pq, ↓reduceIte]
+    have valid := valid pq
     have most := valid.maxFits
     rcases listed : config.X_COMMITTEE_COUNTS with _ | ⟨first, rest⟩
     · simp only [max, min, UInt64.le_iff_toNat_le] at most ⊢
@@ -929,8 +932,11 @@ Let `n` be the number of validators and `c` the most committees of a slot at the
 
 It needs `(n + 1) * (c + 1) * SLOTS_PER_EPOCH` below `2^64`.
 
-The committee counts of the configuration must be valid, though only PQ reads them. -/
-theorem committeeCount_fits (valid : config.CommitteeCountsValid preset) {rulesFork : Fork}
+From PQ an empty registry can have several committees a slot, so the bound adds one validator.
+
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem committeeCount_fits {rulesFork : Fork}
+    (valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset)
     {state : BeaconState preset fork} (epoch : Epoch)
     (committeeRoom : (state.validators.data.size + 1) *
       ((maxCommitteesPerSlot preset rulesFork).toNat + 1) * preset.SLOTS_PER_EPOCH.toNat < 2 ^ 64) :
@@ -940,7 +946,7 @@ theorem committeeCount_fits (valid : config.CommitteeCountsValid preset) {rulesF
         ((getCommitteeCountPerSlot config state epoch rulesFork).toNat *
           preset.SLOTS_PER_EPOCH.toNat) < 2 ^ 64 := by
   have perSlotMax :=
-    UInt64.le_iff_toNat_le.mp (getCommitteeCountPerSlot_le valid state epoch rulesFork)
+    UInt64.le_iff_toNat_le.mp (getCommitteeCountPerSlot_le valid state epoch)
   have lengthLe := length_getActiveValidatorIndices_le state epoch
   simp only [UInt64.toNat_max] at perSlotMax
   have one : (1 : UInt64).toNat = 1 := rfl
@@ -1200,8 +1206,9 @@ theorem beaconCommitteeOf_ok_of_lt {slot : Slot} {index : CommitteeIndex} {perSl
 
 /-- A beacon committee whose index is below the count of its slot is cut, when its bounds fit.
 
-The committee counts of the configuration must be valid, though only PQ reads them. -/
-theorem getBeaconCommittee_exists (valid : config.CommitteeCountsValid preset) {rulesFork : Fork}
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem getBeaconCommittee_exists {rulesFork : Fork}
+    (valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset)
     {state : BeaconState preset fork} {slot : Slot} {index : CommitteeIndex}
     (seedRoom : (computeEpochAtSlot preset slot).toNat +
       preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64)
@@ -1223,8 +1230,9 @@ theorem getBeaconCommittee_exists (valid : config.CommitteeCountsValid preset) {
 
 /-- Every committee of a slot has a value, when the bounds of a single committee fit.
 
-The committee counts of the configuration must be valid, though only PQ reads them. -/
-theorem getBeaconCommittees_exists (valid : config.CommitteeCountsValid preset) {rulesFork : Fork}
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem getBeaconCommittees_exists {rulesFork : Fork}
+    (valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset)
     {state : BeaconState preset fork} {slot : Slot}
     (seedRoom : (computeEpochAtSlot preset slot).toNat +
       preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat < 2 ^ 64)
@@ -1452,9 +1460,9 @@ theorem getBeaconCommittees_nodup {state : BeaconState preset fork}
 
 The committee has a slot of the epoch and an index below the committees of a slot.
 
-The committee counts of the configuration must be valid, though only PQ reads them. -/
-theorem exists_mem_getBeaconCommittee (valid : config.CommitteeCountsValid preset)
-    {rulesFork : Fork}
+From the PQ rules on, the committee counts of the configuration must be valid. -/
+theorem exists_mem_getBeaconCommittee {rulesFork : Fork}
+    (valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset)
     {state : BeaconState preset fork} {epoch : Epoch}
     -- The checked read of the active indices of the epoch must succeed.
     (indicesFit : getActiveValidatorIndicesChecked state epoch =
@@ -1479,7 +1487,7 @@ theorem exists_mem_getBeaconCommittee (valid : config.CommitteeCountsValid prese
   have lengthPos : 0 < preset.SLOTS_PER_EPOCH.toNat :=
     Nat.pos_of_ne_zero fun zero => positive (UInt64.toNat_inj.mp (by simpa using zero))
   have perPos : 0 < (getCommitteeCountPerSlot config state epoch rulesFork).toNat :=
-    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot valid state epoch rulesFork)
+    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot valid state epoch)
   have countFits :
       (getCommitteeCountPerSlot config state epoch rulesFork).toNat * preset.SLOTS_PER_EPOCH.toNat <
         2 ^ 64 :=
@@ -1621,7 +1629,8 @@ theorem slotCommitteeMembers_eq (valid : config.CommitteeCountsValid preset)
           return members ++ (← getBeaconCommittee config state slot index.toUInt64))
         #[] :=
   slotCommitteeMembers_eq_of_pos state slot
-    (UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot valid _ _))
+    (UInt64.le_iff_toNat_le.mp
+      (one_le_getCommitteeCountPerSlot (rulesFork := fork) (fun _ => valid) _ _))
 
 /-- A validator is among the members of a slot exactly when a beacon committee of it holds it. -/
 theorem mem_slotCommitteeMembers {state : BeaconState preset fork} {slot : Slot}

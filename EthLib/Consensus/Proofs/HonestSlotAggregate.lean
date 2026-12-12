@@ -551,7 +551,7 @@ theorem toNat_getCommitteeCountPerSlot_le (valid : config.CommitteeCountsValid p
     (positive : 0 < maxCommitteesPerSlot preset fork) :
     (getCommitteeCountPerSlot config state epoch).toNat ≤
       (maxCommitteesPerSlot preset fork).toNat := by
-  have bounded := getCommitteeCountPerSlot_le valid state epoch
+  have bounded := getCommitteeCountPerSlot_le (rulesFork := fork) (fun _ => valid) state epoch
   simp only [max, UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt] at bounded positive ⊢
   split at bounded <;> simp_all
 

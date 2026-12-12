@@ -575,7 +575,7 @@ theorem targetIndices_previous_of_gathered (valid : config.CommitteeCountsValid 
   -- The first committee of the slot has a value, so the seed and the shuffle have one.
   obtain ⟨length, each⟩ := mapM_eq_ok_iff.mp committeesOk
   have countPos : 0 < (getCommitteeCountPerSlot config state (getPreviousEpoch state)).toNat :=
-    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot valid state _)
+    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot (fun _ => valid) state _)
   have firstOk := each 0 (by simpa using countPos)
   simp only [List.getElem_range] at firstOk
   obtain ⟨seed, _, _, seedOk, _, _, firstCommittee⟩ := getBeaconCommittee_ok firstOk
@@ -601,7 +601,7 @@ theorem targetIndices_previous_of_gathered (valid : config.CommitteeCountsValid 
       (UInt64.le_iff_toNat_le.mp (getPreviousEpoch_le state)))) currentFits
   -- The committees of an epoch hold each of its active validators once.
   obtain ⟨slot', position, committee, slotEpoch', positionLt, committeeOk, inCommittee⟩ :=
-    exists_mem_getBeaconCommittee valid indicesFit seedOk
+    exists_mem_getBeaconCommittee (fun _ => valid) indicesFit seedOk
       (fun zero => by rw [zero] at positive; exact absurd positive (by decide)) slotsFit small
       previousShuffleRoom epochActive
   exact List.mem_toFinset.mpr (mem_previousTarget altair started participating epochActive

@@ -399,6 +399,45 @@ theorem signedConflict_of_slashingEvidence {g x z a b : ForkedBeaconState preset
         exact .inr ⟨refLater, first, second⟩
     · exact .inr collides
 
+/-- Before PQ, a slashing that a tail applied gives the key two signed conflicting objects.
+
+Otherwise SHA-256 collides in the signing roots of two runs `left` and `right` from the genesis.
+
+The tail ends before PQ, so each check is a BLS check. -/
+theorem signedConflict_of_slashingEvidence_of_lt_pq {g x z a b : ForkedBeaconState preset}
+    -- The run reaches `x` from a genesis built from deposits.
+    (shared : Run config checks g x) (genesis : Genesis config checks g)
+    -- The key is that of a validator at `x`.
+    {signed : BLSPubkey → ByteArray → Prop} {key : BLSPubkey} {i : Nat} {v : Validator}
+    (found : x.state.validators.data[i]? = some v) (keyEq : v.pubkey = key)
+    -- A tail from `x` that ends before PQ applied a slashing that names the key.
+    (tail : Run config checks x z) (early : z.fork < .pq) (evidence : tail.SlashingEvidence key)
+    -- The accepted aggregate and header checks of the run from genesis are sound for `signed`.
+    (votes : checks.AggregateSoundOn (· ∈ aggregateCalls (shared.append tail)) signed)
+    (headers : checks.VerifySoundOn (· ∈ verifyCalls (shared.append tail)) signed)
+    -- The signings of the tail lie among those of the two runs.
+    {left : Run config checks g a} {right : Run config checks g b}
+    (votesIn : attestationSignings (shared.append tail) ⊆
+      attestationSignings left ∪ attestationSignings right)
+    (headersIn : headerSignings (shared.append tail) ⊆ headerSignings left ∪ headerSignings right) :
+    SignedConflict config g.state.genesisValidatorsRoot x signed (fun _ _ => False) key ∨
+      SigningEvidence left right := by
+  -- The run ends before PQ, so it makes no proof or leanXMSS call.
+  have voteProofs : checks.xmss.AggregateSoundOn
+      (· ∈ xmssAggregateCalls (shared.append tail)) (fun _ _ => False) := fun _ _ call => by
+    simp [xmssAggregateCalls_eq_empty (shared.append tail) early] at call
+  have xmssHeaders : checks.xmss.VerifySoundOn
+      (· ∈ xmssVerifyCalls (shared.append tail)) (fun _ _ => False) := fun _ _ _ call => by
+    simp [xmssVerifyCalls_eq_empty (shared.append tail) early] at call
+  exact signedConflict_of_slashingEvidence shared genesis
+    (shared.pubkeysDistinct genesis
+      (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early))
+    found keyEq tail (fun later => absurd later (Nat.not_le.mpr early)) evidence votes headers
+    voteProofs xmssHeaders
+    (votesIn.trans (Set.union_subset_union (attestationSignings_subset_voteSignings left)
+      (attestationSignings_subset_voteSignings right)))
+    headersIn
+
 /-- **A run slashes a validator only if its key signed two conflicting objects.**
 
 They are two slashable attestation data, or two different headers of one slot and one proposer.
@@ -458,7 +497,7 @@ theorem signedConflict_of_slashed_of_lt_pq {g x a : ForkedBeaconState preset}
     -- The accepted aggregate and header checks of the run from genesis are sound for `signed`.
     --
     -- An accepted check that names the key then carries only objects that the key signed.
-    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {signed : BLSPubkey → ByteArray → Prop}
     (votes : checks.AggregateSoundOn (· ∈ aggregateCalls (shared.append tail)) signed)
     (headers : checks.VerifySoundOn (· ∈ verifyCalls (shared.append tail)) signed)
     -- A validator at `x` has a key that no slashed validator holds at `x`.
@@ -466,26 +505,14 @@ theorem signedConflict_of_slashed_of_lt_pq {g x a : ForkedBeaconState preset}
     -- A slashed validator holds that key at the end of the tail.
     {i : Nat} {v : Validator} (found : x.state.validators.data[i]? = some v)
     (unslashed : ¬ SlashedAt x.state v.pubkey) (slashed : SlashedAt a.state v.pubkey) :
-    SignedConflict config g.state.genesisValidatorsRoot x signed xmssSigned v.pubkey ∨
+    SignedConflict config g.state.genesisValidatorsRoot x signed (fun _ _ => False) v.pubkey ∨
       SigningEvidence (shared.append tail) (shared.append tail) := by
   obtain ⟨w, member, key, flag⟩ := slashed
   rcases tail.slashed_evidence w member flag (.inl early) with before | evidence
   · exact absurd (key ▸ before) unslashed
   · rw [key] at evidence
-    -- The run ends before PQ, so it makes no proof or leanXMSS call.
-    have voteProofs : checks.xmss.AggregateSoundOn
-        (· ∈ xmssAggregateCalls (shared.append tail)) xmssSigned := fun _ _ call => by
-      simp [xmssAggregateCalls_eq_empty (shared.append tail) early] at call
-    have xmssHeaders : checks.xmss.VerifySoundOn
-        (· ∈ xmssVerifyCalls (shared.append tail)) xmssSigned := fun _ _ _ call => by
-      simp [xmssVerifyCalls_eq_empty (shared.append tail) early] at call
-    exact signedConflict_of_slashingEvidence shared genesis
-      (shared.pubkeysDistinct genesis
-        (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early))
-      found rfl tail (fun later => absurd later (Nat.not_le.mpr early)) evidence votes headers
-      voteProofs xmssHeaders
-      ((attestationSignings_subset_voteSignings _).trans Set.subset_union_left)
-      Set.subset_union_left
+    exact signedConflict_of_slashingEvidence_of_lt_pq shared genesis found rfl tail early evidence
+      votes headers Set.subset_union_left Set.subset_union_left
 
 /-- Every accountable key signed two different signing roots of two conflicting objects.
 

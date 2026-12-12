@@ -299,7 +299,7 @@ private theorem duty_of_active {anchor : Store preset} {time : ℕ}
     · exact BeaconState.registryWithinLimit_of_lt (Nat.lt_of_not_le gloas) headState
   obtain ⟨participants, read⟩ := Store.getCommitteesBetweenSlots_exists (first := first) fit
     (Store.blockState_ok_iff.mp headStateOk) within slotOk past
-  have member := Store.mem_getCommitteesBetweenSlots_of_active fit.valid positive read
+  have member := Store.mem_getCommitteesBetweenSlots_of_active (fun _ => fit.valid) positive read
     (Store.blockState_ok_iff.mp headStateOk)
     (by omega) (by rw [← nextNat, ← boundaryNat]; omega) activeAt
   have epochBoundary := computeEpochAtSlot_computeStartSlotAtEpoch

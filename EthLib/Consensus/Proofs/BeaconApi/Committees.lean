@@ -167,7 +167,7 @@ theorem epochCommittees_partition (valid : config.CommitteeCountsValid preset)
   have lengthPos : 0 < preset.SLOTS_PER_EPOCH.toNat :=
     Nat.pos_of_ne_zero fun zero => positive (UInt64.toNat_inj.mp (by simpa using zero))
   have perPos : 0 < (getCommitteeCountPerSlot config state epoch).toNat :=
-    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot valid state epoch)
+    UInt64.le_iff_toNat_le.mp (one_le_getCommitteeCountPerSlot (fun _ => valid) state epoch)
   -- The first committee of the epoch fixes the count and bounds the active validators.
   have firstMem : (epoch * preset.SLOTS_PER_EPOCH + (0 : Nat).toUInt64, (0 : Nat).toUInt64) ∈
       slots.flatMap (fun s =>

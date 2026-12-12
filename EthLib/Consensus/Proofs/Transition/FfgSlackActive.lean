@@ -49,7 +49,7 @@ def activeSetAt {fork : Fork} (state : BeaconState preset fork) (epoch : ℕ) :
 
 The bound is the current epoch of the shared state plus `MAX_SEED_LOOKAHEAD`, capped at `2^64 - 1`.
 
-Each branch is a run of steps of a chain from the shared state, at any fork.
+Each branch is a run of steps of a chain from the shared state.
 
 Neither branch may cross into PQ, whose upgrade exits each unregistered validator. -/
 theorem activeSetAt_eq_of_chainSteps {shared left right : ForkedBeaconState preset}

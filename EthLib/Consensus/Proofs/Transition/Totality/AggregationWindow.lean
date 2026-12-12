@@ -68,7 +68,7 @@ theorem computeAggregationCommittees_ok (valid : config.CommitteeCountsValid pre
   have epochPos : 0 < preset.SLOTS_PER_EPOCH.toNat := by
     refine Nat.pos_of_ne_zero fun zero => perEpoch ?_
     exact UInt64.toNat_inj.mp zero
-  obtain ⟨countFits, activeFits⟩ := committeeCount_fits valid (state := state)
+  obtain ⟨countFits, activeFits⟩ := committeeCount_fits (fun _ => valid) (state := state)
     (computeEpochAtSlot preset slot) committeeRoom
   obtain ⟨seed, seedOk⟩ := getSeed_ok (state := state) (epoch := computeEpochAtSlot preset slot)
     DOMAIN_SELECTION_PROOF seedRoom lookahead
