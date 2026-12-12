@@ -1,4 +1,4 @@
-"""The order of the checks of a transaction against its block, at Prague."""
+"""The order of the checks of a transaction against its block and alone."""
 
 from ethlib.cryptography.keccak import keccak256
 from ethlib.cryptography.secp256k1 import address, sign
@@ -66,3 +66,22 @@ def test_block_gas_before_chain() -> None:
     # And with room in the block it passes.
     included = _check_in_block(_fee_market(1, 21_000), 30_000_000)
     assert included.sender == address(KEY)
+
+
+# A frame transaction of EIP-8141 on chain 1.
+# It is the decreasing_keys transaction test of EIP-8250 in tests-bogota-devnet@v2.0.0.
+# Its signature list is removed, as EIP-8141 removes it from the payload at bogota-devnet-3.
+# Its nonce keys exist from the provisional fork, where EthLib places EIP-8250.
+FRAME_TX = bytes.fromhex(
+    "06f601c202018094f6c3a9edc1afa0ad5b720e4d42e1437c43d3b3ffcfce010380c8830186a083061a808080"
+    "ca880de0b6b3a764000080c0"
+)
+
+
+def test_frame_transaction_on_another_chain() -> None:
+    # The chain comes before the static rules, with the error and code of every other type.
+    with raises(
+        transactions.TransactionError, "wrongChainId (expected := 2) (actual := 1)"
+    ) as info:
+        transactions.check("provisional", 2, FRAME_TX)
+    assert info.value.code == 11

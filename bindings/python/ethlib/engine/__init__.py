@@ -271,12 +271,6 @@ def get_client_version(
     return _native.engine_get_client_version(code, name, version, commit, request)
 
 
-def get_inclusion_list(candidates: Sequence[bytes], method: str, params: Params) -> list[str]:
-    """The answer to an `engine_getInclusionListV1` call, from candidates in the node's order."""
-    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    return _native.engine_get_inclusion_list(list(candidates), request)
-
-
 def run_node(
     config: dict[str, Any],
     state: bytes,
@@ -353,7 +347,7 @@ def prepare_execution_payload_gloas(
     # `Any`, because `dict` is invariant in its values.
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """From Gloas: the forkchoice update and payload attributes of a proposer on a store."""
+    """Gloas to PQ: the forkchoice update and payload attributes of a proposer on a store."""
     # The steps take the form of those of `consensus.fork_choice`, which build the store.
     # The head status is 0 for empty, 1 for full and 2 for pending.
     # The finalized block hash is that of the store.
@@ -452,7 +446,7 @@ def finalized_execution_block_hash(
     # `Any`, because `dict` is invariant in its values.
     config: dict[str, Any] | None = None,
 ) -> bytes:
-    """From Bellatrix: the finalized block hash of an update on a store, or ForkChoiceError."""
+    """Bellatrix to PQ: the finalized block hash of an update on a store, or ForkChoiceError."""
     # The steps take the form of those of `consensus.fork_choice`, which build the store.
     return _native.engine_finalized_execution_block_hash(
         name, fork, anchor_state, anchor_block, list(steps), verify, config
@@ -485,7 +479,6 @@ __all__ = [
     "exchange_transition_configuration",
     "exchange_capabilities",
     "get_client_version",
-    "get_inclusion_list",
     "run_node",
     "error_object",
     "WithdrawalEntry",

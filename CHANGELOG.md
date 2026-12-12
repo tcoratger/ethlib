@@ -9,6 +9,11 @@ Not yet released.
 
 ### Proof additions
 
+- In Lean on the PQ branch, from Gloas to Heze, the window update gives the whole state at the end of an epoch.
+  `processEpoch_ptcWindow_cut_of_lt_pq` (new, `Consensus/Proofs/Transition/SyncCommitteeProvenance.lean`) states it, as `processEpoch_ptcWindow_cut` did before the PQ stages.
+  From PQ the two stages after the window update change the state, so `processEpoch_ptcWindow_cut` keeps only the slot and the window.
+
+- In Lean on the PQ branch, from Electra, the registry updates give each validator one of five outcomes (`Consensus/Proofs/Transition/RegistryOutcomes.lean`).
 - In Lean, `processSyncCommitteeUpdates_draw` (new, `Consensus/Proofs/Transition/EpochParticipation.lean`) shows that a successful sync committee update in the last epoch of a period stores as the next committee the draw from the state before the update ([#6106](https://github.com/ethereum/EthLib/pull/6106)).
   `getNextSyncCommitteeIndices_eq_of_eq` and `getNextSyncCommittee_eq_of_eq` (new, `Totality/SyncCommittee.lean`) show that two states with the same slot, validators and mixes, at forks on the same side of Electra, draw the same next sync committee.
   `processSyncCommitteeUpdates_boundary` (new) gives the state after the update in the last epoch of a period.
@@ -58,6 +63,59 @@ Not yet released.
   A new exit is no earlier than the activation epoch of the pass, and its withdrawable epoch adds the withdrawal delay.
   Only that bound holds, since the exit queue may already reach past it, from exits before or during the pass.
 
+- In Lean, from Fulu, the custody search for distinct groups returns what a full scan of its fuel finds.
+
+- In Lean on the PQ branch, from Fulu, the custody search for distinct groups returns the first groups of a full scan of its fuel.
+  `Consensus/Proofs/DataAvailability/Custody.lean`: `custodyScan` (new) keeps each group of the IDs `id + i`, for `i < fuel`, at its first occurrence, with wraparound at `2^256`.
+  `collectGroups_eq_custodyScan` (new) states the whole result of the search.
+  It succeeds exactly when the scan finds at least `count` groups, and its error gives the number found.
+  `getCustodyGroups_eq_custodyScan` (new) gives the sorted groups for a count below the number of groups, and `exists_getCustodyGroups_eq_ok_iff` (new) states when the choice of the groups succeeds.
+  `exists_getCustodyColumns_eq_ok_iff` and `getCustodyColumns_eq_error_iff` (new): the custody columns succeed or fail exactly as the choice of the groups does.
+  `Consensus/Proofs/DataAvailability/Sampling.lean`: `exists_getSamplingColumns_eq_ok_iff` and `getSamplingColumns_eq_error_iff` (new) state the same for sampling, at the sampling size.
+
+- In Lean on the PQ branch, KECCAK256 of the range that CALLDATACOPY or CODECOPY just wrote hashes the zero-padded window of the source (`Execution/Proofs/Evm/Instructions/MemoryData.lean`).
+  `keccak256Step_of_copyToMemory` (new): the hash keeps memory, pays only its price, pushes the hash of that window and moves to the next byte.
+  `memoryReadBytes_copyToMemory` (new): after the copy, its range reads as the window of the source, with zeros past its end.
+
+- In Lean on the PQ branch, KECCAK256 of the range that CALLDATACOPY or CODECOPY wrote, on the memory the copy left, hashes the zero-padded window of the source (`Execution/Proofs/Evm/Instructions/MemoryData.lean`).
+  `keccak256Step_of_copyToMemory` (new) states the step in full: it pays only its price, pushes the hash of that window, keeps memory and moves to the next byte.
+  It needs a size of memory that is a multiple of 32 before the copy.
+  `memoryReadBytes_copyToMemory` (new): after the copy, its range reads as the window of the source, with zeros past its end, under the same condition.
+  `extendMemory_copyToMemory` (new): after the copy, a read of the same range grows nothing.
+  `Execution/Proofs/Evm/Instructions/StackOnly.lean`: `keccak256Step_of_extendMemory_eq_zero` (new) states that KECCAK256 on a range that needs no growth pays only its price and keeps memory.
+  `extendMemory_of_le` moves to `Execution/Proofs/Evm/Gas/Memory.lean`; see the changes that break callers.
+
+- In Lean on the PQ branch, the penalties that a validator cannot pay in epoch rewards and penalties have a closed form (`Consensus/Proofs/Transition/EpochRewards.lean`).
+  `applyRewardPenaltyNat` (new): one step on a natural balance, which adds the reward and subtracts the penalty, stopping at zero.
+  `unpaidPenalty` (new) sums, over a list of rewards and penalties, the part of each penalty above the balance plus its reward.
+  `unpaidPenalty_eq_max_prefix` (new): that total is the largest amount by which the penalties of a prefix exceed the start balance plus its rewards.
+  `unpaidPenalty_balance` (new): the final balance plus the penalties is the start balance plus the rewards plus that total.
+  `unpaidPenalty_eq_zero_of_sum_le` (new): that total is zero when the start balance covers every penalty.
+  `toNat_foldlM_addChecked_saturatingSub` (new): a successful checked run over delta sets ends at the natural run.
+  `foldlM_applyAllDeltas_balance_unpaid` (new): when a list of delta sets applies, each balance in the registry obeys that equation.
+  `processRewardsAndPenalties_balance_unpaid_of_altair` and `processRewardsAndPenalties_balance_unpaid_of_lt_altair` (new) state that equation for a successful step after the first epoch.
+  From Altair it applies the deltas of each flag, then the inactivity deltas, and each stops at zero; before Altair one summed pair applies once.
+
+- In Lean on the PQ branch, from Altair to Heze, the sync aggregate step run again on its own result repeats its reward fold.
+  `Consensus/Proofs/Transition/SyncAggregate.lean`: `processSyncAggregate_replay` (new) states that the second run is the reward fold of the first, with its reward, share, members and proposer, on the result.
+  `SyncAggregateRun.members_ne_nil` (new): the members of a successful step, each paired with its bit, are not empty, since the reward divides by its size.
+  `Consensus/Proofs/Transition/BlockRewards.lean`: `processSyncAggregate_replay_ne` (new) shows that, with a positive reward and every member signed, the second run does not return its input.
+
+- In Lean on the PQ branch, the reveal handler admits the payload envelope of an honest builder for a fresh block exactly when five checks pass (`Consensus/Proofs/ForkChoice/HonestPayloadEnvelope.lean`).
+  `Store.onExecutionPayloadEnvelope_ok_iff_of_honest_pq` (new): the bid and the envelope come from one payload, and the envelope is signed with leanXMSS from the state stored after the block.
+  The reveal may reach any store that holds that state.
+  It is admitted exactly when five checks pass: the data check, the block's slot, the slot's time, the root of the expected withdrawals, and acceptance by the execution layer.
+  The theorem assumes that the supplied leanXMSS check accepts the signatures of the chosen secret key and leaf.
+  `Consensus/Proofs/ForkChoice/Handlers.lean`: `Store.validateParentPayload_of_onExecutionPayloadEnvelope` (new) states that after an accepted envelope, a child of its block at the same fork passes the parent payload check.
+
+- In Lean on the PQ branch, aligned 32-byte loads determine a buffer exactly when they cover it (`Execution/Proofs/Evm/Instructions/MemoryData.lean`).
+  `loadWord_aligned_determine_iff` (new): the loads at offsets `32 * i`, for `i < m`, fix every buffer of `n` bytes exactly when `wordCount n ≤ m`.
+  `loadWord_aligned_eq_append_zeros` (new): when they cover the buffer, their big-endian bytes are the buffer followed by zeros.
+  `calldataloadStep_cons_nat` (new): with one counter of gas, CALLDATALOAD fails out of gas below 3.
+  Otherwise it replaces its offset with the word of call data there.
+  `Execution/Proofs/Evm/Machine/Memory.lean`: `bufferRead_of_size_le` and `bufferRead_eq_append_zeros` (new) state that a read past the end of a buffer gives zeros.
+
+- In Lean on the PQ branch, the two counts of the gas of a block, by EIP-7778 and EIP-8037, get exact forms.
 - In Lean, a run applies at most one block per slot (port of PQ branch commits whose lemmas are generic).
   `Run.contains_same_or_before` (new, `Consensus/Proofs/Transition/Trace.lean`) shows that two steps of a run are one step, or one comes strictly before the other, with a run from the end of the earlier step to the start of the later one.
   `Run.block_same_or_slot_lt` (new, `Consensus/Proofs/Transition/ChainRoots.lean`) shows that two block steps of a run start at one state with one signed block, or come in that order with the lower slot first.
@@ -116,6 +174,477 @@ Not yet released.
   `BlockGas.sum_gasUsed_eq_gasUsed_sum_iff` (new): there is no excess exactly when one count leads in every part.
   `BlockGas.gasUsed_eq_execution_add` and `BlockGas.gasUsed_eq_state_add` (new) split the larger count of one part.
 
+- In Lean on the PQ branch, the expiry of the preregistrations before a validator deposit changes its outcome exactly when an expired record would reject it (`Consensus/Proofs/Transition/PreregistrationContracts.lean`).
+  The comparison needs at most one record per key.
+  `usePreregistration_processPreregistrationExpiry_of_lt`: a deposit meets a live record the same way in both orders.
+  `usePreregistration_processPreregistrationExpiry_of_le`: once the expiry removes the only record of the key, the deposit passes and changes no record.
+  `usePreregistration_processPreregistrationExpiry_ne_iff`: with at most one record per key, the two orders differ exactly when the record has expired and rejects the deposit.
+
+- In Lean on the PQ branch, LOG0 to LOG4 get their step behavior from their stack operands, for any gas meter, in `Execution/Proofs/Evm/Instructions/LogData.lean`.
+  `logStep_cons`: with the offset, the size and the topic words on the stack, LOGn pays for the log and the growth of memory.
+  Then it fails in a static frame, and otherwise pops them and appends one log.
+  `logStep_of_charge_eq_error`: a charge that fails makes LOGn fail with its error, even in a static frame.
+  `logStep_of_gas_lt` and `logStep_of_gasLeft_lt`: with one counter of gas, and with the meter of Glamsterdam, LOGn fails out of gas below its price.
+  That price is 375, 8 for each byte of data, 375 for each topic, and the growth of memory.
+  `logStep_of_isStatic`: once paid, LOGn in a static frame fails as a write in a static context.
+  `logStep_of_length_lt`: LOGn on a stack of fewer than `n + 2` words fails with a stack underflow.
+
+- In Lean on the PQ branch, from eth/70, a node keeps receipts that arrive in several parts cut short exactly when there is no part, or the last list it holds passes.
+  `Execution/Proofs/Network/Receipts.lean`: `checkPartialReceipts_of_prefix` (new) states that the checks of EIP-7975 pass for every prefix of a list that passes them.
+  `receiveHeldParts` (new) runs the receiver over parts cut short, each asked from the index after the held receipts, and `ReceiptsProgress.held?` (new) reads what a step holds.
+  `receiveHeldParts_eq_some_iff` (new): the node keeps every part exactly when there is no part, or the last list it holds has fewer receipts than gas limits and passes the checks.
+  `Execution/Proofs/Network/ReceiptBinding.lean`: `receiveHeldParts_receiveReceiptsPart_iff_of_stateTransitionWith` (new) states when such parts, then a last part with the flag clear, complete the wire forms of the receipts of a block that passes its transition.
+
+- In Lean on the PQ branch, two builder PQ registration requests in a row cannot swap the different PQ data of any two builder registrations (`Consensus/Proofs/Transition/PqRegistrations.lean`).
+  `processBuilderPqRegistrationRequest_exists_getElem?_eq`: one request changes the registration at one position at most, to PQ data that no registration held before.
+  `processBuilderPqRegistrationRequest_twice_not_swap` derives the result from it.
+  `processBuilderPqRegistrationRequest_thrice_swap`: three requests can swap the data of two builders through a third value, so the bound is sharp.
+
+- In Lean on the PQ branch, the withdrawal step gets the exact conditions of its outcomes, and the sum of the balances after the expected withdrawals.
+  `Consensus/Proofs/Transition/Withdrawals.lean`: `processWithdrawals_eq_ok_iff_of_lt` and `processWithdrawals_eq_error_iff_of_lt` state, before Gloas, when the step passes and which check fails first, with the first difference of a wrong payload.
+  `processWithdrawals_eq_ok_iff_of_le` and `processWithdrawals_eq_error_iff_of_le` state, from Gloas, that a parent without its payload keeps the state, and that otherwise the step passes or fails as the expected withdrawals do.
+  `Consensus/Proofs/Transition/Operations.lean`: `balanceSum_applyExpectedWithdrawals` shows that the expected withdrawals lower the sum of the balances by their amounts.
+  From Gloas a withdrawal of a builder counts zero there, since it lowers the balance of its builder.
+  `Consensus/Proofs/Transition/HelperReads.lean`: `getElem?_firstDifference_ne` shows that, under a lawful equality, two different arrays differ at their first difference, where an entry may be missing.
+
+- In Lean on the PQ branch, the transient storage instructions of EIP-1153 get their step behavior, in `Execution/Proofs/Evm/Instructions/TransientStorage.lean`.
+  `tstoreStep_cons`: TSTORE with a key and a value pays, then fails in a static frame, else writes.
+  `tloadStep_of_charge_eq_error` and `tstoreStep_of_charge_eq_error`: for any meter, a charge that fails makes the step fail with its error, TSTORE even in a static frame.
+  `tloadStep_of_gas_lt` and `tstoreStep_of_gas_lt`: with one counter of gas, both fail out of gas below 100 gas.
+  `tstoreStep_of_isStatic`: once paid, TSTORE in a static frame fails as a write in a static context.
+  `tloadStep_stack` and `tstoreStep_state`: the stack after TLOAD, and the state after TSTORE.
+  `tloadStep_stack_of_tstoreStep`: a TLOAD of the same key by the same account, on the state TSTORE left, reads the stored word.
+  `tstoreStep_reads` and `tstoreStep_getTransientStorage_of_ne`: TSTORE keeps the account and storage read sets, and every other transient word.
+
+- In Lean on the PQ branch, withdrawal requests raise the pending partial withdrawals of a validator only within its balance above `MIN_ACTIVATION_BALANCE`.
+  `Consensus/Proofs/Transition/Requests.lean`: `foldlM_processWithdrawalRequest_pendingPartialWithdrawalTotal` states that a run of withdrawal requests keeps the balance of a validator and never lowers its pending total.
+  When the run raises that total, the total plus `MIN_ACTIVATION_BALANCE` fits in the balance.
+  `pendingPartialWithdrawalTotal` (new) is that total in natural numbers.
+  `requestPartialWithdrawal_cases` (new) states that a partial withdrawal leaves the state or appends one entry.
+  The entry withdraws the lesser of the excess balance and the amount requested.
+  `canRequest_eq_ok_true_iff`, `withdrawalRequest_cases_owed` and `pendingPartialWithdrawals_initiateValidatorExit` are new; `isActiveValidator_of_canRequest` and `withdrawalRequest_cases` now follow from the first two.
+
+- In Lean on the PQ branch, a failed queueing of a consolidation is characterized, from Electra.
+  `queueConsolidation_eq_error_iff` (`Consensus/Proofs/Transition/Requests.lean`) gives the first of its four checked steps to fail, with the results of the steps before it.
+
+- In Lean on the PQ branch, the tips of an EIP-8141 frame transaction at one unit of gas and at a gas cap give every tip up to the cap.
+  The escrow must cover the fee at the base fees for that cap.
+  The tip is the smaller of the tip at one unit of gas times the gas used, and the tip at the cap plus the base fee on the unused gas.
+  `frameDisbursement_priorityFee_eq_min_endpoints` (`Execution/Proofs/Transactions/FrameFees.lean`) is new.
+
+- In Lean on the PQ branch, the balance mutators get composition laws, in `Consensus/Proofs/Mutators.lean`.
+  `decreaseBalance_of_increaseBalance`: a successful raise of a balance, then a lowering by the same amount, restores the state.
+  `increaseBalance_of_decreaseBalance`: after a lowering, a raise by the same amount always succeeds, and the balance becomes the larger of the original balance and the amount.
+  `increaseBalance_eq_ok_self_iff_of_decreaseBalance`: that raise restores the state exactly when the amount is at most the original balance.
+  `increaseBalance_comm` and `decreaseBalance_comm`: two successful raises, or two lowerings, give the same state in the other order, at any two indices.
+
+- In Lean on the PQ branch, the receipts that the eth protocol completes for a block are bound to the receipts that the block executes, from eth/69.
+  `Execution/Proofs/Network/ReceiptBinding.lean` (new): `map_toConsensus_of_stateTransitionWith` gives the wire form of each receipt of a block that passes its transition.
+  `receiveReceiptsPart_of_stateTransitionWith` completes those forms against the receipts root of the header, when they arrive in parts that continue what the node holds.
+  `receiveReceiptsPart_bytes_of_stateTransitionWith` shows that any completed list has the bytes of the block's receipts, or names a Keccak-256 collision.
+  `receiveReceiptsPart_binding_of_stateTransitionWith` shows that a completed list with types below `0xc0` is those forms, or names a Keccak-256 collision.
+  `Execution/Proofs/Blocks/Transition.lean`: `stateTransitionWith_eq_ok`, `receiptsRoot_of_runBody`, `applyTransactions_receipts_type_lt` and `applyTransactions_receipts_isFrame` are new.
+  `outputRoots_receipts` and `outputChecks_receipts` move there from `Execution/Proofs/Rpc/Raw.lean`, where they were private, and become public.
+  `Execution/Proofs/Network/Receipts.lean`: `WireReceipt.map_toConsensus_filterMap_ofConsensus`, `eq_of_consensusOfItem_eq_ok` and `receiptsMatch_eq_true_iff_of_mapM` are new.
+
+- In Lean on the PQ branch, more consensus rules get their contract (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Consensus/Proofs/ValidatorClientContracts.lean` (new): a slashing limit raised over some records is the greatest of the limit and their slots, sources or targets, the limits of a key over one entry, when a builder entry serves a slot, and the forked state as a value with its fork.
+  `Consensus/Proofs/AggregationCommitteeContracts.lean`: the bytes that the seed of an aggregation committee and the seed of each draw hash.
+  `Consensus/Proofs/DataAvailability/PartialSidecarSize.lean`: the largest size of a partial sidecar is the greatest serialized size of one within the largest blob limit, as one statement.
+  `Consensus/Proofs/Transition/StarkContracts.lean`: an attestation that names no committee has no statement, and reads no shuffle.
+  `discard_ok_iff` (`Base/Proofs/Except.lean`) and `initializeAggregationCommitteeWindow_eq_ok_iff_entries` (`Consensus/Proofs/AggregationCommittee.lean`) are new.
+
+- In Lean on the PQ branch, the aggregation committees, their window in the state and the STARK rules get their contracts, in three new leaf files (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Consensus/Proofs/AggregationCommitteeContracts.lean`: the draws of an aggregation committee as picks in order, each the balance-weighted pick among the members not yet picked, and the committees of a slot, one per beacon committee.
+  `Consensus/Proofs/AggregationWindowContracts.lean`: the position of a slot in a window of committees, which exists exactly for the epochs the window holds when it fits 64 bits; the window when it first appears and when it moves; and a slot keeps its committees while the window moves with the epoch.
+  `Consensus/Proofs/Transition/StarkContracts.lean`: the keys and messages of the statements that an attestation, a block and an aggregate hand to the STARK check or prover, and when the check of a block passes.
+  `Consensus/Proofs/DataAvailability/PartialSidecarSize.lean`: the bound on a serialized partial sidecar now also takes the largest blob limit.
+
+- In Lean on the PQ branch, nine more consensus rules get their contract, mostly in two new leaf files (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Consensus/Proofs/Transition/UpgradePq/Contract.lean`: the fields of the upgrade to PQ from the Heze state and the computed parts; the fields that the Heze state alone gives form a parent structure of the upgrade contract; a migrated validator stated through the last registration of its index.
+  `Consensus/Proofs/Transition/PqRegistrationContracts.lean`: at Heze, one PQ registration request of a validator or a builder, and the PQ registration requests of a payload as two folds, with the exact condition of failure; before Heze they change nothing.
+  `Consensus/Proofs/DataAvailability/PartialSidecarSize.lean`: from Gloas, a serialized partial sidecar within the blob limit of an epoch never exceeds the largest size that the spec computes, and a sidecar that covers the largest blob limit reaches it.
+  `Consensus/Proofs/HonestPqContracts.lean`: the leaves, nodes and node hash of the VRF tree of a seed, and when a node has a value.
+  `Consensus/Proofs/DepositTreeParts.lean`: the root of a deposit snapshot, accepted exactly when its count and roots fit the tree.
+
+- In Lean on the PQ branch, sixteen more consensus rules get their contract, and the builders of the upgrade to PQ get a full one, mostly in four new leaf files (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  Three claims use existing theorems: the VRF root of a seed, a builder registration removed from PQ, and the preregistration requests before PQ.
+  `Consensus/Proofs/Transition/UpgradePq/Contract.lean`: the upgrade of a Heze state to PQ, field by field, with the conditions under which it succeeds, and the builders it computes.
+  `Consensus/Proofs/Transition/PreregistrationContracts.lean`: the expiry of the preregistrations, a validator or builder deposit that meets one, and the preregistration requests of a payload in closed form.
+  `Consensus/Proofs/Transition/PqRegistrationRemovals.lean`: the swap-remove of a list, the removal of a PQ registration of a validator or builder, the PQ registration requests of a payload from PQ, and the count of the requests that PQ adds.
+  `Consensus/Proofs/HonestPqContracts.lean`: the VRF reveal of a slot entry by entry, the bytes that a VRF secret and the legacy keys hash, and the leanXMSS signatures that an aggregator collects.
+
+- In Lean on the PQ branch, twelve more consensus rules get their contract, in three new leaf files (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Consensus/Proofs/BuilderReads.lean`: the BLS signatures of a payload envelope and of proposer preferences, down to the domain and the signer, and the leanXMSS key that a builder gets from its BLS key.
+  `Consensus/Proofs/PeerTables.lean`: the forks at which the chunks of a request protocol may carry a digest, the first of them and the fork that removes the protocol, the fork entry of a bootnode record, and when a node writes the Fulu entries of its record.
+  `Consensus/Proofs/DepositTreeParts.lean`: a push into the deposit tree, the siblings of the climb of a snapshot, the snapshot made from finalized roots and its own root check, and the genesis deposit root.
+  The estimate of the votes for the current target now states its counted validators as a plain filter of the active ones.
+
+- In Lean on the PQ branch, sixteen more consensus rules get their contract, in four new leaf files (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Consensus/Proofs/ForkChoice/VoteOrder.lean`: the grouped votes and the tally of the fork choice in full, with the order of the grouped nodes and the first failure, and the test of a terminal block of proof of work.
+  `Consensus/Proofs/ForkChoice/FastConfirmation/TargetScore.lean`: a sum of balances of the fast confirmation rule, and the estimate of the votes for the current target.
+  `Consensus/Proofs/DataAvailability/ColumnReads.lean`: the limit of a request for column sidecars, the row of a blob in the matrix, the build of the column sidecars of a block and from one of its sidecars, and the versioned hash of a commitment.
+  `Consensus/Proofs/ReqResp/ResponseReads.lean`: what a response check reads from a block, a blob or column sidecar and a payload envelope, the ancestry of the blocks of a response by head, and the fork of each status version.
+
+- In Lean on the PQ branch, twenty-one more consensus rules get their contract, and three more get a theorem, in seven new leaf files (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Consensus/Proofs/ForkChoice/VoteGroups.lean`: the sums and the failure of the grouped votes of the fork choice, and the slots left before a tick.
+  `Consensus/Proofs/Transition/HelperReads.lean`: a list carried across an upgrade, the search of the deposit queue for a pending validator, the first difference of two arrays, and the hysteresis band of an effective balance.
+  `Consensus/Proofs/Gossip/ClockReads.lean`: the gossip tests of a range of slots and of an epoch, the signing root at an epoch, the subnet parameters before and from PQ, and the names of the subnet topics.
+  `Consensus/Proofs/Gossip/PayloadGasLimits.lean`: each step of the walk that bounds the gas limit of a payload, the gas limit kept for a payload hash or held by a block before Gloas, and whether a block is pending optimistic.
+  `Consensus/Proofs/ProposerSlots.lean`: the proposers of an epoch with the seed of each slot, the start of the Eth1 voting period, and the test of an Eth1 candidate block.
+  `Consensus/Proofs/Transition/PayloadCounts.lean`: the count of PQ registrations of a payload, and the blob limit of a block at each fork.
+  `Consensus/Proofs/SyncDeadlines.lean`: the deadlines of a sync committee message and contribution, and whole seconds of a time.
+
+- In Lean on the PQ branch, nineteen more consensus rules get their contract, in four new leaf files (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Consensus/Proofs/ForkChoice/StoreReads.lean`: the check of an attester slashing in the fork choice, the votes of the payload committee and the timeliness of a block as the store records them, the payload status of a parent, and whether the proposer shuffling of a slot is fixed.
+  `Consensus/Proofs/EpochAccounting.lean`: the churn that activations and exits share, the activation queue test before and from Electra, the byte of a participation flag, the reward of a newly set flag, the attesting balance, the shift of the justification bits, and justification and finalization at every fork.
+  `Consensus/Proofs/CommitteeReads.lean`: the count of committees in a slot under the rules before and from PQ, the members of a slot, and the indexed form of an attestation; `drawAggregators_succ_eq_ok_iff` also states one step of the draw of an aggregation committee, with its seed.
+  `Consensus/Proofs/Credentials.lean`: the largest effective balance of a validator; `isCompoundingWithdrawalCredential_iff` moves there from `Consensus/Proofs/Transition/PqDepositLifecycle.lean`.
+  `aggregateSignaturesOutcome_eq_accept_iff_of_pq` and `validateAggregateInCommittee_eq_accept_iff_of_pq` (`Consensus/Proofs/Gossip/Pq.lean`) now follow from the forms with no value assumed computed.
+
+- In Lean on the PQ branch, an aggregate is characterized on its topic at PQ, with no value assumed computed (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `aggregateSignaturesOutcome_eq_accept_iff_exists_of_pq` and `validateAggregateInCommittee_eq_accept_iff_exists_of_pq` (`Consensus/Proofs/Gossip/Pq.lean`): an accept holds exactly when every value that the checks compute is computed and passes.
+  `validateAggregateAndProof_eq_accept_iff_of_electra` (`Consensus/Proofs/Gossip/Attestation.lean`) and `validateAggregateAndProof_eq_accept_iff_of_pq`: the index in the data is allowed, the committee bits name one committee, and the aggregate passes in it.
+  `syncCommitteeOfPeriod_eq_some_iff` moves to `Consensus/Proofs/Gossip/SyncCommittee.lean`.
+
+- In Lean on the PQ branch, seven more consensus rules get their contract (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `checkBlockSignature_eq_ok_iff` and `checkStateRoot_eq_ok_iff` (`Consensus/Proofs/Transition/StateTransition.lean`): the two checks of a signed block when its result is validated.
+  `pqKey_append`, `pqVrfRoot_append` and `pqKey_append_pqVrfRoot` (`Consensus/Proofs/Transition/PqRegistrations.lean`): the PQ data of a validator is its PQ key, then its VRF root.
+  `computePendingDeposits_getElem` (`Consensus/Proofs/Transition/UpgradePq/DepositKeys.lean`), `isCompoundingWithdrawalCredential_iff` and `isAssignedToSyncCommittee_of_pq`.
+  `coverage/characterizes.txt` claims these, and the existing contracts of `computeBuilders`, `isAggregatorOf`, `shouldBroadcastAggregate` and `syncCommitteeOfPeriod`.
+
+- In Lean on the PQ branch, the gossip rules of PQ are characterized (`Consensus/Proofs/Gossip/Pq.lean`, new; part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Config.gossipTopics_of_pq` lists the ten kinds of topics of PQ, and `Config.removed_not_mem_gossipTopics_of_pq` excludes the exits, the sync committee, the credential changes, the light client updates and the blob sidecars.
+  `aggregateSignaturesOutcome_of_pq` and `aggregateSignaturesOutcome_eq_accept_iff_of_pq` give the checks of an aggregate at PQ: its aggregator is in the aggregation committee, its leanXMSS signature verifies, and its proof verifies, under the checks given, for its statements.
+  `validateAggregateInCommittee_eq_accept_iff_of_pq` gives every condition under which an aggregate in a given committee passes the checks of the aggregate topic at PQ.
+  `syncCommitteeOfPeriod_of_pq` and `syncCommitteeOfPeriod_eq_some_iff` say which sync committee a state holds: none from PQ, the current and the next one before.
+
+- In Lean on the PQ branch, each leanXMSS signature of an honest validator or builder is exactly the signature of its signing root at the leaf given (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `xmssSignAtEpoch_eq_ok_iff` (`Consensus/Proofs/HonestValidator.lean`), and `get*XmssSignature_eq_ok_iff` for blocks, attestations, aggregates, payload attestations and preferences (`Consensus/Proofs/XmssLeaves.lean`) and for bids and envelopes (`Consensus/Proofs/HonestBuilder.lean`).
+  The `_signsAt` theorems are now their forward directions; `coverage/characterizes.txt` claims the new theorems.
+
+- In Lean on the PQ branch, the preregistration requests are characterized (`Consensus/Proofs/Transition/Preregistrations.lean`; part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `processValidatorPreregistrationRequest_eq_ok_iff` and `processBuilderPreregistrationRequest_eq_ok_iff`: a request stores a record with its key, its credentials and, for a validator, its VRF root, expiring `PREREGISTRATION_EXPIRY_EPOCHS` after the current epoch, exactly when the list has room and the key has no record, and, for a validator, no validator holds the key and no pending deposit names it, or, for a builder, no builder holds it; a request that fails these checks leaves the state unchanged. The `_eq_error_iff` theorems give the one failure, an expiry epoch past 64 bits; `isPendingXmssKey_iff` reads the pending check.
+  `*_pubkeys_nodup`: each request, each validator or builder deposit that uses a record and the expiry keep at most one record per key.
+  `usePreregistration_eq_none_iff`: a record rejects a deposit request exactly from PQ, when the request's key derives a record's key and its credentials or the first 32 bytes of its signature differ.
+  `applyPendingDeposit_requestPubkey_of_lt_pq` (`Consensus/Proofs/Transition/PqDepositDivergences.lean`) replaces `applyPendingDeposit_hegota_requestPubkey`, at every fork before PQ.
+
+- In Lean on the PQ branch, a run that reaches no frame at an account keeps the transient storage of that account, so from Hegotá ECRECOVER returns nothing for a signer that has not vouched before the run, by EIP-8151 (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `RunReaches.getTransientStorage_eq_of_away`, `RunBurns.getTransientStorage_eq_of_away`, `getTransientStorage_processMessage_of_away` and `getTransientStorage_processCreateMessage_of_away` (`Execution/Proofs/Evm/Call/TransientStorageAway.lean`, new) state it at every reached frame and at the end of a call or a creation.
+  `output_runPrecompile_ecrecover_of_not_isEmpty_of_not_isValidDelegation_of_unvouched` (`Execution/Proofs/Transactions/EcdsaDisabled.lean`): from Hegotá, a call to ECRECOVER gives empty output, also when it halts, for a signer whose code is neither empty nor an indicator of EIP-7702 and whose vouch slot holds 0; `output_runPrecompile_ecrecover_of_isEcdsaDisabledDelegation_of_unvouched` gives it for an indicator of EIP-7851.
+  `output_runPrecompile_ecrecover_of_not_isEmpty_of_not_isValidDelegation_of_runsAway` and `output_runPrecompile_ecrecover_of_isEcdsaDisabledDelegation_of_runsAway` give it for a call sent from a frame of a run that starts with 0 at the slot and reaches no frame at the signer, after the call too.
+
+- In Lean on the PQ branch, after the upgrade to PQ the payload timeliness committee of a slot is the one before, cut to its first members (`Consensus/Proofs/Transition/UpgradePq.lean`).
+  `upgradeToPq_getPtc` (new) states it, with `upgradeToPq_ptcFits` (new) for the size bound; a lookup that fails before fails after, with the same error.
+  `getPtc_of_cutPtcWindow` (new, `Consensus/Proofs/PayloadTimeliness.lean`) gives it for any state that keeps the slot and holds a cut window, and `ptcAttesters_cutPtc` (new) splits the attesters of a committee into those of its cut and those on the dropped seats.
+
+- In Lean on the PQ branch, a validator PQ key moves to another validator once its holder refreshes to a new key (`Consensus/Proofs/Transition/PqRegistrationRefresh.lean`).
+  `processValidatorPqRegistrationRequest_handoff` (new) takes two validators with a registration: the refresh of the first, then the request of the second for the old key, writes both, while the other order skips the second request.
+
+- In Lean on the PQ branch, the head lemmas of the bid topic say when a bid may reorg the head (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `exists_head_of_isBidCompatibleWithHead` and `exists_head_of_validateExecutionPayloadBid_eq_accept` also give, for a bid on the parent of the head, that the head is late or its proposer equivocated, for a head block from Bellatrix on. `Seen.parentGasLimitFor_of_gloas_of_none` (new) gives the walk back through the store from Gloas when no valid envelope has the hash.
+
+- In Lean on the PQ branch, the `eth_session` export is proved to run the eth session at the fork that the schedule activates at the head, one event at a time (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `ethSessionOf_eq_of_activeFork` (`Execution/Proofs/Exports/Network.lean`): at any fork but PQ, the export is `ethOutcomesFrom` (`Execution/Exports/Session.lean`, new), the loop over the events, at that fork.
+  `ethOutcomesFrom_sent`, `ethOutcomesFrom_refused` and `ethOutcomesFrom_received`: each event that decodes, and that the session does not reject, is one step of `sendEth` or `receiveEth` at that fork, and the rest runs from the session after it.
+  `ethSessionOf_eq_error_of_activeFork_eq_none` and `ethSessionOf_eq_error_of_activeFork_eq_pq`: a head that reaches no fork, or that is at PQ, fails with code 0.
+
+- In Lean on the PQ branch, a block and a payload envelope can be held with their fork, the first step of a fork-choice store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  These are new definitions; no caller breaks.
+  `Forked` (`Consensus/Containers/Forked.lean`, new) pairs a value of a type that depends on the fork with its fork, so one map can hold values of several forks; `ForkedBeaconBlock` and `ForkedExecutionPayloadEnvelope` are its instances for blocks and envelopes.
+  `Forked.get?` gives the value at a fork when it is of that fork; `get?_self`, `get?_fork`, `get?_eq_none`, `get?_eq_none_iff`, `isSome_get?_iff` and `get?_eq_some_iff` (`Consensus/Proofs/Containers/Forked.lean`, new) characterize it.
+  The fields that every fork shares read without the fork: `slot`, `proposerIndex`, `parentRoot` and `stateRoot` of a block, and `beaconBlockRoot`, `parentBeaconBlockRoot` and `builderIndex` of an envelope, each with a `_mk` lemma for a value of a known fork.
+  `bidParentBlockHash` and `bidBlockHash` give the hashes of the bid of a block from Gloas, and none before (`bidParentBlockHash_mk`, `bidParentBlockHash_mk_of_lt`, `isSome_bidParentBlockHash_iff`, `bidBlockHash_mk`, `bidBlockHash_mk_of_lt` and `isSome_bidBlockHash_iff`).
+
+- In Lean on the PQ branch, the default code of an EIP-8141 `VERIFY` frame never runs at an account whose key EIP-7851 disabled (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `executeFrame_call_of_ecdsaDisabled` (`Execution/Proofs/Transactions/IndicatorsKept.lean`, new): a frame other than a proof frame, at such an account, succeeds only when its call starts and ends with no error.
+  The default code runs only at an account whose code hash is that of the empty code, and the state reads the empty code under that hash, which is no indicator.
+
+- In Lean on the PQ branch, from Cancun an EIP-7851 indicator once held stays held along a run of blocks, and the key stays disabled (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `HoldsAlong` (`Execution/Proofs/Blocks/IndicatorsKept.lean`, new): a property of the chain before each block of a list and after the last, for every transition that passes, and nothing past a block whose transition fails; `HoldsAlong.imp₂` combines two.
+  `RunOutputsApart` (new) asks `BlockOutputsApart` of each block, on the chain before it.
+  `holdsAlong_indicatorsStored` (at every fork), `holdsAlong_holdsIndicator` and `holdsAlong_ecdsaDisabled` (each block from Cancun) assume `IndicatorsStored` only before the first block.
+
+- In Lean on the PQ branch, the check that ECRECOVER runs from Hegotá empties the output for any signer whose code is neither empty nor an indicator of EIP-7702, unless the signer vouches for the call, by [EIP-8151 at 78597b80](https://github.com/ethereum/EIPs/blob/78597b809ff30dec636687e60885710b3d227972/EIPS/eip-8151.md#modified-ecrecover-behavior).
+  `output_checkSignerCode_of_not_isEmpty_of_not_isValidDelegation` and its `_of_unvouched` variant (`Execution/Proofs/Transactions/EcdsaDisabled.lean`, new) generalize the theorems on an indicator of EIP-7851, which now follow from them; no caller breaks.
+
+- In Lean on the PQ branch, the check that ECRECOVER runs from Hegotá keeps the address that it recovered when the signer vouches for the call, by [EIP-8151 at 78597b80](https://github.com/ethereum/EIPs/blob/78597b809ff30dec636687e60885710b3d227972/EIPS/eip-8151.md#vouched-signatures) (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `output_checkSignerCode_of_vouched` (`Execution/Proofs/Transactions/EcdsaDisabled.lean`, new): with a non-zero word at `vouchSlot` in the transient storage of the signer, and the gas for the access to the signer and its code, the check keeps the output, whatever the code of the signer.
+  It pairs with `output_checkSignerCode_of_isEcdsaDisabledDelegation_of_unvouched`, which gives the empty output for an indicator of EIP-7851 with no vouch.
+
+- In Lean on the PQ branch, a vote of the payload committee in a reachable store never fails on a position past the votes of its block (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.Reachable.onPayloadAttestationMessage_ne_ptcPositionOutOfRange` and `Store.recordPtcVotes_error_of_votesSized` (`Consensus/Proofs/ForkChoice/StoreEntries.lean`): with sized votes, recording a vote fails only without votes for the block.
+  `setPtcVotes_exists_ok_iff` (`Consensus/Proofs/ForkChoice/Handlers.lean`): setting the votes succeeds exactly when each position is within them; `setPtcVotes_eq_error_iff`: it fails exactly with the first position past them.
+  `Store.validatePtcMessage_ne_ptcPositionOutOfRange` (`Consensus/Proofs/ForkChoice/Handlers.lean`): the check of a vote from the wire never fails with that error.
+
+- In Lean on the PQ branch, from PQ a block keeps the votes of the payload committee on every block that the store holds (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `addBlock_votes_of_pq` (`Consensus/Proofs/ForkChoice/Handlers.lean`): the new block gets one empty entry per position of its committee, and no other entry changes; `onBlock_votes_of_pq`: the votes on each known block stay.
+  `onBlock_payloadVerdicts_of_pq` (`Consensus/Proofs/ForkChoice/StoreEntries.lean`): the timeliness and data availability verdicts on each known block stay.
+  `ptcMajority_iff` (`Consensus/Proofs/ForkChoice/PayloadVotes.lean`) reads the threshold at the length of the votes; `setPtcVotes_ok`, `recordPtcVotes_ok`, `SameVotes` and its frame lemmas are new too.
+  `Store.VotesSized` and `Store.Reachable.votesSized` (`StoreEntries.lean`): in a reachable store each vote has one entry per position of the committee at the fork of the store; `ptcCounts_le_of_reachable` (`Consensus/Proofs/BeaconApi/Debug.lean`) uses it.
+
+- In Lean on the PQ branch, every call and creation keeps each code under the hash of an EIP-7851 indicator an indicator (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `indicatorsStored_processMessage` and `indicatorsStored_processCreateMessage` (`Execution/Proofs/Evm/Call/IndicatorsStored.lean`, new) keep `IndicatorsStored`, whether or not the message ends with an error, under `OutputsApart`: no frame of the run outputs a code that collides with an indicator, an assumption on Keccak-256.
+  `IndicatorsStored` and `IndicatorsStored.notEmpty` move from `Execution/Proofs/Transactions/EcdsaDisabledKept.lean` to `Execution/Proofs/State/CodeAvailability.lean`, in the same namespace.
+- In Lean on the PQ branch, from PQ an honest block passes after a parent payload that may carry execution requests (part of [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `processBlock_honestBlock_of_pq_le` (`Consensus/Proofs/HonestBlock.lean`, new) runs the block of honest attestations from PQ, with the parent payload and the withdrawals as assumptions, and flags each honest member of each committee.
+  `stateBeforeOperations_honestBlock_of_pq_le` (`Consensus/Proofs/HonestBlockInput.lean`, new) runs the steps before the operations after such a payload, and keeps what the attestations read of the state after it.
+  `Consensus/Proofs/Transition/ParentRequests.lean` (new): `processParentExecutionPayload_withinBudget` carries the budget across a full parent payload, raised by `blockDepositAmount`.
+  It also keeps the sizes of the flags and of the registry, and no pending payment gains weight.
+  The module also holds `SigningRecordsKept` and `signingRecordsKept_processParentExecutionPayload` (the slashed flag, the VRF root and the leanXMSS key of each validator stay), `exitChurnLimit_le_of_withinBudget` and `settleParentPayment_weight_le`, which was private in `HonestBlockInput.lean`.
+  `stepKeeps_processParentExecutionPayload` (`Consensus/Proofs/Transition/ActiveKept.lean`) gives the activity across the payload.
+  `honestAttestation_eq_of_committees` and `getBlockStatements_eq_of_xmssPubkeys` (`Consensus/Proofs/HonestBlock.lean`) compare two states by their committees, shuffles and leanXMSS keys, not by their registries.
+- In Lean on the PQ branch, leanVM's Keccak-f[1600] and Keccak-256, over which leanXMSS and leanSPHINCS verify as deployed, are those of EthLib.
+  `Cryptography/Proofs/Hash/Keccak/LeanVM.lean` (new): `State.ofLeanVM` and `State.toLeanVM` match leanVM's 25 lanes with the lanes of `State` (`State.equivLeanVM`).
+  `State.ofLeanVM_keccakF1600` and `keccakF1600_eq_toLeanVM` give leanVM's permutation as `keccakF`; `State.ofLeanVM_round` matches each round.
+  `toList_keccak256_eq_digestBytes` gives the bytes of leanVM's Keccak-256 as those of `keccak256`.
+  `HashSignatures.Xmss.verify_eq_verify_keccakF` and `HashSignatures.Sphincs.verify_eq_verify_keccakF` (`Cryptography/Proofs/HashSignatures/Keccak.lean`, new) state each verification as deployed over `keccakF`.
+  `rotl_zero` (`Cryptography/Proofs/Hash/Keccak/Permutation.lean`): a rotation by 0 bits is the identity.
+- In Lean on the PQ branch, the secp256k1 protocol verifier of [EIP-8141 at 8f987970](https://github.com/ethereum/EIPs/blob/8f98797088b5383c6ed99727c44322bf453a813d/EIPS/eip-8141.md#protocol-verifiers) is characterized exactly, and every signature from signing proves its claim (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `secp256k1Verifier_eq_true_iff` (`Execution/Proofs/Evm/Secp256k1Verifier.lean`, new): a proof `v ‖ r ‖ s` is accepted exactly when it has 65 bytes, `v ≤ 1`, `s` is low, ECDSA verifies `(r, s)` under a point whose address is the key, and the point `R` that verification rebuilds is `(r, y)` with `y` of parity `v`.
+  `proveWithProtocolVerifier_secp256k1_of_recover`, `_of_verify` (for every `r` with `p ≤ r + n`, under one of the two ids) and `_of_sign` give the claim once the gas covers 3000.
+  `isLowS_of_secp256k1Verifier` (new) reads the low `s` from an accepted proof, and `proveWithProtocolVerifier_secp256k1_iff` (new, `Execution/Proofs/Transactions/ProofFrame.lean`) states that the claim holds exactly when the gas covers 3000 and the verifier accepts.
+  `Ecdsa.recover_eq_ok_iff_verify` (`Cryptography/Proofs/Secp256k1/Recovery.lean`, new) states recovery as verification that also pins `R`.
+- On the PQ branch, `tests/consensus/pq/` holds the 123 PQ cases of consensus-specs `pq` at 901d0903, up from 19.
+  They add block operations, epoch steps, sanity and random blocks, and gossip of attester slashings.
+  `bindings/python/tests/consensus/test_pq_vectors.py` runs them all.
+  The operation export runs the handlers `voluntary_exit_request`, `validator_preregistration_request` and `builder_preregistration_request` from PQ, and `randao` at every fork.
+  The epoch export runs `preregistration_expiry` from PQ.
+  Gossip validation accepts the fork PQ for the topic `attester_slashing` only.
+- On the PQ branch, `tests/consensus/pq/` also holds the PQ cases of the tests of earlier forks that run at PQ, and a slice of the mainnet cases (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  The minimal preset holds 1,227 cases, up from 123: every case of the block operations, epoch steps, sanity, random, finality, rewards and attester slashing gossip, and the first static SSZ case of each suite of each container.
+  `bindings/python/tests/consensus/test_pq_vectors.py` runs them all, and the whole epoch transition from the files `pre_epoch` to `post_epoch`.
+  The epoch export takes the handler `epoch`, which runs the whole epoch transition.
+  The static SSZ export reads the containers of PQ: the preregistrations, their requests and the voluntary exit request.
+  At PQ it has no sync committee containers, no voluntary exit or change of credentials, no aggregate of payload votes, no PQ registration of Heze and no light client container.
+  The two rewards exports accept the fork PQ.
+- On the PQ branch, the 26 leanSPHINCS verification cases of leanVM at 7784c66c, the commit that the lakefile pins, are pinned in `tests/cryptography/leansphincs/` (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+- On the PQ branch, the Python bindings run leanVM's leanSPHINCS verification, from leanVM's statement package (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `Execution/Exports/LeanSphincs.lean` (new) is the one export that imports leanVM, in a Lake library of its own, `LeanVMExports` (first named `LeanSphincsExports`); `ARCHITECTURE.md` and `scripts/check_layers.py` allow that one export.
+  It defines `ProofVerifiers.leanVM`, which moved there from `Execution/Proofs/Evm/ProtocolVerifiers.lean`, and the new method `leansphincs_verify` (`ethlib.cryptography.leansphincs.verify`), which rejects an input of a wrong length with `BindingError`.
+  The exports `state_transition` and `tx_run` moved there with the same names, and run proof frames with `ProofVerifiers.leanVM` in place of `ProofVerifiers.rejectAll`; `stateTransitionOf` and `runOf` take the checks as their first argument.
+  `leanSphincsVerifyExport_eq`, `leanSphincsVerifyExport_error_of_size`, `stateTransitionExport_eq` and `runExport_eq` (`Execution/Proofs/Evm/ProtocolVerifiers.lean`) tie these exports to leanVM's verification.
+  `bindings/python/tests/leansphincs/test_verify.py` reads the 26 pinned cases, and flips bits of the valid ones.
+  The Engine API methods keep the default checks, since they take no payload from Hegotá (`exists_acceptsFork_iff`, `buildPayload_eq_error_of_hegota_le`); the JSON-RPC export runs leanVM's checks too (below).
+  `scripts/leanvm_deps.py` (new) archives the objects of the other packages that the export reaches, and `setup.py` links that archive with hidden symbols; `scripts/mathlib_cache.py modules` takes Lean files to start from.
+- On the PQ branch, a block whose frame transaction carries a valid leanSPHINCS proof frame runs through `rpc_serve`, and one flipped byte of the proof makes the block fail (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `bindings/python/tests/rpc/test_proof_frames.py` (new) signs the signature hash with secp256k1 for the approval, and takes the leanSPHINCS signature of that hash from a pinned case.
+  `tests/cryptography/leansphincs/sign/` (new) holds that case, which leanVM's Python bindings `py-lean-pq` 0.22.0, built at the pinned leanVM commit, signed; `generate.py` writes it again.
+- On the PQ branch, `ethlib.cryptography.leansphincs` exports `PUBLIC_KEY_LEN`, `MESSAGE_LEN` and `SIGNATURE_LEN`, read from Lean (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  The extension reads them at import from `eth_leansphincs_const_*` (`Execution/Exports/LeanSphincs.lean`).
+  `test_verify.py` reads them, and pins the key and message lengths to 32 and the signature length to the valid cases.
+- On the PQ branch, CI uploads the archive of leanVM's packages as the artifact `ethlib-leanvm-deps`, apart from `ethlib-spec-exports` (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  Only the jobs that link the Python extension download it, and the proof shards no longer do.
+  `scripts/proof_shards.py stage leanvm-deps` stages it.
+- In Lean on the PQ branch, a frame transaction and a transaction delete their marked accounts by one rule ([#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `Execution/Proofs/Transactions/FrameMarks.lean` (new): `processFrameTransaction_deletesMarked` (from Glamsterdam, every marked account was created in the transaction and ends with nonce 0, no code and no storage, keeping the balance it has after the two credits of the fees, `FramePaid`; every other account reads as after those credits), `processFrameTransaction_deletesNone` (from the provisional fork, the state at the end is the state after the credits), and the loop facts `executeFrame_marked`, `markSteps_created`, `markSteps_none` and `processFrameTransaction_eq_ok`.
+  `Execution/Proofs/Transactions/Deletion.lean`: `deleteAccounts_eq_deleteMarkedAccounts`, `runTransaction_deleteMarkedAccounts`, `sameOutside_deleteMarkedAccounts` and `deleteMarkedAccounts_clears`.
+  `FrameMarks.lean` also holds `FramePaid` and `FramePaid.facts`, `MarkSteps`, `LoopMarks`, `loopMarks_start`, `frameSteps_createdLe` and `executeFrame_createdLe`.
+  `DeleteMarked.lean` (new) holds `deleteMarkedAccounts_rel` and `deleteMarkedAccounts_ne_error`; `Deletion.lean` also holds `nonce_deleteMarkedAccounts_le` and `parent_createdAccounts_deleteMarkedAccounts`.
+  `NoninterferenceRun.lean`: `readsLe_deleteMarkedAccounts`, `mem_accountReads_deleteMarkedAccounts`, and `deleteMarkedAccounts_agrees`, which was the private `deleteAccounts_agrees`.
+  `Codes.lean`: `allCodes_deleteMarkedAccounts`; `StorageInvariant.lean`: `getCode_deleteMarkedAccounts`; `Rebuild.lean`: `deleteMarkedAccounts_rebuildEnd`.
+  `FrameNoAccount.lean`: `frameSteps_hasNonceOrCode_fresh`; `FrameNonceLe.lean`: `FrameCreatedFresh` and `frameSteps_createdFresh`; `FrameSteps.lean`: `checkFrameInclusion_createdAccounts`.
+
+- In Lean on the PQ branch, the state transition before PQ does not read the PQ fork epoch ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `Config.withoutPq` (new, `Consensus/Proofs/ForkSchedule.lean`) is the configuration with the upgrade to PQ at the far future epoch; `forkAtEpoch_of_lt_pq` now states its configuration through it.
+  The processing of a slot before its upgrades (`advanceSlot`), a block before PQ and every upgrade run the same under it (`Consensus/Proofs/Transition/WithoutPq.lean`); away from Heze an upgrade is due under it exactly when it is due, and from Heze, with at least two slots per epoch, none is.
+  So `Run.withoutPq` turns a run that ends before PQ into a run under it, and `advanceSlotAcross_withoutPq_of_pq` makes the slot that enters PQ end, under it, at the Heze state that `upgradeToPq` reads.
+  The a priori drift and its guard read no PQ fork epoch (`forkDrift_withoutPq`, `forkGuardAt_withoutPq`, new, `Consensus/Proofs/DirectSafety/AprioriSlotPrefix.lean`).
+  So `stateDrift_le_forkDrift_of_enterPq` bounds the drift of that Heze state by the a priori drift of the window, with the registry room and the window read at the PQ state after the slot; it also gives the path of upgrades of the configuration, one fork after another, from the state after `advanceSlot` to that Heze state.
+- In Lean on the PQ branch, a chain of slots and blocks, and a run of slots, may cross the upgrade to PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `ChainConditions` drops `beforePq`, `ChainHolds` and `RunHolds` (`Consensus/Proofs/Transition/Totality/`) drop their field `beforePq`, and `RunConditions.toChain`, `RunHolds.advanceSlotAcross_exists_ok`, `RunHolds.of_advanceSlotAcross`, `advanceSlotsAcross_exists_ok_of_run` and `processSlotsAcross_exists_ok_of_run` drop `beforePq`.
+  `RunConditions` gains `delays` (the delay for unregistered validators is at least the least withdrawal delay), and `ptcCut` becomes a function too; each is asked only when the run reaches PQ (`PQ_FORK_EPOCH ≤ lastEpoch`).
+  The run and chain theorems that advance slots take `backlogs : SlotBacklogsBounded` (new, `ChainHolds.lean`): at a slot whose upgrades reach PQ, the consolidation backlog of the state before the slot fits (`ConsolidationBacklogBounded`), so the upgrade keeps the order of the queue.
+  It reads that one state, so it does not depend on the budget; `SlotBacklogsBounded.of_lt_pq`, `.of_fork_lt_pq` and `.mainnet` give it for a run that ends before PQ or for the mainnet configuration.
+  `ChainReaches.block` carries it for the slots before each block, and `ChainHolds.of_advanceSlotsAcross`, `ChainHolds.of_stateTransitionAcross` and `slashValidator_total_of_block` take it; `ChainHolds.of_advanceSlotAcross` and `RunHolds.of_advanceSlotAcross` take its form for one slot.
+  `ConsolidationBacklogBounded.of_advanceSlot` (`PendingConsolidations.lean`, new) carries it across a slot.
+  `UpgradesPaid.of_paymentFacts` and `UpgradesPaid.of_run` (`ChainHolds.lean`, new) give `UpgradesPaid` for a run of slots from a state with the facts on the payments, and from the last state of a run from genesis; `upgradeNext_paymentFacts` (`PaymentFactsRun.lean`) is now public.
+  The run and chain theorems that advance slots take `paid : UpgradesPaid` (new, `ChainHolds.lean`): at Heze, each state that the upgrades pass has each valued pending payment name a builder; `UpgradesPaid.of_lt_pq` gives it for a run whose last slot is before PQ, and the facts on the payments that a run from genesis keeps give it at each such state through `ForkedPaymentFacts.paymentsInside`.
+  `ChainHolds.advanceSlotAcross_exists_ok` and `RunHolds.advanceSlotAcross_exists_ok` take its form for one slot.
+  At the crossing, the upgrades keep activity before the current epoch (`activeKept_upgradeNext_before`, new, `Consensus/Proofs/Transition/ActiveKept.lean`), so the validators that the upgrade exits leave at the fork epoch and are charged once, at the end of it.
+  `departedSince_of_activeKept` (`Departures.lean`) asks that activity be kept only before the current epoch.
+  `upgradeNext_supplyPotential_le` and `processUpgrades_supplyPotential_le` (`PotentialUpgrades.lean`) drop their premise before PQ: the upgrade to PQ only lowers exit and withdrawable epochs.
+  `PendingConsolidationsSound.processUpgrades` (`Consensus/Proofs/Transition/PendingConsolidations.lean`) takes, when the upgrades reach PQ, a positive withdrawal delay, the two delays in order and a backlog that fits, in place of `PqUncrossed`.
+  `advanceSlotsAcross_slot` moves from `ChainBlock.lean` to `ChainHolds.lean`, and `UpgradesPass.slot` is new.
+  The attester-slashing lemma `processAttesterSlashing_single_slashed_or_accepted_at` (`Consensus/Proofs/DirectSafety/Includable.lean`) takes `beforePq : x.fork < .pq`, where it read the field.
+  Migration: drop `beforePq`; give `RunConditions` the field `delays` and `ptcCut` as functions of `PQ_FORK_EPOCH ≤ lastEpoch`; pass `UpgradesPaid.of_lt_pq` and `SlotBacklogsBounded.of_lt_pq` where the run ends before PQ; pass `x.fork < .pq` to the attester-slashing lemma.
+
+- In Lean on the PQ branch, a validator slashed at the end of a run at an index was slashed there at its start, or a block of the run carries a slashing that names the index ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `Run.slashed_evidenceAt` (`Consensus/Proofs/DirectSafety/EvidenceAt.lean`, new) reads the flag at the position of the index, so the run may cross the upgrade to PQ, which rewrites every key but keeps each flag; `Run.slashed_evidence` follows keys and stays on one side of PQ.
+  `Step.slashedFlagAt_evidenceAt` is its form for one step.
+  `SlashedFlagsBack` (`Consensus/Proofs/Transition/SlashedFlagsBlock.lean`, new) says that each slashed flag of the second state is set at its position in the first; `SlashedFlagsBack.of_advanceSlotAcross` shows it for a slot step at any fork and across any upgrade.
+  `slashedFlagAt_processBlock` shows that a flag set after a block was set before it, or a proposer slashing or an attester slashing of the block names its position.
+
+- In Lean on the PQ branch, a quorum of a run is read as a set of registry indices, and those indices weigh at least two thirds of the active stake at its state, weighed by index ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `view_quorum_count_indices` (`Consensus/Proofs/AccountablePq/QuorumIndices.lean`) asks for no premise that the run stays on one side of PQ.
+  Its stake floors are weighed by key, so it keeps a genesis built from deposits and the assumption that no two keys of the run derive one legacy key, which turn them into index weight.
+  `JustificationPasses.stake_le_indices` is the count at one state with a floor by index, and reads no key.
+  `registryIndices` keeps the indices of a list that lie in the registry, and `ViewQuorum.indices` reads the indices of a quorum.
+  Two branches that split before PQ can name one validator of the shared registry by two keys, but by one index.
+  `keysAt_eq_image` and `stake_keysAt` show that the keys of a list of indices are the keys at its indices in the registry, of the same weight when the keys are distinct; `ViewQuorum.pubkeysDistinct` gives distinct keys at the state of a quorum.
+
+- In Lean on the PQ branch, accountable safety holds across a split at any fork, either branch crossing PQ, when it is counted by index ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `accountable_safety_across_pq` (`Consensus/Proofs/AccountablePq/AcrossPq.lean`) bounds every set of unslashed active indices of the split state, chosen after one quorum call of each run, by three times the stake of its accountable indices plus the drift by index at two quorum calls, or gives hash evidence.
+  Either branch may cross the upgrade to PQ, and no assumption on keys is made: accountable means attributable, not slashable in protocol, and the votes name one validator only if the BLS checks before PQ, the STARK checks from PQ and the source-address checks of key registrations are sound.
+  `view_pair_index_bound` is the bound for two quorums of the runs or their views; `EnoughIndexStake`, `TerminalView.enoughIndices` and `view_quorum_index_count` give the quorum count under stake floors weighed by index.
+  `counted_indices_recent` (`Consensus/Proofs/DirectSafety/Core.lean`) and `ViewQuorum.indices_subset_recentIndices` show that counted indices are active and unslashed at the state of their count.
+  `indexDriftOn_eq_stateDriftOn` (`Consensus/Proofs/AccountablePq/DriftBridge.lean`) shows that the drift by index equals the drift by key while the keys stay a prefix and are distinct, so nothing changes before PQ; `recentKeys_eq_image` and `boundaryStake_eq_indexBoundaryStake` are its pieces, and `lt_size_of_mem_recentIndices` (`Consensus/Proofs/AccountablePq/IndexDrift.lean`) puts recent indices inside the registry.
+  `QuorumCall.state` (`Consensus/Proofs/DirectSafety/Fields.lean`) is the state that a quorum call caches, and `EitherCall.state` reads it.
+  `accountable_safety_across_pq_apriori` (`Consensus/Proofs/AccountablePq/IndexApriori.lean`) fixes the bound at the split state when the window through one epoch past the right field does not cross PQ, the tails free to cross it later: the unslashed active stake is at most three times its accountable stake plus twice the a priori drift read at the split state, unless SHA-256 collides in a root of the runs or a root is zero.
+  `indexDriftOn_le_of_subset` charges a smaller reference set the stake it lacks against a larger one, which is its gap (`referenceGap`) against the unslashed active indices, `indexDriftOn_le_add` splits the drift by index at any state with a run to the end, on either side of PQ, `SlashedIndex.forward` keeps slashed flags along a run, and `indexDriftOn_le_forkDrift` bounds the drift by index in advance on a branch that does not cross PQ.
+  `indexDriftOn_upgradeToPq_le` (`Consensus/Proofs/AccountablePq/UpgradeDrift.lean`) bounds the upgrade to PQ by index: from any state, the drift grows by at most twice `upgradeExitStake`, the stake of the unslashed active validators without a PQ registration (`PqRegistered`); it is not an equality, since a validator not active at the previous epoch leaves the recent set and then counts less outside the reference set or when it weighs less at the start. `indexDriftOn_le_of_shrink` is the general step, `stake_le_indexDriftOn` and `upgradeExitStake_le` bound that stake by its stake at the start inside the reference set plus a drift, and `advanceSlotAcross_upgradeToPq` shows that a slot entering PQ upgrades a Heze state reached from the state after the slot by upgrades one fork after another.
+  `accountable_safety_across_pq_crossing` (`Consensus/Proofs/AccountablePq/CrossingApriori.lean`) fixes the bound at a split state before PQ, up to an assumed number, for a window that may cross PQ: the unslashed active stake is at most three times its accountable stake plus twice the sum of three times the a priori drift at the split state, twice its `unregisteredStake` and a number `bound`, unless SHA-256 collides in a root of the runs or a root is zero; it says something only when less than a quarter of the unslashed active stake at the split state is unregistered, so only at Heze, since before Heze `unregisteredStake` is the whole unslashed active stake; accountable means attributable, not slashable in protocol, under sound signature and registration checks.
+  It names two assumptions on each tail, both read only at a slot that enters PQ by one epoch past the right field: `Run.RegistrationsKept`, every PQ registration of an unslashed active index of the split state is still there at the Heze state that the upgrade reads while that index is still unslashed and active (registrations are not monotone: an exit loses its registration when it is initiated, by a voluntary exit, an ejection, or an exit or consolidation by request), and `Run.PqEntryDriftWithin`, the a priori drift is at most `bound` at the PQ state after the slot that enters PQ, since that drift is read there and not derived from the split state; the guard at that state is not assumed, since where it fails that drift is the unslashed active stake there, which bounds the unslashed active stake at the split state up to the drift by index from the split state to the Heze state, twice the exits of the upgrade, and the stake of the indices that a block of the tail names in a slashing. `stake_unslashedAt_le_indexDriftOn` bounds the stake at the start of the reference indices not slashed at the end by the drift by index plus the unslashed active stake at the end, and `forkDrift_eq_stake_of_not_guard` shows that where the guard fails the a priori drift is the unslashed active stake weighed by index, for a run from a genesis with no collision of legacy keys.
+  `indexDriftOn_le_forkDrift_of_enterPq` bounds the Heze state inside the slot that enters PQ by the a priori drift at the split state, through the configuration without PQ; `indexDriftOn_le_of_enterPq` adds the upgrade and the rest of the branch; `upgradeExitStake_le_of_kept` bounds the exits by `unregisteredStake` plus a drift when registrations are kept (`RegistrationsKeptAt`, `PqRegisteredAt`).
+  `stake_unslashedIndices_le_of_enterPq` bounds the unslashed active stake at the split state by four terms: the stake of the unslashed indices that a slashing in the branch to the PQ entry state names, three times the a priori drift, twice the unregistered stake, and the unslashed active stake at the PQ entry state, when the Heze state that the upgrade reads keeps the registrations (`RegistrationsKeptAt`).
+  First steps toward deriving the drift at the PQ entry state from the split state ([#5627](https://github.com/ethereum/EthLib/issues/5627)): `Run.finalizedEpoch_le` and `startInactivityScore_le_of_run` (`Consensus/Proofs/AccountablePq/PqEntryScore.lean`) show that along a run the finalized epoch does not decrease, and that from Electra the start score grows by at most the score bias per epoch, across PQ too.
+  `Consensus/Proofs/AccountablePq/PqEntryUpgrade.lean` (the `_upgradeToPq` and `_upgradeToPq_le` facts): the upgrade to PQ keeps the epoch, the number of epochs of a window, the queue starts and carries, the deposit carry, the start score, the scheduled activations, the stake without an activation epoch and the due partial withdrawals; it does not grow the start slack, the scheduled exits, the growth room of an exit cohort, the capped excess, the slashable base or the funded stake; a window from PQ reaches Gloas and has no epoch before Electra.
+  The same file bounds the observables that the exits moved by the upgrade can grow: the upgrade adds no active validator (`activeCount_upgradeToPq_le`), and it grows the stake active only at the previous epoch, the exits of two adjacent epochs and the slashed stake not yet withdrawable by at most `upgradeMovedStake`, the effective balance of the validators without PQ data whose exit is after the current epoch (`upgradeMovesExit`); the count of exited, slashable validators grows by at most their number (`upgradeMovedCount`), and the due consolidation credits after it are at most all credits before it.
+  `activeCount_le_windowActivations` (`Consensus/Proofs/AccountablePq/PqEntryCount.lean`) bounds the active count at the end of a run from Electra that does not cross PQ by the active keys at the start plus the activations of the window from it, when no two keys of the run to the start derive one legacy key at the upgrade to PQ, and `referenceCount_le_of_enterPq` carries the bound to the active keys at the PQ entry state, with the churns of Gloas.
+  `activeCount_add_scheduled_le_windowActivations` bounds the active count plus the scheduled activations at the end of a run from Electra that ends before PQ by the same quantity, and `activeCount_add_scheduled_le_of_enterPq` carries it to the PQ entry state; `startSlack_le_of_hysteresis` bounds the slack within the bands of hysteresis, when the registry and the balances have the same length, by one downward band per active validator, and `startSlack_le_of_enterPq` bounds the slack at the PQ entry state, which is at the first slot of an epoch, by one downward band per key of the bound on the active count: the active keys at the split state plus the activations of the window from it, with the churns of Gloas, when one increment is within the upward band and the activation balance within the largest effective balance.
+  `Consensus/Proofs/AccountablePq/PqEntryQueues.lean`: on a supported branch from Electra with at least two slots per epoch, the exit churn and the consolidation churn where each step starts are at most the exit cap and the consolidation churn at the last ceiling of the window (`churnRates_le_of_supported`); a branch that enters PQ in the window reaches Gloas (`reachesGloas_of_enterPq`).
+  From Electra, under the guard of the window at the split state, and assuming at most `2^40` keys at the PQ entry state, the two queue carries there, each counted when its queue opens by epoch `high + 1`, are at most the sum, over both queues, of the larger of its carry at the split state and its churn bound at the last ceiling of the window, the exit cap for the exit queue (`queueCarry_le_of_enterPq`), and the due partial withdrawals grow by at most the exit carry at the split state plus one exit cap per epoch from the later of the epoch of the split state and the start of its exit queue through epoch `high + 1`, both sides reading the entries due by epoch `high + 3` (`duePartialWithdrawals_le_of_enterPq`); since the guard requires a withdrawal delay of at least two epochs, a partial queued in the branch and due by epoch `high + 3` has its exit epoch by `high + 1` and takes its amount from the exit churn.
+  `Consensus/Proofs/AccountablePq/PqEntryExits.lean`: `scheduledExitStake_le_of_run` bounds the scheduled exits at the end of a run from a state reached from genesis, which ends before PQ and by epoch `high + 1`, both windows ending at epoch `high + 3` and below the far future epoch, by those at its start, the departure charges of the run with an exit by `high + 3`, `scheduledExitRise`, how far the effective balances at the end of the validators active and unslashed there exceed the values that the start and the charges counted, and `slashedExitStake`, the effective stake at the end of the validators active and slashed there with an exit by `high + 3`; `scheduledExitRise` is the current-epoch instance of `exitRiseAt`, which reads the activity at any epoch.
+  `scheduledExitRise_le` bounds the rise, for a last epoch before the far future, by the gain of the keys at the end outside the previous-only keys at the start (`gainWithoutPreviousOnly`) plus the losses charged to the unslashed keys active at the start (`lossCorrection`); a deposit to a withdrawn validator is credited outside the churn, and a slashed validator can still gain, so the rise counts neither; `exitRiseAt_le` gives the same bound for the rise read at the current epoch of the end or, when the end is in a later epoch than the start, at its previous epoch.
+  `scheduledExitStake_le_of_supported`: on a supported branch from Electra that ends before PQ, with at least two slots per epoch, one increment within the upward band and the window before the far future, the scheduled exits at the end are at most those at the start, the gain budget, the loss budget, the bound of both queues through `high + 3` and the slashed exits at the end; the slashed exits at the end are part of the scheduled exits there, so only the unslashed part is bounded from the start.
+  `scheduledExitStake_le_of_enterPq` carries the bound to the PQ entry state, with the churns of Gloas, under the guard of the window at the split state, with at least two slots per epoch, one increment within the upward band and the window before the far future, and assuming at most `2^40` keys at the PQ entry state; the upgrade keeps the exit, the slashed flag and the effective balance of each validator still active after it, so the slashed exits are read at the PQ entry state in place of the Heze state.
+  `heze_supported_of_enterPq` (`PqEntryQueues.lean`): without PQ, the branch through the slot that enters PQ is a supported branch to the Heze state that the upgrade reads; `plain_withoutPq`, `paths_withoutPq` (`DirectSafety/AprioriSlotPrefix.lean`) and `migrated_facts` (`PqEntryUpgrade.lean`) are now public.
+  `Consensus/Proofs/AccountablePq/PqEntryEnvelope.lean` (new): `PqEntryCeilings` is a record of a floor of the unslashed active stake and ceilings of the other observables of the a priori drift; at a PQ state, whose window has no epoch before Electra and reaches Gloas (`preElectraEpochs_of_pq`, `reachesGloas_of_pq`), `forkGuardAt_of_ceilings` derives the guard of the window from the guard of the formula on the record (`PqEntryCeilings.Guard`), and `forkDrift_le_envelope` bounds the drift by `PqEntryCeilings.envelope`, the formula on the record with the queues open from the start of the window, the whole whistleblower allowance and all consolidation transfers, and no bound of the sweeps in the rounding.
+  More rows of that record at the PQ entry state ([#5627](https://github.com/ethereum/EthLib/issues/5627)): `balanceCarries_le_of_enterPq` bounds each queue's balance carry by the larger of its carry at the split state and its churn bound at the last ceiling, and `queueCarry_le_of_enterPq` now follows from it; `initialCappedExcess_le_of_hysteresis` and `initialCappedExcess_le_of_enterPq` bound the capped excess by one upward band per key, like the slack, the first with no condition on the balances.
+  `Consensus/Proofs/AccountablePq/PqEntryFunding.lean` (new): from Electra, `unassignedPreStake_add_fundingCarry_le_of_enterPq` bounds the unassigned stake plus the deposit carry at the PQ entry state by their sum at the split state plus the deposit cap of Gloas per epoch of the window; under the guard of the window at the split state and assuming at most `2^40` keys at the PQ entry state, `fundedStake_add_fundingCarry_le_of_enterPq` and `previousOnlyStake_le_of_enterPq` bound the funded stake plus the deposit carry, and the stake active only at the previous epoch, each by the last ceiling of the window.
+  `Consensus/Proofs/AccountablePq/PqEntrySlashed.lean` (new): `slashedStake_le_of_slot` bounds the stake of the slashed validators not yet withdrawable after a slot of a branch from an Electra split state by the caps of the validators slashed and not withdrawable at the split state (`slashedCaps`) plus the effective stake of the indices that a block of the branch slashes (`namedStake`), when the least withdrawal delay is positive; those indices are attributable, not slashable in protocol; `slashedExitStake_le_slashed` (with exits ordered) and `slashedUnwithdrawnStake_le_slashed` place the slashed exits and the penalised stake within that stake; `exitedSlashableCount_le_of_enterPq` bounds the exited unslashed validators still slashable at the PQ entry state by those at the split state, the active keys there, the activations of the window, the keys unassigned there and the registry growth of the window, since the upgrade exits every validator without a PQ registration.
+  `Consensus/Proofs/AccountablePq/PqEntrySources.lean` (new): `Run.pendingConsolidations_size_le` states that along a run from genesis the pending consolidations never exceed `PENDING_CONSOLIDATIONS_LIMIT`, since a consolidation request is dropped at that limit at every fork from Electra; `pendingSourceExcess_le_of_enterPq` bounds the excess of the pending consolidation sources at the PQ entry state by one upward band per entry of that limit, at most `2^18 · 1.25` ETH on mainnet; `slashedLockedStake` (`PqEntrySlashed.lean`) names the effective stake of the slashed validators not yet withdrawable, and `queueChargeBound` (`PqEntryExits.lean`) names the bound of both queues on the departures charged through `high + 3`, which `departureCharges_le_of_supported` now states.
+  `Consensus/Proofs/AccountablePq/PqEntryCohortQueue.lean` (new): `departureCharges_count_at_epoch_le` states that, on a supported branch from Electra with at least two slots per epoch, the selected charges of at least a positive floor that share one exit epoch are at most two plus the sum of the two per-epoch queue bounds (the larger of each queue's carry at the split state and its churn at the last ceiling) divided by that floor, since per queue and per epoch every charge after the first fits one churn.
+  `Consensus/Proofs/AccountablePq/PqEntryAdjacent.lean` (new): `previousOnlyStake_le_moved_of_enterPq` bounds, from Electra and assuming at most `2^40` keys at the PQ entry state, the stake active only at the previous epoch of the PQ entry state by the bound of the scheduled exits read at the split state, plus the slashed stake not yet withdrawable at the PQ entry state and `upgradeMovedPreviousStake` (`PqEntryUpgrade.lean`), the stake whose exit the upgrade moves and that is active at the previous epoch; `adjacentExitStake_le_of_enterPq` bounds the exits of two adjacent epochs of a window of any horizon there by the scheduled exits, the stake active only at the previous epoch, the stake neither active nor exited, and `upgradeMovedFreshStake` (`PqEntryUpgrade.lean`), the moved stake not active at the previous epoch, since a moved validator active at that epoch is already active only at it after the upgrade; `upgradeMovedPreviousStake_add_fresh` splits the moved stake into these two parts, so the two bounds chained count each moved validator once; `epoch_lt_of_enterPq` (`UpgradeDrift.lean`) places the PQ entry state in a later epoch than the state before it; `upgradeMovedStake_le` bounds the moved stake by the unslashed active stake without a PQ registration, the slashed stake not yet withdrawable and the stake neither active nor exited, all read at the Heze state that the upgrade reads, and `upgradeMovedFreshStake_le` bounds the fresh moved stake by the same three terms, the slashed term staying since a slashed validator activated at the current epoch can move.
+  `departureCharges_le_of_supported` bounds those charges on a supported branch from Electra with at least two slots per epoch by the carries of both queues at the split state plus each queue's churn bound at the last ceiling, once per epoch from the later of the epoch of the split state and the start of its queue through `high + 3`, two epochs past the charges that the departure budget covers.
+  `mem_getActiveValidatorIndices_iff_isActiveAt` (`Consensus/Proofs/Accessors.lean`) states that an index is active in an epoch exactly when a position active in that epoch names it.
+  `Consensus/Proofs/AccountablePq/PqEntryCredits.lean` (new): `dueConsolidationCredits_le_of_enterPq` bounds, from Electra, with the churns of Gloas, at least two slots per epoch, one increment within the upward band and the window before the far future, under the guard of the window at the split state, assuming at most `2^40` keys at the PQ entry state and that each consolidation backlog of the run before PQ fits the delay of unregistered validators, the consolidation credits due at the PQ entry state by the gain budget, the loss budget and `queueChargeBound`, all read at the split state; the backlog keeps the upgrade from moving a pending source into the window, a source due at the split state is funded by the gain budget through the ownership of the consolidation payments, and a source queued by the branch counts its charge plus its fall and its rise.
+  `Consensus/Proofs/AccountablePq/PqEntryCohortFloor.lean` (new): `cohortFloor_le_of_enterPq` shows, from Electra, that each departure charge of the branch to the PQ entry state whose validator is unslashed and eligible there, and each validator active and unslashed there whose exit the window set, is at least `cohortFloor`, read at the split state: the least capped stake of the keys active and not exiting there (`activeFloor`), less one increment, the downward band and the loss of one key over the window (`cohortKeyLoss`: its penalties at the stake floor, one epoch at the largest effective balance after a queued partial withdrawal, and its sync penalties per seat, with the seats of the two committees read at the split state and every seat after them).
+  `CohortFloorPositive` states that the window stays within those two sync committee periods, 257 to 512 epochs on mainnet, and that the floor is positive; on mainnet, after 100 epochs, a floor of 32 ETH keeps 30.6 ETH and a floor of 16 ETH keeps 14.6 ETH.
+  `Consensus/Proofs/AccountablePq/PqEntryCohort.lean` (new): `exitCohortGrowth_le_of_enterPq` bounds the growth room of the exit cohorts at the PQ entry state by the growth room at the split state, twice the loss budget, and, per exit epoch, two plus both per-epoch queue bounds over the floor, times the largest effective balance less twice the floor; about 218,000 ETH per exit epoch on mainnet with 34 million ETH staked and a floor of 14.6 ETH.
+  `Consensus/Proofs/Transition/EligibilityGrant.lean` (new): from Electra a slot grants activation eligibility only to a key whose effective balance before the slot is at least `MIN_ACTIVATION_BALANCE` (`advanceSlot_eligible_reserve`).
+  `Consensus/Proofs/AccountablePq/PqEntryPreActive.lean` (new): from Electra and after the Altair fork epoch, `preActiveStake_add_fundingCarry_le_of_enterPq` bounds the stake neither active nor exited plus the deposit carry at the PQ entry state by their sum at the split state plus the deposit cap of Gloas per epoch of the window, and `preActiveStake_heze_le_of_enterPq` bounds that stake at the Heze state that the upgrade reads; `pqEntryRecord` (`PqEntryRecord.lean`) charges the pre-active stake by this growth instead of the largest cap per activation, the capped excess one upward band per key slashed at the split state (`slashedLockedCount`) instead of its cap, and the slashable base without the last ceiling and the funding; `accountable_safety_across_pq_crossing` (`CrossingCeilings.lean`) assumes the split state is after the Altair fork epoch, since a sync committee drawn at the upgrade to Altair can reward a key one epoch before it activates; on mainnet numbers its added term falls from 0.19 to 0.13 of the stake at 4 epochs and from 0.30 to 0.18 at 10.
+  `Internal.run_slot_scheduled_reserve` and `Internal.run_advance_fresh_reserve` (`ValidatorStep.lean`) show that a slot keeps the reserve of a key without an exit that activates two epochs on, and that a key it activates holds its full reserve with a balance at least its effective balance.
+
+- In Lean, the slots of the blocks along steps of a chain strictly increase (`block_slot_lt_of_chainSteps`, `Consensus/Proofs/Transition/RootLinks.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  Two signed blocks that apply, with steps of a chain from the state after the first to the state before the second, have slots in strict order; `Run.block_slot_lt` (`ChainRoots.lean`) is its form for a run.
+  `applySignedBlock_latestBlockHeader_slot` shows that a block that applies has a slot above that of the latest block header, and the header after it has that slot; `ChainStep.latestBlockHeader_slot_le` and `latestBlockHeader_slot_le_of_chainSteps` show that no step lowers that slot.
+  `getSeed_eq_of_mixesKeptBut` (`Committees.lean`) is now public, and the honest block reads it in place of a private copy.
+
+- In Lean, a run applies at most one block per slot, and on the PQ branch a leaf of an honest proposer signs one block along an honest run ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `Run.block_same_or_slot_lt` (`Consensus/Proofs/Transition/ChainRoots.lean`) shows that two block steps of a run start at one state with one signed block, or come in order with the earlier block at the lower slot.
+  It reads `Run.contains_same_or_before` (`Consensus/Proofs/Transition/Trace.lean`), which shows that two steps of a run are one step or come in order; `Run.steps_ordered` (`LivenessVotes.lean`) now follows from it.
+  `Run.block_eq_of_slot_eq` shows that two block steps of a run at one slot start at one state and carry one signed block.
+  `Run.Honest.block_eq_of_blockLeaf_eq` joins it with `Run.Honest.blockLeaf_ne`: from PQ, with room in the signers, two blocks of one proposer at one leaf are one block, at one state.
+
+- In Lean on the PQ branch, the proof of an honest PQ block passes its check on a state with the same block statements, and a leaf of an honest validator signs one vote along an honest run ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `HonestXmssBlock.processStark_ok` (`Consensus/Proofs/LivenessBlock.lean`) shows that `processStark` accepts the block on any state that reads its statements as the state before it; the transition reads them after the slashings and the attestations of the block.
+  It takes a key pair (`XMSSChecks.KeyPairOn`) for each honest member of each committee of the slot of each attestation, room in the signers, and the laws of the prover of the signing for proofs and merges.
+  `processStark_of_honestSlotAggregates` (`Consensus/Proofs/HonestBlock.lean`) is the step it shares with `processBlock_honestBlock_honestSlotAggregate`, and `honestSlotAggregate_attests` (`Consensus/Proofs/HonestSlotAggregate.lean`) shows that each honest member of a committee of the slot is an attesting index of the honest aggregate.
+  `Run.Honest.voteLeaf_ne` (`Consensus/Proofs/LivenessContinuation.lean`) shows that a validator signs its votes for two target epochs, carried by blocks of one honest run from PQ, at two leaves.
+  `Run.Honest.voteData_eq_of_leaf_eq` (`Consensus/Proofs/LivenessVotes.lean`) joins it with `Run.Honest.vote_eq`: two votes of one validator at one leaf are the same data.
+
+- In Lean on the PQ branch, the facts on the builder payments hold along a run from genesis at every fork, also from PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `PaymentFacts.upgradeToPq` and `BuilderDebtCovered.upgradeToPq` (`Consensus/Proofs/Transition/PaymentFactsPq.lean`) show that the upgrade to PQ keeps them, with a positive payment quorum.
+  The upgrade clears each pending payment of a builder that did not register, queues it if it reached the quorum, and makes the builder withdrawable.
+  `upgradeToPq_exited` (`Consensus/Proofs/Transition/UpgradePq/Builders.lean`) shows that a builder that has started to exit after the upgrade had started before, or did not register.
+  `BuilderDebtSettled.processWithdrawals` now uses that the sweep of builders pays a builder only once the payload has read the whole queue of builder withdrawals.
+
+- In Lean on the PQ branch, the duties whose leaves an honest leanXMSS signer run draws each sign at a fresh leaf of its key, and each signature verifies under a key pair ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `XmssDuty.verify_of_run` (`Consensus/Proofs/XmssLeaves.lean`) takes the duties whose leaves one signer run draws: the leaf of each is below `XMSS_KEY_LEAVES`, no other duty has it, and the checks accept its signature for the root that it signs.
+  `XMSSChecks.KeyPairOn` (`Cryptography/Proofs/Xmss/Checks.lean`) is the assumption on a key pair: the checks accept what the secret key signs at any leaf of the key; `XMSSChecks.not_keyPairOn_rejectAll` shows it has content, and `XMSSChecks.acceptAll_keyPairOn` that it can hold.
+  `XmssDuty.verify_of_run` joins `XmssDuty.lt_keyLeaves_of_run`, `XmssDuty.leaf_ne` and `XmssDuty.SignedAt.verify_of_keyPair`.
+  `XmssSignerStep.lt_keyLeaves` and `XmssSignerRun.lt_keyLeaves` (`Cryptography/Proofs/Xmss/Leaves.lean`) show that a signer releases only leaves of its key, and `getNextXmssLeafIndex_error_of_le` that a draw fails past them.
+
+- In Lean, plausible liveness of the beacon chain holds from PQ for blocks that also carry the late votes of the epoch before (`plausible_liveness_beacon_pq_late`, `Consensus/Proofs/PlausibleLivenessPqLate.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  A run from a state `x` at PQ in an epoch `e` past the first, by honest steps with recent votes, finalizes an epoch of at least `e + 1`, above the justified epoch at `x`, and no honest validator becomes slashable.
+  The run ends in `e + 5` or before.
+  `Run.Meets.append` joins two runs that meet a property of steps; `Run.Honest.built` and `Run.HonestRecent.built` show that an honest proposer may build each block of such a run.
+  The honest stake must cover two thirds of the active stake and the stake margin, with no set left out; the window and the guard reach `e + 4`, and the seed lookahead four epochs.
+  It takes the same assumptions from PQ as `plausible_liveness_beacon_pq`.
+  `Run.HonestRecent.slashed_of_slashed` (`Consensus/Proofs/LivenessRecentVotes.lean`) shows that such a run slashes no validator; `Run.slashed_of_slashed_of_built` (`Consensus/Proofs/LivenessVotes.lean`) does so for any run whose blocks meet `Step.HonestlyBuilt`, and `unslashed_of_builtRun` (`Consensus/Proofs/PlausibleLivenessSteps.lean`) shows that a validator active at the end of such a run and unslashed at its start stays unslashed.
+  `advanceSlotAcross_finalizesPreviousPq` now also names the finalized checkpoint, the current justified checkpoint after the first or the second end.
+  `exists_epochContinuationPqLate` no longer asks for the previous-epoch room and committee sizes at a late slot of the genesis epoch, and `active_of_runWith` asks for the activity at `x` only up to the epoch of the later state.
+
+- In Lean, plausible liveness of the beacon chain holds from PQ, for blocks that carry votes of the current epoch only (`plausible_liveness_beacon_pq`, `Consensus/Proofs/PlausibleLivenessPq.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  A run from a state `x` at PQ by honest steps finalizes the next epoch, and no honest validator becomes slashable.
+  The honest stake without any set of at most the missed slots' share of the active validators, plus one each, must cover two thirds and the stake margin with the churns of Gloas; the missed slots are the last `MIN_ATTESTATION_INCLUSION_DELAY_PQ` of each tested epoch.
+  `stateDrift_le_driftWith` bounds the drift of each branch from PQ; beyond the conditions on the preset and the guard, it assumes that no two keys of the run derive one legacy key, the withdrawal delays are ordered (`Config.WithdrawalDelaysOrdered`), and before PQ each consolidation backlog of the run fits the delay for unregistered validators (`Run.ConsolidationBacklogsBounded`).
+  `plausible_liveness_beacon_pq_of_share` takes instead a cap on the active balances and room in the honest stake for those committees at the cap; with equal balances at the cap, the same active set over the window and the margin set aside, that is the honest share threshold plus two validators for the rounding.
+  `plausible_liveness_beacon_pq_of_quorum` takes the step that carries two thirds, at the states at the end of an epoch only, and a margin with any extra term, in place of the drift assumptions, the guard and the stake margin.
+
+- In Lean, an honest run whose blocks also carry votes of the previous epoch keeps fresh sources in the order of the target epochs (`Run.HonestRecent`, `Run.HonestRecent.vote_fresh`, `Run.HonestRecent.source_le`, `Consensus/Proofs/LivenessRecentVotes.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  Such a late vote takes the previous justified checkpoint as its source.
+  Freshness needs a selector that takes no slot before the epoch of the first state.
+  `Run.Honest.toRecent` turns an honest run into such a run, and `Run.HonestRecent.snoc` and `Run.HonestRecent.append` extend it.
+  `previousJustified_of_chainSteps` shows that steps of a chain never lower the previous justified epoch, lift it to at least the old current justified epoch when they enter a later epoch, and keep it inside one epoch.
+  `justified_le_of_chainSteps`, `Run.reach_of_contains` and `Run.steps_ordered` are now public.
+  `Run.HonestRecent.vote_eq` shows that two votes of one validator for one target epoch are the same data, when the run stays in one fork and the selector takes slots only of epochs past the first two.
+  It reads the committees of the previous epoch, so before each step it asks room in 64 bits for the current epoch, and for the previous one when the selector takes a slot of it.
+  `justified_frame_of_chainSteps` shows that steps of a chain keep both justified checkpoints inside one epoch, and that entering the next epoch from one past the first two makes the old current justified checkpoint the previous one.
+  `blockRoot_of_chainSteps` reads roots back across steps of a chain, and `runKept_of_chainSteps` turns steps of a chain inside one fork into a run that keeps the committees; `eq_of_mem_committees` is now public.
+  `previousCommittees_of_chainSteps` carries the room in 64 bits and the committee sizes of an epoch, stated at a state of it, to a state of the next epoch inside one fork, where they are the facts for the previous epoch; it no longer states the equality of the epochs, which `getPreviousEpoch_eq_of_next` now gives.
+  `committeesKept_of_chainSteps` carries the committees, their count and the active validators of that epoch, and `getPreviousEpoch_eq_of_next` names the previous epoch there.
+
+- In Lean, from PQ an honest epoch gathers the late votes of the epoch before it (`exists_epochContinuationPqLate`, `Consensus/Proofs/LivenessPqLate.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `exists_epochContinuationLate` (`Consensus/Proofs/LivenessContinuation.lean`) is the continuation for any property of steps, `Run.Meets`, with blocks that also gather `GathersLateVotes`; `exists_epochContinuationWith` is its case with no late slot, and `previousCommittees_of_runKept` keeps the committees of the previous epoch inside an epoch.
+  `PqLateContinuationConditions` adds the committee sizes of each state and, at a proposal, the payload clause for the late slots of the window, a choice of the model like the payload votes.
+  `GathersIncludedVotes.current` and `GathersIncludedVotes.previous` split the votes that a block gathers by epoch (`Consensus/Proofs/LivenessPq.lean`).
+  `advanceSlotAcross_rotatesTargetFlags`, from PQ, moves each target flag inside the registry to the previous epoch at the slot step out of an epoch, and `previousVotesGathered_of_rotation` gives `PreviousVotesGathered` at a state of the next epoch.
+  `targetIndices_previous_of_gathered` and `processJustificationAndFinalization_justifiesPrevious` justify the previous epoch with two thirds of the active stake.
+  `upgradeDue_of_pq`, `ChainStep.fork_eq_of_pq` and `fork_eq_of_chainSteps_of_pq` show that no upgrade follows PQ.
+
+- In Lean, from PQ three ends of epochs in a row that each justify the previous epoch finalize a checkpoint of at least the epoch before the first of them (`advanceSlotAcross_finalizesPreviousPq`, `Consensus/Proofs/LivenessPqLate.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `advanceSlotAcross_justificationPq` reads justification inside the slot step out of an epoch from PQ, `weighJustificationAndFinalization_shifts` moves the current justified checkpoint and the bits back, and `weighJustificationAndFinalization_finalizesPrevious` shows that when a rule of the old previous justified checkpoint applies, the new finalized checkpoint is the old previous or the old current justified checkpoint.
+  `active_of_runWith` keeps the activity along a run up to any horizon that the seed lookahead reaches (`Consensus/Proofs/PlausibleLivenessSteps.lean`), and `Preset.seedLookaheadAtLeastFour_mainnet` and `Preset.seedLookaheadAtLeastFour_minimal` show that both presets reach four epochs.
+  `exists_epochContinuationPqLate` now asks for the room and the committee sizes of the previous epoch only when the selector takes a slot of it.
+
+- In Lean, from PQ an honest continuation through an epoch gathers the votes of all its slots but the last `MIN_ATTESTATION_INCLUSION_DELAY_PQ` (`Consensus/Proofs/LivenessPq.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  Its blocks carry votes of the current epoch only, so the votes of the last slots never count for the epoch.
+  `exists_epochContinuationWith` and `targetIndices_of_votesGatheredWith` take that delay; the former forms are their cases with a delay of one slot.
+  `PqProposalConditions` and `PqContinuationConditions` state the leanXMSS and STARK conditions of a state of the continuation.
+  `HonestRecentVote.toHonest` turns a vote of the current epoch back into an honest vote.
+  With equal balances and the margin set aside, the honest share threshold is two thirds plus the share of the missed slots: `35 / 48` on mainnet and `11 / 12` on minimal from PQ, against `67 / 96` on mainnet before PQ.
+  `margin_without_of_honestStake` and `enough_of_honestShare` give the margin from an honest count above it, when the excluded set has at most the missed slots' share plus one each.
+  `card_lastSlotsMembers_le` proves that bound for the committees of the last slots (`Consensus/Proofs/LivenessPqQuorum.lean`).
+  The shares `32 / 45` and `8 / 9` hold only on average under a uniform shuffle, and no theorem guarantees them.
+
+- In Lean, from PQ an honest proposer gathers the votes that its block may carry (`Consensus/Proofs/LivenessWindow.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `IncludableSlot` names such a slot by two separate tests.
+  Its epoch is the current one, or the previous one where a selector `late` takes the slot.
+  It is before the state by at least the least inclusion delay and at most the gap.
+  From PQ that delay is `MIN_ATTESTATION_INCLUSION_DELAY_PQ`, 2 slots on the mainnet and minimal presets.
+  At the genesis epoch the previous epoch is the current one, so a vote has a strictly previous target only after it.
+  `exists_honestBlock_gathersIncludedVotes` concludes `ProposesIncluded` for one block at one state.
+  A block of the proposer, signed with leanXMSS, passes the step of a run, as a `Step.HonestRecent` whose votes are `HonestRecentVote`s.
+  It meets `GathersIncludedVotes`: each honest member of a committee of such a slot holds the timely target flag.
+  The theorem reads the conditions of a proposal and the leanXMSS key pairs of the honest members and of the proposer.
+  It also reads the STARK assumptions on the prover that proves and merges.
+  It asks that the proposer commits to its VRF seed, that the slot is in the VRF tree, and that the proofs of the selected slots build and merge.
+  The conditions state the payload votes, the room of the shuffle and the sizes of the committees for the current epoch only.
+  So the theorem also asks for them at the slots of the previous epoch.
+  It says nothing about a run of several blocks or about crossing an epoch.
+  `IncludableSlot.minAttestationInclusionDelay_le_gap` shows that a window holds a slot only when the gap is at least the delay.
+  `HonestVote.toRecent` and `Step.Honest.toRecent` show that an honest vote of the current epoch, and an honest step, are recent ones for any selector.
+  `committees_exists_ok` (`Consensus/Proofs/LivenessBlock.lean`) is now public, so the window proof can read it.
+
+- In Lean, from PQ an honest proposer's block passes the step of a run, and the honest aggregate of a slot is built (`Consensus/Proofs/HonestBlock.lean`, `Consensus/Proofs/HonestSlotAggregate.lean`, [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `applySignedBlock_of_processBlock_of_pq_le` sets the state root of a block that passes its steps, and signs it with leanXMSS at a leaf.
+  The step of a run with the same checks then gives the same state.
+  It asks that the checks accept the proposer's leanXMSS signatures at that leaf, and that the state after the block be sized.
+  `honestSlotAggregate_exists_ok_of_pq_le` builds the honest aggregate of a slot from its committees, with no condition on signatures.
+  From PQ an attestation carries no signature, and the proof of the block covers it.
+  The forms before PQ, `applySignedBlock_of_processBlock` and `honestSlotAggregate_exists_ok`, keep their statements.
+
+- In Lean, the hash of a frame transaction of EIP-8141 binds the whole transaction (`Execution/Proofs/Transactions/FrameHashBinding.lean`).
+  `frameTransactionHash_binding` (new) shows that two frame transactions with one hash are equal, or that Keccak-256 collides at one of its calls.
+  These calls are the outer call, the signature hash, the witness hash and the digest of each proof.
+  Each collision is on two distinct inputs of that call, one from each transaction.
+  `FrameHashCollision` (new) names these collisions, and `not_frameHashCollision_self` (new) shows that no transaction collides with itself.
+  `typedBytes_injective` (new, `Execution/Proofs/Transactions/Envelope.lean`) shows that the type byte, then a payload, determines the payload.
+  No rule of validity is needed, since the witness hash binds the proofs that the signature hash elides.
+  `frameSignatureHash_binding` (new) shows that two frame transactions with one signature hash have one elided item, or that Keccak-256 collides at that call.
+  `claim_eq_of_elidedFrameItem` (new) reads from one elided item the claim of a proof frame and the length of its proof.
 - In Lean, aligned 32-byte loads determine a buffer exactly when they cover it (`Execution/Proofs/Evm/Instructions/MemoryData.lean`, [#6051](https://github.com/ethereum/EthLib/pull/6051)).
   `loadWord_aligned_determine_iff` (new): the loads at offsets `32 * i`, for `i < m`, fix every buffer of `n` bytes exactly when `wordCount n ≤ m`.
   `loadWord_aligned_eq_append_zeros` (new): when they cover the buffer, their big-endian bytes are the buffer followed by zeros.
@@ -700,7 +1229,7 @@ Not yet released.
   `executionBlockHashGindexAtSlot` (new, `Consensus/Proofs/LightClient/Execution.lean`) names the index that the slot picks, and `two_le_executionBlockHashGindexAtSlot` (new, same file) shows that it names a node below the root.
   `branchWins_of_isValidNormalizedMerkleBranch` and `normalizedClaim` (new, `Serialization/Proofs/Ssz/BranchRandomOracle.lean`) give the step for any two normalized branches, and `isValidMerkleBranch_of_isValidNormalizedMerkleBranch` (new, `Serialization/Proofs/Ssz/Merkle/Branch.lean`) reads the rest of a normalized branch as a branch of the exact depth.
 
-- In Lean, `onChainAggregate_checks_of_gossip` (new, `Consensus/Proofs/OnChainAggregate.lean`) shows that, from Electra, when network aggregates of one data that gossip accepts, with distinct committees, join into an attestation, it passes `checkAttestationCommittees` and `isValidIndexedAttestation` with the BLS checks at the state that gossip reads for their vote (part of [#3636](https://github.com/ethereum/EthLib/issues/3636)).
+- In Lean, `onChainAggregate_checks_of_gossip` (new, `Consensus/Proofs/OnChainAggregate.lean`) shows that, from Electra and before PQ, when network aggregates of one data that gossip accepts, with distinct committees, join into an attestation, it passes `checkAttestationCommittees` and `isValidIndexedAttestation` with the BLS checks at the state that gossip reads for their vote (part of [#3636](https://github.com/ethereum/EthLib/issues/3636)).
   Gossip may accept each aggregate against its own store, as long as each store gives that state for the vote.
   It takes the registry bound of `nodup_flatten_of_distinct_committees` at that state from Gloas, and a preset that allows fewer than `2^24` committees in an epoch, as mainnet and minimal do.
   `onChainAggregate_checks_of_gossip_of_runKept` (above) carries the checks to a later state, such as the one at which a block runs the attestation, given runs from one common state.
@@ -713,9 +1242,15 @@ Not yet released.
 - In Lean, an accepted slashing slashes only validators that were slashable before it (part of [#3636](https://github.com/ethereum/EthLib/issues/3636)).
   `processAttesterSlashing_slashed_or_slashable` (new, `Consensus/Proofs/Transition/AttesterSlashingAccepted.lean`) shows that a validator an accepted attester slashing leaves slashed was slashed already, or is in both attestations and was slashable at the epoch of the state before it.
   `processProposerSlashing_slashed_or_slashable` (new, `Consensus/Proofs/Transition/Block.lean`) shows the same for a proposer slashing, with the proposer of the two headers.
-  `signedConflict_of_slashed` (new, `Consensus/Proofs/DirectSafety/Signatures.lean`) shows that a key that a run newly slashes signed two different roots of conflicting objects, or SHA-256 collides in the signing roots of the run.
-  It holds under the two assumptions of SOUNDNESS.md, A4, on the accepted checks of the run from genesis.
-  `signedConflict_of_slashingEvidence` (new, same file) is the step from a slashing in a tail to those signatures, which `signedConflict_of_accountable` now reads; its statement is unchanged.
+  `signedConflict_of_slashed` (new, `Consensus/Proofs/DirectSafety/SignedSafety.lean`) shows that a key that a run newly slashes signed two different roots of conflicting objects, or SHA-256 collides in the signing roots of the run.
+  It holds under the assumptions of SOUNDNESS.md, A4, on the accepted checks of the run from genesis.
+  From PQ it also allows a collision of Keccak-256 in the legacy keys of the upgrade, and needs the upgrade in the shared run.
+  `signedConflict_of_slashed_of_lt_pq` (new, same file) states it for a run that ends before PQ, under the two BLS assumptions only.
+  `signedConflict_of_slashingEvidence` (new, same file) is the step from a slashing in a tail to those signatures, which `signedConflict_of_accountable` now reads.
+  On the PQ branch it also takes distinct keys at `x` and the two leanXMSS assumptions.
+  When the tail reaches PQ, it takes that `x` is at PQ or later.
+  Its tail's vote signings must lie among those of the two runs, proof checks included.
+  `signedConflict_of_slashingEvidence_of_lt_pq` (new, same file) states it for a tail that ends before PQ, under the two BLS assumptions only.
 
 - In Lean, `TargetCountBounds.of_committees_to_come` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/TargetCount.lean`) derives the second bound of the fast confirmation target count, on the honest validators of the slots still to come, from Assumption 2 on the committees still to come, read from the head (part of [#3636](https://github.com/ethereum/EthLib/issues/3636)).
   It takes the first bound, on the committees so far, as a premise.
@@ -972,6 +1507,7 @@ Not yet released.
 
 - In Lean, `PinDrift.Internal.Step.slashed_activated_any_fork` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/HeaderSupplies.lean`) states that a key a step newly slashes was activated by the epoch of its start, at every fork from Altair, since a step appends no key with an assigned exit (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   With it no proof of the fast confirmation rule's pin drift bound reads the setting's premise `fork < .glamsterdam`.
+  On the PQ branch it takes `beforePq : b.fork < .pq`, since from PQ a legacy deposit appends a key that exits at once and the upgrade to PQ exits each unregistered key, and the proofs of the pin read `Setting.beforePq`.
 
 - In Lean, each chain head of the Beacon API has the payload status that the source allows, and its optimistic flag reads its own node (part of [#3619](https://github.com/ethereum/EthLib/issues/3619)).
   `chainHeads_preGloas_full` (new, `Consensus/Proofs/BeaconApi/Debug.lean`) states that a chain head whose block is before Gloas is full, in a store of any fork.
@@ -980,10 +1516,11 @@ Not yet released.
 
 - In Lean, `PinDrift.Internal.indexable_of_early` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Keys.lean`) gives 64-bit registry positions before Gloas (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
 
-- In Lean, a step leaves the validators it appends with no assigned epoch at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
+- In Lean, a step leaves the validators it appends with no assigned epoch at every fork before PQ (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `Step.new_validators_unassigned` (`Consensus/Proofs/Transition/RegistryLifecycle.lean`) states it.
   It holds from Gloas too, since the steps of a block before its operations keep the size of the registry.
   `advanceSlotAcross_new_validators_unassigned` (new, `Consensus/Proofs/Transition/RegistryLifecycle.lean`) states the slot case, which holds at every fork.
+  On the PQ branch both take the premise that the step ends before PQ: from PQ a pending deposit may make its new validator exit in the same epoch step, and the upgrade to PQ makes each validator that did not register exit.
 
 - In Lean, the proof that the departure charges of the counting branch of the fast confirmation rule's pin fit the reserve's queue window no longer reads the setting's premise that it is before Gloas; its Gloas case reads the exit and consolidation churns of EIP-8061 (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinTerms.exitChurnGloas` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/QuorumReserve.lean`) names the Gloas exit churn that `pinTerms` reads, with the same value; `pinTerms` reads the Gloas consolidation churn through `DirectSafety.Apriori.gloasConsolidationChurn`, also with the same value.
@@ -1015,6 +1552,148 @@ Not yet released.
 - In Lean, from Gloas, two conflicting finalized checkpoints keep the margin of the weak subjectivity period less two thirds of an excess of the source envelope, at every later fork (for [#1451](https://github.com/ethereum/EthLib/issues/1451)).
   `source_safety_of_weakSubjectivityPeriod_gloasEnvelope` (new, `Consensus/Proofs/DirectSafety/WeakSubjectivity.lean`) reads the flagged source envelope of `source_safetyWith`; `sourceDriftWith_le_gloasEnvelope` (new) splits it into three weighted churns per epoch and `gloasEnvelopeExcess` (new), which charges the rate `gloasEnvelopeRate` (new, `2E + A + 3C` of the funded window) beyond them once per epoch, with the carries, the losses, the consolidation charge and the exit cohort as from Electra. `gloasExitCarryExcess` and `gloasEnvelopeExcess_mono_rate` (new) complete it.
   `gloasEnvelopeRate_sub_le_mainnet` (new) bounds that rate on mainnet by `9/65536` of the growth of the funded window over the total at `x`, plus six ether and 4 Gwei of rounding per epoch, and `source_safety_of_weakSubjectivityPeriod_gloasEnvelope_mainnet` (new) is the margin on mainnet with that bound. The a priori form `source_safety_of_weakSubjectivityPeriod_gloas` is unchanged.
+
+- In Lean, `syncCommitteeRewardsResponse_of_not` (`Consensus/Proofs/BeaconApi/Rewards.lean`) shows that the sync committee rewards answer has code 400 outside Altair to Heze.
+  Before Altair and from PQ a block has no sync aggregate, and from PQ a state has no sync committee either.
+
+- In Lean, `Cryptography/Proofs/Xmss/LeanVM.lean` places each field of leanVM's leanXMSS key and signature at its offset in the bytes of the beacon chain, through leanVM's proofs of its codecs ([#5591](https://github.com/ethereum/EthLib/issues/5591)).
+  The root is bytes 0 to 15 of a key and the public parameter bytes 16 to 31, little-endian.
+  A signature holds the leaf index in bytes 0 to 3, the randomizer in bytes 4 to 19, the 64 chain values from byte 20, then the 32 path nodes from byte 1044.
+  The `getElem?_*_toLeanVM` theorems give each byte as 8 bits of its field, so a change of byte order or of the order of the digests breaks them.
+  `XMSSPubkey.toBytes_fields_toLeanVM` and `XMSSSignature.toBytes_fields_toLeanVM` show that leanVM's encoder writes the fields back as the same bytes.
+  `XMSSPubkey.fields_toLeanVM_bijective` and `XMSSSignature.fields_toLeanVM_bijective` show that each value of the fields is read from exactly one key or signature.
+  The proof library now requires leanVM's `formal/lean_xmss` package at the pin of its statement package, and imports only its module of the codecs.
+
+- In Lean, the condition that keyed nonces find the nonce manager settled can be taken on the start state of a message (`Transactions/NoAccount.lean`, [#5612](https://github.com/ethereum/EthLib/issues/5612)).
+  `settledLe_prepareFirstFrame` shows that the first frame keeps every settled account, and `processMessageCall_ne_noAccount_of_hosted` takes `hosted : ApproveHosted fork message.txEnv state`.
+
+- In Lean, SSTORE has a rule in any transaction with and without the gas monotonicity, and in the form that finds the new state (`Evm/Logic/Rules.lean`, [#5588](https://github.com/ethereum/EthLib/issues/5588)).
+  `sstoreG_frame`, `sstore_frame` and `sstore_of_account_frame` join `sstoreStep_eq_frame` and `sstore_of_accountG_frame`: they drop the hypothesis that the fork is before Glamsterdam or the transaction is no frame transaction, and leave open the record of the frame transaction in the substate, but for its payer and the approval of the sender, which they keep.
+  The forms without the suffix keep that hypothesis: from Glamsterdam, a slot charge of state gas in a frame transaction records the frame of the slot, by EIP-8141, so their exact substate fails there.
+
+- In Lean, `pq_le_of_usePreregistration_eq_none` (`Consensus/Proofs/Transition/Preregistrations.lean`) shows that a preregistration can reject a deposit request only from PQ.
+
+- In Lean, `Consensus/Proofs/Transition/ExitStep.lean` shows the facts about exits, withdrawals and slashings that every step keeps at every fork, across the upgrade to PQ.
+  `ExitStep` holds the exit, withdrawal and slashing facts of a cap step, except that a set exit epoch may fall: the upgrade to PQ lowers the exit epoch of a validator without a PQ registration to the fork epoch, unless sooner, so `CapStep` fails there.
+  The exit epoch never rises and a set one stays set, a slashed validator keeps its withdrawable epoch, and a retired validator keeps both epochs.
+  `ExitStep.refl` and `ExitStep.trans` compose it, and `CapStep.toExitStep`, `upgradeToPq_exitStep`, `upgradeNext_exitStep`, `processUpgrades_exitStep`, `Step.exitStep` and `Run.exitStep` give it.
+
+- In Lean, from PQ an honest builder signs a bid and an envelope with leanXMSS at the leaf given, as the honest builder of EIP-8530 does: `getExecutionPayloadBidXmssSignature` and `getExecutionPayloadEnvelopeXmssSignature` (`Consensus/HonestBuilder.lean`).
+  `getExecutionPayloadBidXmssSignature_signsAt` and `getExecutionPayloadEnvelopeXmssSignature_signsAt` give the root signed, so the leaf counter of `Cryptography/Proofs/Xmss/Leaves.lean` applies to them.
+  `verifyExecutionPayloadBidSignature_of_xmssSign` and `verifyExecutionPayloadEnvelopeSignature_of_xmssSign` show that such a signature passes its check when the signer's leanXMSS key accepts the signatures of its secret key at that leaf.
+
+- In Lean, `computeBalanceWeightedSelection_cutPtc` (`Consensus/Proofs/PayloadTimeliness.lean`) applies `computeBalanceWeightedSelection_take` to the payload committee: cut to its size at PQ, a committee is the selection that the same draw makes at that size, from the same state, fork, candidates and seed.
+  So each committee that the upgrade cuts keeps the members that the draw of its Heze state selects at the PQ size; the draw on the PQ state is not compared.
+
+- In Lean, `Cryptography/Proofs/LeanSphincs/Permutations.lean` runs leanVM's leanSPHINCS verifier over a permutation that counts its calls.
+  `verifyPermutations_le` bounds a verification at 515 Keccak-f[1600] permutations on every input, `verifyPermutations_of_verify` makes it exactly 515 when it accepts, and `value_verify_countedPermutation` shows the counted run gives the deployed verdict.
+  `value_verifyFields` and `count_verifyFields` state the same on the fields that leanVM reads from the bytes.
+
+- In Lean, `PqUncrossed first last` (`Consensus/Proofs/Transition/ForkBoundary.lean`) names a span of forks that does not cross into PQ: it ends before PQ, or it starts at PQ.
+  `PqUncrossed.of_lt_pq`, `PqUncrossed.of_pq_le` and `PqUncrossed.refl` give it, `PqUncrossed.suffix` and `PqUncrossed.prefix` keep it on the end and the start of a span, and `Run.pqUncrossed_suffix` and `Run.pqUncrossed_prefix` do so for runs.
+  The hypotheses `last.fork < .pq ∨ .pq ≤ first.fork` of the run lemmas now read `PqUncrossed first.fork last.fork`, which is the same proposition, so callers of the lemmas that still take it are unchanged.
+
+- In Lean, `upgradeToPq_builders` (`Consensus/Proofs/Transition/UpgradePq/Builders.lean`) states the builder registry after a successful upgrade to PQ, by the key migration rule of EIP-8530 (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  The registry keeps its length, and each builder keeps its position, version, execution address, balance and deposit epoch.
+  A registration is eligible unless its data is the legacy key of a builder of the state.
+  A builder with an eligible registration takes the key of its last one.
+  A builder without an eligible registration takes the key derived from its BLS key.
+  Its withdrawable epoch is then capped at the current epoch of the state being upgraded.
+
+- In Lean, `Consensus/Proofs/Transition/ValidatorKeysPq.lean` shows that no two validators share a key along a run from genesis at every fork, across the upgrade to PQ.
+  `Run.pubkeysDistinct_or_legacyKeyCollision` gives distinct keys at the last state of a run, or a `LegacyKeyCollision` among `Run.legacyKeys`, the BLS keys from which the upgrade to PQ derives legacy leanXMSS keys: two different keys with one Keccak-256 legacy key.
+  `upgradeToPq_pubkeysDistinct` is the upgrade step: Heze rejects a registration of a PQ key that another validator registered, and the upgrade drops a registration of the legacy key of a validator, so a registered key, a legacy key and another registered key never meet.
+  `Run.pqRegistrationsDistinct` carries `PqRegistrationsDistinct` along a run: `Frame` has a new field `pqRegistrationsDistinct`, kept by the registration requests, by the removal of a registration at a validator exit, a consolidation or a builder exit (`initiateBuilderExit_pqRegistrationsDistinct` for the last), and by the upgrade to Heze, which starts both lists empty (`upgradeNext_pqRegistrationsDistinct`).
+  `validatorPqData_getElem?_eq_some` names the registration that gives an index its PQ data, whose key is the legacy key of no validator, and `Run.legacyKeys_eq_nil` shows that a run ending before PQ derives no legacy key.
+  `signedConflict_of_accountable` and `accountableKeys_subset_signedConflictKeys` hold at every fork when a run that reaches PQ has the upgrade in the shared prefix (`PqInSharedPrefix`), with the three leanXMSS soundness assumptions and the new alternative `LegacyKeyCollision shared.legacyKeys`; their former forms, for runs that end before PQ, are `signedConflict_of_accountable_of_lt_pq` and `accountableKeys_subset_signedConflictKeys_of_lt_pq`.
+
+- In Lean, `validatorPqData_getElem?` (`Consensus/Proofs/Transition/UpgradePq/Validators.lean`) gives the PQ data that each validator index takes at the upgrade to PQ (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  It is the data of the last registration for that index whose key is not the legacy key of a validator of the Heze state.
+  With `upgradeToPq_validator`, it gives each validator after a successful upgrade from the registrations alone.
+
+- In Lean, `Execution/Proofs/Network/Pool.lean` adds `blobHashes_of_mayBroadcastWhole`: no transaction that a node may send whole carries blobs.
+  `Execution/Proofs/Transactions/Network.lean` adds the round trips of `BlobCarrier`, `checkCarriesBlobs_eq_ok_iff`, `hasNetworkForm_iff`, `validateNetwork_of_frame_nil` and `validateElided_of_frame_nil`, and `Execution/Proofs/Rpc/Submit.lean` shows that a frame transaction in the form of a block is never read as a network form (`startsWithList_of_decodeTransaction_frame`).
+
+- `Transactions/FrameFees.lean` adds `frameDisbursement_burned_le`, which shows that the escrow of a frame transaction covers its burn once its gas used is at most its maximum gas, and `frameDisbursement_sum_of_burned_le`, which splits such an escrow into the burn, the tip and the refund.
+
+- In Lean, `Consensus/Proofs/DirectSafety/StarkSite.lean` adds the check site of accountable safety at PQ, where one STARK proof shows the signatures of all the attestations of a block.
+  `StarkSite` is a block step of a run at PQ whose proof check passed on the state after its attestations, `starkCalls` collects the statements and proof bytes of those accepted checks, and `starkSignings` the data of their attestations with the attester domain.
+  `Run.xmssSignedIn_of_vote` shows that, under `AggregateSoundOn` for those calls and from a genesis built from deposits, each vote that a block of the run casts at PQ is a leanXMSS signature of the signing root of its data, in the attester domain of the run and among `starkSignings`, by the leanXMSS key of its validator in the state before the block.
+
+- In Lean, `Consensus/Proofs/Transition/StarkStatements.lean` proves what the proof of a block at PQ covers.
+  `exists_statement_of_attester` (and `exists_statement_of_attestingIndicesOf`, for a given shuffle) gives each attester of an attestation a statement of it that holds its leanXMSS key, with the signing root of the data under the attester domain at its target epoch as message; `getAttestationStatements_subset_getBlockStatements` puts the statements of each attestation of a block among those of the block; `committeesAttestersOf_of_groups` flattens the groups of attesters into the attesters.
+  `processAttestation_signingInputsKept` and `foldAttestations_signingInputsKept` show that an attestation and the attestations of a block keep the registry, the RANDAO mixes, the fork versions and the genesis validators root, and `getDomain_eq_of_eq` reads the domain of an epoch from the last two.
+  `getAttestationStatements_of_attesterShuffle` moves there from `HonestAggregateSignatures`.
+  `PqInSharedPrefix.xmssPubkey_eq` shows that a tail from a state at PQ, reached from a genesis built from deposits, keeps the leanXMSS key of each validator of that state, through `requestPubkey_injective`.
+
+- In Lean, `Consensus/Proofs/DirectSafety/IndexSafety.lean` states the four headline bounds of direct accountable safety counted by index: `accountable_safety_indices`, `accountable_safety_third_indices`, `accountable_safety_signed_indices` and `accountable_safety_signed_third_indices`.
+  Each has the hypotheses of its form keyed by BLS key, and weighs the unslashed active indices of the last common state against the accountable indices, or against `signedConflictIndices`, with `indexWeight`.
+  The keys of a run from genesis are distinct, so the signed forms follow from their keyed forms through the stake equalities, and the unsigned forms from the keyed bound restricted to votes from the left finalized epoch; the keyed statements do not change.
+  The BLS key field of a validator holds the request form of its leanXMSS key from PQ, not a BLS key; two docstrings that called every such key zero now say it holds the request form of the leanXMSS key.
+
+- In Lean, `Consensus/Proofs/DirectSafety/Indices.lean` names a validator of accountable safety by its index in the registry of the shared prefix, the first step toward accountable safety at PQ, where the upgrade rewrites each validator key from the registrations of its own chain.
+  `AccountableAt` and `accountableIndices` are the index forms of `Accountable` and `accountableKeys`; an index past the registry of the last common state is never accountable, since each branch appends its own validators.
+  With distinct BLS keys at the last common state, `stake_unslashedKeys` weighs the unslashed active keys as their indices, with `indexWeight`, and `stake_accountableFrom_le_accountableIndices` bounds the keys accountable from the left finalized epoch by the accountable indices.
+  `PqInSharedPrefix` names the hypothesis that the PQ upgrade lies in the shared prefix, so that the leanXMSS key of an index is the same on both branches.
+
+- In Lean, `Cryptography/Proofs/Xmss/Leaves.lean` shows that an honest signer whose counter of leaves only moves forward never draws one leanXMSS leaf twice, so its signatures at two draws use two leaves.
+  `XmssLeafHistory` lists the leaves drawn with `getNextXmssLeafIndex`, where the counter may also move on between draws, never back, as after a restore.
+  `XmssLeafHistory.increasing` shows that the leaves drawn strictly increase, `XmssLeafHistory.nodup` and `XmssLeafHistory.getElem_ne` that no leaf is drawn twice, `XmssLeafHistory.bounds` that each lies between the first counter and the last, and `XmssLeafHistory.append` joins two histories.
+  `XmssLeafHistory.signs_ne` gives two signatures made at two draws two different leaves.
+  `getNextXmssLeafIndex_ok_iff` and `getNextXmssLeafIndex_ok_of_lt` state a draw, which fails only when the counter is at the last 64-bit leaf, `2^64 - 1`.
+  Each duty function signs the signing root of its object, under its domain, at the leaf given (`getBlockXmssSignature_signsAt` and the others).
+  `XmssSignerRun.signs_ne` shows that the signatures at two places of a run of a signer are made at two different leaves, across crashes and restarts, whatever the duties.
+  From PQ an honest attestation is signed at the leaf that its validator chooses for the target epoch: `getAttestationXmssSignature`, `constructSingleAttestation`, `honestCommitteeAggregate` and `honestAttestation` take that leaf, and there is no fixed attestation leaf.
+  `XmssSignerRun.leaf_ne` shows that two different items whose leaves one run releases get two different leaves.
+  `xmssLeaf_ne_of_run` (`Consensus/Proofs/HonestAttestations.lean`) applies it to the attestation leaves of two target epochs.
+  `getAttestationXmssSignature_of_honestCommitteeAggregate`, `signedAt_of_honestCommitteeAggregate` and `xmssSignature_of_honestCommitteeAggregate` show that an honest single attestation is the vote of its attester, signed by the attester signer at its leaf for the target epoch.
+  `XmssDuty` names the duties that sign with a leanXMSS key: votes, blocks, aggregates and proofs, payload attestations, preferences, and the envelope of a self-built payload.
+  `XmssDuty.SignedAt` ties a signature to the signer function of its duty, and `XmssDuty.SignedAt.signs` gives it as a signature at its leaf.
+  `XmssDuty.leaf_ne` shows that a validator that draws the leaves of all its duties from one run gives two different duties two different leaves; `XmssDuty.signsAt_ne` adds that each signature, made by the signer of its duty, is at its leaf.
+  A leaf then signs one message only if an honest validator signs at most one message for each duty, which these theorems do not prove.
+  `leaf_ne_of_honestCommitteeAggregate` (`Consensus/Proofs/HonestAttestations.lean`) shows that an honest vote and any other duty drawn from the same run use two different leaves.
+
+- In Lean, `Consensus/HonestVrf.lean` derives the tree of secrets of a validator from its VRF seed, for the VRF root and the reveals that EIP-8530 adds: `computeVrfSecret`, `computeVrfNode`, `computeVrfRoot` and `computeVrfProof`.
+  `isValidVrfProof_computeVrfProof` (`Consensus/Proofs/HonestVrf.lean`) shows that the honest reveal of a slot below `2^31` is valid under the VRF root of the seed.
+  `computeVrfNode_zero` and `computeVrfNode_succ` give the recursion of a node, `computeVrfProof_zero` the secret of a reveal, and `computeVrfNode_branch` that entry `h + 1` of its branch is the sibling of the ancestor of the leaf at height `h`.
+  `hashVrfChildren` names the hash of two children, which `isValidVrfProof` now reads; its behaviour is the same.
+
+- In Lean, from PQ the aggregators of a committee are staggered by their position in its aggregation committee.
+  `getAggregationCutoffMs` gives when the aggregator at a position stops collecting votes, and `getAggregationCutoffMs_le_getAggregateDueMs` that this is no later than its aggregate is due.
+  `getAggregateDueMs_of_lt_pq` shows that the position plays no part before PQ, and `getAggregateDueMs_of_pq_le` unfolds the time from PQ.
+  `isAggregatorOf` decides whether a validator aggregates for a committee: by its selection proof before PQ, by membership of the aggregation committee from PQ (`isAggregatorOf_of_pq_le`).
+  `shouldBroadcastAggregate` decides whether an aggregator broadcasts its aggregate, and `shouldBroadcastAggregate_eq_false_iff` shows that it keeps it exactly when one received aggregate of the same data and committee covers its bits.
+- In Lean, `getAggregateStark` proves the signatures of the attesters of an aggregate, and `verifyAggregates_getAggregateStark` (`Consensus/Proofs/HonestAggregation.lean`) shows that the proof passes the check of its one statement when the prover proves what it is given (`XMSSProver.ProveCompleteOn`).
+  From PQ, `verifyAggregates_constructAggregateOfSingleAttestations` (`Consensus/Proofs/HonestAggregateSignatures.lean`) shows that the proof of an aggregate of honest single attestations passes the check of its statements, when each signer's leanXMSS key accepts its signatures at the leaf used and the prover of the aggregator proves what it is given (`XMSSProver.ProveCompleteOn`).
+  `getAggregateXmssSignatures_ok` gives those signatures in committee order, and `committeeAttesters_ofFn` gives the attesters of bits that test each seat, in order.
+  `getAttestationStatements_constructAggregateOfSingleAttestations` gives the one statement of such an aggregate: the leanXMSS keys of the members that attest, in committee order, on the signing root of the data.
+  `getAttestationStatements_of_attesterShuffle` reads the statements from the shuffle of the epoch, as gossip does.
+  `aggregateSignaturesOutcome_constructAggregateOfSingleAttestations` closes the loop on gossip: from PQ the topic of aggregates accepts the aggregator and the STARK proof of an honest aggregate, so that the checks after them decide the outcome.
+  `Cryptography/Proofs/Xmss/ClaimSet.lean` gives checks and a prover of the claim-set kind, from any check and signer of one signature, that meet both `XMSSProver.ProveCompleteOn` and `XMSSProver.MergeSoundOn` (`claimSet_proveCompleteOn`, `claimSet_mergeSoundOn`) and reject a proof with no entry.
+
+- In Lean, `upgradeToPq_builderPendingWithdrawals` and `upgradeToPq_builderPendingPayments` (`Consensus/Proofs/Transition/UpgradePq/BuilderPayments.lean`) state what a successful upgrade to PQ does to the builder payments, by the key migration rule of EIP-8530 (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  The withdrawals keep the existing ones in order.
+  Then each payment slot that settles adds its withdrawal, in slot order.
+  A slot settles if it holds a bid, its builder did not register, and it reaches the payment quorum.
+  A payment slot without a bid stays, and a slot with a bid stays if its builder registered and becomes empty otherwise, whatever its weight.
+
+- In Lean, `upgradeToPq_pendingDeposits` (`Consensus/Proofs/Transition/UpgradePq/PendingDeposits.lean`) gives the pending deposit queue after a successful upgrade to PQ (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  A deposit for the key of a Heze validator takes the request form of the leanXMSS key of the first such validator.
+  Other deposits keep their keys.
+  The queue order, withdrawal credentials, amounts, signatures and slots stay unchanged.
+
+- In Lean, `computeAggregationCommitteeOf_first_at_cap` (`Consensus/Proofs/AggregationCommittee.lean`) concerns the aggregation committees of EIP-8530 (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  A first member of a beacon committee at the cap of the draw is the first member of a computed aggregation committee, for every seed.
+  The cap is `MAX_EFFECTIVE_BALANCE_ELECTRA` from Electra, so a validator at the 32 ETH cap of its credential does not qualify.
+  The theorem assumes no bound on the products of the draw: a successful computation implies one (`drawFits_of_drawAccepts`).
+  `prefix_of_drawAggregators` shows that the draws keep the aggregators drawn before first, in their order.
+
+- In Lean, `Consensus/DepositPubkey.lean` reads the 48-byte key field of a PQ request, as EIP-8530 specifies.
+  `computeLegacyXmssPubkey` hashes the BLS key followed by `LEGACY_XMSS_PUBKEY_DOMAIN`.
+  `computeLegacyVrfRoot` hashes it followed by `LEGACY_VRF_ROOT_DOMAIN`.
+  `isLegacyPubkey_append_iff` (`Consensus/Proofs/DepositPubkey.lean`) shows that a key is legacy exactly when its 16-byte prefix is not `XMSS_DEPOSIT_PREFIX`.
+  `computeDepositPubkey_prefixed` recovers an XMSS key after that prefix.
+  `computeDepositPubkey_legacy` gives the derived key for any other prefix.
 
 - In Lean, the event route of the drift and accountable safety with the source envelope hold at every fork, also past Gloas, with the flagged envelope (part of [#5627](https://github.com/ethereum/EthLib/issues/5627)).
   `derivedDrift_le_sourcesWith` (new, `Consensus/Proofs/DirectSafety/IntervalBounds.lean`) bounds the drift of a run by `sourceDriftWith gloas`, and `source_safetyWith` (new, `SourceSafety.lean`) reads both runs' envelopes there; the flag must be set from Gloas on, and a run from before Electra into Gloas assumes `GloasChurnOrder`. With the flag, each churn of the envelope is the larger of its Electra and Gloas envelopes, and the pending deposits are charged at `Apriori.activationChurnFor`, which bounds the activation churn of EIP-8061. `derivedDrift_le_sources` and `source_safety` are their wrappers with the flag off.
@@ -3744,6 +4423,391 @@ Not yet released.
 
 ### Changes that break callers
 
+- In Lean on the PQ branch, the committee lemmas ask for valid committee counts only from PQ, since no earlier rule reads them.
+  `one_le_getCommitteeCountPerSlot`, `getCommitteeCountPerSlot_le`, `committeeCount_fits`, `getBeaconCommittee_exists`, `getBeaconCommittees_exists` and `exists_mem_getBeaconCommittee` (`Consensus/Proofs/Accessors.lean`) take `valid : .pq ≤ rulesFork → config.CommitteeCountsValid preset`.
+  The fork of the rules of the first two was explicit, with the state's fork as default, and is now implicit; a caller without an expected type passes `(rulesFork := fork)`.
+  `Store.not_mem_getCommitteesBetweenSlots_of_mem`, `Store.mem_getCommitteesBetweenSlots_of_active` and `Store.mem_getCommitteesBetweenSlots_of_not_mem` (`Consensus/Proofs/ForkChoice/FastConfirmation/Basic.lean`) and `Store.sub_computeCommitteeWeightBetweenSlots_le_remaining` (`Indicators.lean`, same folder) take it for the fork of the rules.
+  A caller with the old premise passes `fun _ => valid`.
+  `shuffleRoom_of_size_le`, `committees_of_size_le`, `ContinuationSteps.toConditions` and `ForkContinuationSteps.toConditions` (`Consensus/Proofs/PlausibleLiveness.lean`) drop the premise, since their state is before PQ.
+  `signedConflict_of_slashed_of_lt_pq` (`Consensus/Proofs/DirectSafety/SignedSafety.lean`) fixes its leanXMSS relation to the empty one, which its conclusion does not read before PQ.
+
+- In Lean and Python on the PQ branch, leanXMSS and the VRF tree move to 144 bits, as consensus-specs `pq` at [`ba67f6b`](https://github.com/ethereum/consensus-specs/tree/ba67f6b06e2bfd082f0b70688c47b55c01b75a63) and leanVM at [`ae8153d`](https://github.com/leanEthereum/leanVM/tree/ae8153db6b1d4e1baa47e4921bbf64352d99e7f0) define them (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  A leanXMSS key (`XMSS_PUBKEY_SIZE`) and a VRF root (`VRFRoot`, new) take 36 bytes, a signature (`XMSS_SIGNATURE_SIZE`) 1894 bytes, and a signed message 36 bytes: the 32-byte signing root followed by 4 zero bytes (`padToMessage`, new).
+  `XMSSProver.sign`, `XMSSChecks.verify`, `XMSSAggregateStatement.message` and every theorem that states a leanXMSS signature take that 36-byte message.
+  The VRF tree has depth 32 (`VRF_TREE_DEPTH`), and its secrets, leaves and nodes hash with SHAKE256 read to 36 bytes (`shake256To36`, new in `Cryptography/Hash/Keccak/Shake.lean`, over master's `shake256`); a secret is 36 bytes of a batch of 1024 (`VRF_SECRET_BATCH_SIZE`, new).
+  The legacy key and VRF root of a BLS key are SHAKE256 at 36 bytes, and a deposit names a leanXMSS key after 12 zero bytes (`XMSS_DEPOSIT_PREFIX`), its VRF root being the first 36 bytes of the signature field.
+  The Heze PQ data of a validator is 72 bytes and that of a builder 36 (`pqKey`, `pqVrfRoot`), and on the execution side the validator `pq_data` of EIP-8483 at `03b1c726` is 72 bytes (`VALIDATOR_PQ_DATA_SIZE`).
+  `computeVrfSecret_eq`, `computeLegacyXmssPubkey_eq`, `computeLegacyVrfRoot_eq`, `computeDepositVrfRoot_append`, `computeDepositVrfRoot_requestPubkey`, `pqKey_append`, `pqVrfRoot_append`, `pqKey_append_pqVrfRoot` and `Builder.xmssPubkeyAt_of_pq` state the new sizes and hashes.
+  Python: the sizes of the PQ containers change with the above.
+
+- In Lean and Python on the PQ branch, the leanSPHINCS verifier of EIP-8141 rejects every proof.
+  leanVM at `ae8153d` defines only a 144-bit leanSPHINCS, with 36-byte keys and messages and 5646-byte signatures, while EIP-8141 takes the 128-bit one with 32-byte keys and messages.
+  `ProofVerifiers.leanVM` is removed, and the exports pass `ProofVerifiers.rejectAll`; `eth_leansphincs_verify` keeps the sizes of EIP-8141 and answers 0.
+  Removed: `LEANSPHINCS_SIGNATURE_LENGTH_eq_signatureByteCount`, `leanSphincsVerifier_leanVM`, `leanSphincsVerifyExport_eq`, `proveWithProtocolVerifier_leanVM_leanSphincs`, `checkFrameInclusion_hasClaim_leanSphincs`, and the permutation count of `Cryptography/Proofs/LeanSphincs/Permutations.lean`.
+  `checkFrameInclusion_not_hasClaim_leanSphincs_of_rejectAll` (new) states that no `HASCLAIM` then names the leanSPHINCS verifier.
+
+- In Lean on the PQ branch, the leanVM packages `statement` and `lean-xmss-security` move to [`ae8153d`](https://github.com/leanEthereum/leanVM/tree/ae8153db6b1d4e1baa47e4921bbf64352d99e7f0), and `fast_fields` leaves the manifest.
+  The bridges of `Cryptography/Proofs/HashSignatures.lean`, `Cryptography/Proofs/Xmss/LeanVM.lean` and `Cryptography/Proofs/Hash/Keccak/LeanVM.lean` state the same equalities on the 144-bit types.
+
+- In Lean on the PQ branch, `EthLib.Execution.Evm.Logic.extendMemory_of_le` moves from `Execution/Proofs/Evm/Logic/Region.lean` to `Execution/Proofs/Evm/Gas/Memory.lean`, as `EthLib.Execution.Evm.extendMemory_of_le`, so that the instruction proofs use it.
+  Its statement does not change.
+  A caller that writes `Logic.extendMemory_of_le`, or that opens only `EthLib.Execution.Evm.Logic`, now names `EthLib.Execution.Evm.extendMemory_of_le`.
+
+- In Lean on the PQ branch, `Logic.popTopics_append` moves from `Execution/Proofs/Evm/Logic/Log.lean` to `Execution/Proofs/Evm/Instructions/LogData.lean`, as `popTopics_append` in the namespace `EthLib.Execution.Evm`, so that the LOG step lemmas use it.
+  Its statement does not change.
+
+- In Lean and Python on the PQ branch, the statements of an attestation that names no committee read no shuffle, as the spec reads no committee then (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `getAttestationStatements` (`Consensus/Transition/Block.lean`) failed when the shuffle of the epoch failed, which no named preset reaches.
+  `getAttestationStatements_eq_ok_iff` now takes an attestation that names a committee; `getAttestationStatements_eq_ok_iff_of_nil` (new) states the other case.
+
+- In Lean and Python on the PQ branch, the move of a window of committees fails when the slot after the epoch it draws does not fit in 64 bits, as the exclusive end of the spec's range of slots does (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  This holds for the payload timeliness window from Gloas (`processPtcWindow`) and the aggregation window from PQ (`shiftCommitteeWindow`), and for the first aggregation window (`initializeAggregationCommitteeWindow`), which needs the first slot of the epoch after the lookahead to fit.
+  Before, each slot was checked alone, so a drawn epoch whose last slot is 2^64 - 1 was accepted.
+  `processPtcWindow_eq` and `shiftCommitteeWindow_eq` restate the new check; `shiftCommitteeWindow_eq_ok_iff`, `shiftAggregationCommitteeWindow_eq_ok_iff` and `initializeAggregationCommitteeWindow_eq_ok_iff` gain the condition.
+  The totality theorems `processPtcWindow_ok`, `processAggregationCommitteeWindow_ok`, `initializeAggregationCommitteeWindow_ok`, `processEpoch_total_of_electra` and the field `PqUpgradeReady.slotRoom` take the bound on that slot strictly below 2^64.
+  `committeeWindowPosition_eq_ok_iff` drops its hypothesis that an epoch has a slot.
+
+- In Lean on the PQ branch, `validatorPqRegistrationsAfter` and `builderPqRegistrationsAfter` (`Consensus/Proofs/Transition/PqRegistrationContracts.lean`) are removed, so that each PQ registration request rule exists once (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `processValidatorPqRegistrationRequest_eq_ok_iff` and `processBuilderPqRegistrationRequest_eq_ok_iff` now state the result of the request directly, and `processParentPqRegistrations_eq_ok_iff` states the result as the fold of the request rules.
+
+- In Lean on the PQ branch, `getAggregateXmssSignatures_ok` (`Consensus/Proofs/HonestAggregateSignatures.lean`) is removed: the forward direction of `getAggregateXmssSignatures_eq_ok_iff` states it, and `committeeSingles_find?` (new) turns one search into the other (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  The upgrade contract `UpgradedToPq` now extends `CarriedToPq` (new), so its anonymous constructor takes the carried fields as one first argument; field names are unchanged.
+
+- In Lean on the PQ branch, the rule `FrameStepRules.tstore` (`Execution/Proofs/Evm/Call/StepRules.lean`) asks only for a write at the account of the frame, the only one that TSTORE makes; an instance drops the address argument.
+  `RunsAway` moves from `Execution/Proofs/Evm/Call/StorageAway.lean` to `Execution/Proofs/Evm/Call/BurnRun.lean`, in the same namespace.
+
+- In Lean on the PQ branch, on a state at PQ the signature check of a backfilled envelope skips the envelopes of the blocks before the PQ fork, as the `pq` branch of consensus-specs does at ba67f6b (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  An envelope of the PQ fork is checked with the leanXMSS key that the state holds (`verifyBackfilledEnvelopeSignature`, `Consensus/ReqResp/EnvelopeBackfill.lean`); `verifyBackfilledEnvelopeSignature_of_before_pq` (new) states the skip.
+
+- In Lean and Python on the PQ branch, the check of a payload envelope against the state after its block checks the signature last, after the match with the block and its bid, the timestamp and the withdrawals, as consensus-specs#5771 orders it (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  An envelope that fails several checks reports the first that fails in the new order (`verifyExecutionPayloadEnvelope`, `Consensus/Transition/Payload.lean`).
+  The match is `checkEnvelopeMatchesBlock` (new), and `checkEnvelopeMatchesBlock_ok_iff` (new) states it; `verifyExecutionPayloadEnvelope_ok_iff` keeps its statement.
+  `verifyBackfilledEnvelope`, `isOriginalBuilder` and `verifyBackfilledEnvelopeSignature` (`Consensus/ReqResp/EnvelopeBackfill.lean`, new) check the envelopes that a node backfills below its checkpoint, and `Consensus/Proofs/ReqResp/EnvelopeBackfill.lean` (new) states their checks.
+
+- In Lean and Python on the PQ branch, the fork choice, gossip validation and its events, the publish and pool endpoints, whether a node is optimistic and the state root of a proposer accept PQ (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `eth_consensus_fork_choice`, `eth_consensus_is_optimistic_node`, the other optimistic sync exports, `eth_consensus_compute_new_state_root` and `eth_consensus_api_post` stopped at Heze.
+  Gossip validation at PQ took only attester slashings; it now takes every topic that PQ carries, and rejects the exit, sync committee and credential change topics that PQ removes with `pq removes the topic <topic>`, code 0.
+  `api_post` rejects the pool endpoints of those objects at PQ with `pq removes the endpoint <endpoint>`, and `eth_consensus_api_gossip_event` accepts PQ and rejects those topics.
+  The light client exports reject PQ with `pq has no light client`, code 0, where they said that PQ was not yet specified.
+  `eth_consensus_gossip_topics` gives the topics of PQ.
+  At PQ these exports verify leanXMSS signatures with leanVM, and accept every STARK proof.
+- In Lean and Python on the PQ branch, the preset parameters, the JSON of the containers, the Beacon API and the Gloas Builder API exports accept PQ (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `eth_consensus_parameters`, `eth_consensus_api_json`, `eth_consensus_api_ssz` and the answers of the Beacon API on a state, a block or a store stopped at Heze, and so did the Builder API and Relay API exports.
+  At PQ the parameters give `MAX_ATTESTATIONS_PQ`.
+  A container of Heze that PQ drops gives `pq removes the container <name>`, code 0, in `ssz_static`, `api_json` and `api_ssz`; `ssz_static` said `no container <name> at pq`.
+  At PQ the endpoints of the sync duties, the sync committees, the sync committee rewards and the sync committee contributions fail with code 0 and `pq removes the sync duties`, `pq removes the sync committees`, `pq removes the sync committee rewards` and `pq removes the sync committee contributions`.
+  The pool endpoints of exits, of changes of credentials and of payload attestations fail with code 0 and `pq removes the endpoint <endpoint>`.
+  The Gloas Builder API requests that the BLS key of a proposer signs give `pq removes the BLS keys that sign builder requests`, code 0: from PQ a validator has a leanXMSS key and no BLS key.
+  The light client bootstrap rejects a case at PQ with `pq has no light client`.
+  The exports that read the store of a fork choice case, the check of a fetched bid and the submission of a full block take their checks of signatures, and their C exports move to `EthLib/Engine/Exports/LeanVM.lean`: `api_resolve`, `api_header`, `api_headers`, `api_payload_envelope`, `api_payload_envelope_ssz`, `api_attestation_data`, `api_payload_attestation_data`, `api_syncing`, `api_fork_choice`, `api_chain_heads`, `api_chain_events`, `api_fast_confirmation_event`, `validate_bid` and `submit_signed_block_status`.
+  At PQ they verify leanXMSS signatures with leanVM, and accept every STARK proof; before PQ they check BLS signatures as before.
+  The Lean functions `storeOfCase` and `storeOfCaseWith` take those checks first.
+- In Lean and Python on the PQ branch, the forkchoice update of a proposer on a store and the finalized block hash of a store accept PQ (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `eth_engine_prepare_execution_payload_gloas` and `eth_engine_finalized_execution_block_hash` stopped at Heze, and replayed the steps of their case with the BLS checks, which reject every leanXMSS signature.
+  A case at Heze whose configuration schedules PQ thus dropped each PQ block whose signature it checked.
+  The Lean functions `preparePayloadOnStore` and `finalizedExecutionBlockHashOf` take their checks of signatures first, and their C exports move to `EthLib/Engine/Exports/LeanVM.lean`.
+  At PQ they verify leanXMSS signatures with leanVM, and accept every STARK proof; before PQ they check BLS signatures as before.
+- In Lean on the PQ branch, the payload attributes event of a proposer on a store checks signatures as the other exports on a store do (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  The Lean function `payloadAttributesEventGloasOf` takes its checks of signatures first, and the C export `eth_engine_payload_attributes_event_gloas` moves to `EthLib/Engine/Exports/LeanVM.lean`, where it passes the checks of the bindings.
+  The event still covers Gloas only, so it still checks BLS signatures; its Python API is unchanged.
+- In Lean and Python on the PQ branch, `EthLib/Engine/Exports/PyspecStark.lean` (new), a second root of `LeanVMExports`, holds four exports for the tests of the PQ vectors.
+  They run `process_operation`, `state_transitions`, `fork_choice` and `gossip_validation` with the stand-in for STARK proofs of the vectors' source in place of the check of proofs (`pyspecStarkStandIn`, `pyspecStarkChecks`).
+  The stand-in is no STARK; no function of the `ethlib` package calls these exports, and `bindings/python/tests/consensus/pyspec_stark.py` wraps them for the tests.
+  Only an extension built with `ETHLIB_TEST_EXPORTS=1` holds them, in the module `ethlib.cryptography._test_exports`, with the C of `bindings/python/test_exports.c`.
+  The release workflow never sets that variable, so no wheel holds them, and `contract.json` names none of them; `bindings/contract/test_exports.json` is their contract, and `_test_exports.pyi` their stub.
+  The 10 PQ cases with an invalid STARK proof now pass with the stand-in; under the default checks they stay strict xfails.
+  Without the module, as in the test of a wheel, the PQ vectors run with the exports of the package, and those 10 cases skip.
+
+- In Lean on the PQ branch, the default code of a frame transaction runs the set-delegate operation of [EIP-8141 at 4ac9c0fd](https://github.com/ethereum/EIPs/blob/4ac9c0fd0002975c199cfdecc49f9c025d036bd6/EIPS/eip-8141.md#set-delegate-operation) (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  A `SENDER` frame to a sender with no code, whose data starts with `SET_DELEGATE_SELECTOR` (`0xca5eb5e1`, new), sets the code of the sender to `0xef0101 || delegate` (`runsSetDelegate`, `setDelegateOperation`, `SetDelegateOutcome`, new, `Execution/Transactions/FrameProcess.lean`).
+  It reverts for data of other than `SET_DELEGATE_DATA_LENGTH` (24, new) bytes, a zero delegate or no secp256k1 claim of the sender; it halts when the state gas cannot pay `AUTH_BASE_STATE_GAS`, plus `NEW_ACCOUNT_STATE_GAS` for a sender that does not exist, or the execution gas cannot pay `SETSELFDELEGATE_WRITE_GAS`.
+  The write sets the code directly, through `setCode`, which also creates a missing sender.
+  `FrameSteps` has a new field `setDelegate`: each property that the frames keep must survive that write, from Hegotá, for a nonzero delegate; every instance in EthLib proves it.
+  `Proofs/Transactions/SetDelegate.lean` (new) proves that the write sets the code of the sender to the indicator of the delegate in the data and keeps the record of every other account (`setDelegateOperation_eq_written`, `getAccount_of_setDelegateOperation`, `getCode_of_setDelegateOperation`), that it disables the key of the sender (`ecdsaDisabled_of_setDelegateOperation`), that it never aborts, and that it never runs for an account whose key is disabled (`runsSetDelegate_eq_false_of_ecdsaDisabled`, `runsSetDelegate_eq_false_of_ecdsaDisabled_read`).
+  `RebuildState.setCode_ecdsaDisabledIndicator` and `keepsNonceOrCode_setCode_of_ne_empty` (new) cover a write of code at an account with nonce 0; `selfDelegateChanges_of_none` and `selfDelegateChanges_of_pending` (new) give the two cases of the SETSELFDELEGATE write price.
+
+- In Lean on the PQ branch, the call data floor of a frame transaction prices every encoded frame byte at 64 gas, as [EIP-8141 at 4ac9c0fd](https://github.com/ethereum/EIPs/blob/4ac9c0fd0002975c199cfdecc49f9c025d036bd6/EIPS/eip-8141.md#gas-accounting) requires (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  The floor is `FRAME_TX_INTRINSIC_COST` plus 64 gas per byte of the RLP of each frame (`frameContentBytes`, new); it no longer counts only the frame data, and the per-frame and value costs stay on the intrinsic side only (`frameIntrinsicGas`, `floorBaseGas` new, `Execution/Transactions/FrameGas.lean`).
+  At the provisional fork the floor still adds 64 gas per nonce byte of EIP-8250 and the access price of each nonce key.
+  `frameIntrinsicGas_floor_bounds` is removed: the intrinsic gas can now exceed the floor.
+  `frameIntrinsicGas_calldataFloor_ge` bounds the floor from `floorBaseGas` and one byte more than the data of each frame; `frameIntrinsicGas_append_frames` takes the encoded bytes of the new frames; `frameBaseGas_le_frameIntrinsicGas` bounds the floor from below by `floorBaseGas`, where it used `frameBaseGas`.
+  `frameIntrinsicGas_ok`, `frameContentBytes_append`, `frameContentBytes_ge`, `frameContentBytes_congr`, `encode_frame_size_withData` and `FRAME_TX_INTRINSIC_COST_le_floorBaseGas` are new, with `size_le_encode_bytes_size`, `encode_bytes_size_congr`, `joinEncodings_size_congr` and `encode_list_size_congr` (`Serialization/Proofs/Rlp/Bound.lean`).
+  `calldataFloor_ge_frames` and `processFrameTransaction_frames_le_gasUsed` count 499520 gas per frame of 7804 data bytes or more, where they counted 499931; `sphincsSizedFrames_le_33` keeps its bound of 33.
+
+- In Lean on the PQ branch, SETSELFDELEGATE follows [EIP-7851 at 3e077bf4](https://github.com/ethereum/EIPs/blob/3e077bf4a72708a04cf0afeb98eabf66eeabe190/EIPS/eip-7851.md#setselfdelegate), which hegota-devnet-0 pins (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  The instruction ends its frame as RETURN with no output does, and pushes nothing: its stack shape is now one word in and none out.
+  It costs `SETSELFDELEGATE_ACCESS_GAS` (100) for each attempt, plus `SETSELFDELEGATE_WRITE_GAS` (9000) when the new indicator differs from the pending one of the account, or from its code when none is pending (`selfDelegateWriteGas`, `selfDelegateChanges`, new).
+  A zero delegate halts with the new error `selfDelegateToZero`, where it pushed 0 before.
+  `OPCODE_SETSELFDELEGATE` (9500) is removed; `SETSELFDELEGATE_ACCESS_GAS` and `SETSELFDELEGATE_WRITE_GAS` replace it.
+  `selfDelegateState` moves from `Execution/Proofs/Evm/Instructions/SetSelfDelegate.lean` to `Execution/Evm/Instructions/SetSelfDelegate.lean`.
+  `setselfdelegateStep_eq_ok` now gives the second charge and the end of the frame, and has no case for the zero delegate; `setselfdelegateStep_follows` states `FollowsTables 1 0 SETSELFDELEGATE_ACCESS_GAS`, `setselfdelegateStep_fails` states `FailsByTables 1 0`, and `setselfdelegateStep_covers` bounds the access price.
+
+- In Lean and Python on the PQ branch, removing a PQ registration of Heze moves the last registration into its place and drops the last place, as consensus-specs#5978 does (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  It removes the first registration of the validator or of the builder key, and before kept the order of the others (`swapRemoveFirst`, `removeValidatorPqRegistration`, `removeBuilderPqRegistration`).
+  `initiateValidatorExit_registrations` and `queueConsolidation_validatorPqRegistrations` state the registrations after the exit with `swapRemoveFirst` in place of a filter.
+  `queueConsolidation_unregistered` and `queueConsolidation_suppresses_pqRegistration` take the new hypothesis `owners`: the registrations before have distinct owners, as `PqRegistrationsDistinct` gives.
+  `swapRemoveFirst_perm_filter` shows that under distinct owners the new list is a permutation of the old filtered one.
+
+- In Lean and Python on the PQ branch, a validator PQ registration request of Heze again accepts credentials of prefix `0x01` or `0x02`, as the `pq` branch of consensus-specs does since its merge d0578e66 of master (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  A validator with credentials of prefix `0x01` registers (`processValidatorPqRegistrationRequest`, `Consensus/Transition/PqRegistrations.lean`).
+  `processValidatorPqRegistrationRequest_cases`, `ValidatorPqRegistrationFrom`, `ValidatorPqRefreshReady`, `processValidatorPqRegistrationRequest_handoff` and `processValidatorPqRegistrationRequest_registrations_ok` state `hasExecutionWithdrawalCredential` where they stated `hasCompoundingWithdrawalCredential`.
+  The vectors in `tests/consensus/heze_pq_registration/` come again from consensus-specs master at bfc0d92d6, the merge of consensus-specs#5975, which has this rule and 64 bytes of PQ data.
+
+- In Lean on the PQ branch, the store of the fork choice holds each block with its fork, the second step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.blocks` maps a root to a `ForkedBeaconBlock`; `addBlock` and `getForkchoiceStore` insert the block with the fork of the store.
+  `Store.parentPayloadStatus` takes the fork of its rules first: pending before Gloas, and from Gloas full when the bid of the child builds on the bid of the parent, else empty, also for a block without a bid.
+  `Store.blockAt` (new) gives the block of a root at the fork of the store, and the new error `blockOfOtherFork` (code 56) a block of another fork; the safe and finalized execution block hashes, the fast confirmation check, the head check of a bid and the node view of the debug API read through it.
+  The gossip checks of an envelope, a column sidecar and a partial column sidecar reject a block of another fork, and the light client bootstrap of such a block gives code 404.
+  `Store.block` gives a forked block, and `getParentPayloadStatus`, `isParentNodeFull`, `validatePayloadVote`, `firstInvalidPayload`, the rival check of the publish API and `blockFork` of the debug API take forked blocks; `optimisticOf` keeps the blocks of its fork.
+  `Store.block_ok_iff` takes a forked block, `Store.blockAt_ok_iff` and `Store.parentPayloadStatus_mk` are new, and the theorems about the blocks of a store take forked blocks, or `some ⟨fork, block⟩` for a block that a rule reads at the fork of the store.
+  `Store.Reachable.block_of_fork` (new) shows that a reachable store holds only blocks of its fork; the block states of a store, the block rewards and the light client bootstrap read a block with `some ⟨fork, block⟩`, and the optimistic removal lemmas read the bid parent hash through `bidParentBlockHash`.
+
+- In Lean on the PQ branch, the store of the fork choice holds each block state and checkpoint state with its fork, the third step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `ForkedBeaconState` moves from `Consensus/Transition/ForkBoundary.lean` to `Consensus/Containers/Forked.lean`, with the same name and fields; `ForkedBeaconState.toForked` and `ForkedBeaconState.get?` (new) read it as a `Forked` value, with `get?_self`, `get?_eq_none` and `get?_eq_some_iff`.
+  `Store.blockStates` and `Store.checkpointStates` map to a `ForkedBeaconState`; `getForkchoiceStore`, `addBlock` and `storeTargetCheckpointState` insert the state with the fork of the store.
+  `Store.blockState` and `Store.checkpointState` move from `ForkChoice/Head.lean` to `ForkChoice/Store.lean` and read a state at the fork of the store; a state of another fork is the new error `blockStateOfOtherFork` (code 57) or `checkpointStateOfOtherFork` (code 58).
+  The gossip checks of a block, a bid, a sidecar header, an envelope and proposer preferences keep the presence check of the specification, then read the state through `Store.blockState`; the voting source of a block reads through it too.
+  `Store.blockState?` (new) reads a state at the fork of the store as an option, and a state of another fork as none; the state identifiers, the attestation data and the light client bootstrap read through it.
+  The exports' `importGossipBlock` and `gossipCaseStore` keep each state with its fork.
+  `Store.blockState_ok_iff` and `Store.checkpointState_ok_iff` move to `Consensus/Proofs/ForkChoice/Store.lean` and read `some ⟨fork, state⟩`; `Store.blockState?_eq_some_iff`, `Store.blockState?_of_none`, `Store.blockState_of_otherFork` and `Store.checkpointState_of_otherFork` are new.
+  `Store.Reachable.blockState_of_fork` and `Store.Reachable.checkpointState_of_fork` (new) show that a reachable store holds only states of its fork; `Store.Reachable.known_of_blockState` takes any forked state.
+  `Store.exists_storeTargetCheckpointState` takes a reachable store, since a held checkpoint state of another fork does not read back.
+  The theorems about the states of a store read `some ⟨fork, state⟩`, and the store invariants over states speak of the states at the fork of the store.
+  `validateExecutionPayloadEnvelope_of_otherFork`, `validateGloasDataColumnSidecar_of_otherFork` and `validateGloasPartialDataColumnSidecar_of_otherFork` (new) state the rejection of a block of another fork.
+
+- In Lean on the PQ branch, the store of the fork choice holds each verified payload and each latest vote with its fork, the fourth step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.payloads` maps a root to a `ForkedExecutionPayloadEnvelope`, and `Store.latestMessages` maps a validator to a `ForkedLatestMessage` (new, a `Forked LatestMessage` with `root`, `epoch` and `payloadPresent`); the handlers insert both with the fork of the store, and the presence checks of a payload ignore its fork.
+  `Store.payload` (new) reads a verified payload at the fork of the store; a payload of another fork is the new error `payloadOfOtherFork` (code 59). The gas limit walk of the envelope gossip check, the builder exit check of a bid and the payload parent of a proposal read through it, and the envelope endpoint gives code 404 for an envelope of another fork.
+  `Store.getSupportedNode` takes a forked vote and reads it at the fork of the store; a vote of another fork is the new error `latestMessageOfOtherFork` (code 60).
+  `recordVote` takes the preset, and a vote replaces another when `ForkedLatestMessage.replaces` (new) says so: by rank on one side of Gloas, as each fork specifies, and by epoch across Gloas, which is EthLib's choice.
+  `Store.Reachable.latestMessage_of_fork` and `Store.Reachable.payload_of_fork` (new) show that a reachable store holds only votes and payloads of its fork; `Store.Reachable.block_of_fork` moves to `Consensus/Proofs/ForkChoice/Reachable.lean`.
+  The theorems about the votes and payloads of a store read `some ⟨fork, message⟩` and `some ⟨fork, envelope⟩`; the rank lemmas of `recordVote` speak of votes of one fork, and `Store.foldl_recordVote`, `Store.recordVote_self`, `Store.onAttestation_voted`, `Models.Network.UpToDate.recorded`, `Models.Network.VoteAt.recorded` and `Models.Network.VoteAt.recorded_of_le` take a hypothesis that the votes before are of the fork of the store; `Store.VotesHaveOrigins` now also says that each vote is of the fork of the store.
+  `builderMayExit_eq_error_iff` has a second case, a parent payload of another fork; `findBlockCollision_valid` takes forked blocks and gives them at the fork of the store.
+  `Store.payload_ok_iff`, `Store.payload_of_none`, `Store.payload_of_otherFork`, `Store.getSupportedNode_of_otherFork`, `Store.storeTargetCheckpointState_latestMessages`, `payloadParentGloas_of_otherFork`, `builderMayExit_of_otherFork`, `payloadEnvelopeOf_of_otherFork`, `Store.parentPayloadStatus_of_parent_lt`, `Store.blockState?_eq_none_iff` and the `ForkedLatestMessage` lemmas `root_mk`, `epoch_mk`, `payloadPresent_mk`, `payloadPresent_mk_of_lt`, `replaces_mk` and `replaces_of_across` are new.
+
+- In Lean on the PQ branch, the fork-choice store reads each verified payload and each latest vote at its own fork, as the source does, the fifth step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  The errors `payloadOfOtherFork` (code 59) and `latestMessageOfOtherFork` (code 60), which the fourth step added, are removed, since the rules now read payloads and votes at their own fork; their codes are retired and stay unused, so the other codes keep their numbers. The envelope endpoint of the Beacon API still reads an envelope at the fork of the store. The Python rejection tables and `bindings/contract/contract.json` drop them.
+  `Store.payload` gives the verified payload with its fork, or `payloadNotVerified`. The gas limit walk of the envelope gossip check reads the parent payload's gas limit at its own fork (`ForkedExecutionPayloadEnvelope.gasLimit`, new).
+  `ExecutionRequests.convert` (new) gives requests from Gloas at another fork from Gloas: each list of both forks is copied, and a list that only the other fork has is empty. `ForkedExecutionPayloadEnvelope.executionRequestsAt` (new) converts the requests of a held envelope from its own fork.
+  The payload parent of a proposal applies the parent's requests converted to the fork of the state, as the sections on parent execution requests of the Heze and PQ validator guides say for a parent from before the fork. The builder exit check of a bid reads the parent envelope's exit requests converted to the fork of the bid, whose rules key the exit.
+  `Store.getSupportedNode` reads a vote by its side of Gloas (`ForkedLatestMessage.slot?`, new): under rules from Gloas a vote with a slot supports the full, empty or pending node as before, and a vote from before Gloas supports the pending node of its block, which is EthLib's choice; under rules before Gloas every vote supports the pending node of its block.
+  `Store.payload_ok_iff` reads a forked envelope; `builderMayExit_eq_ok_iff`, `exists_envelope_of_validateExecutionPayloadBid_eq_accept`, `payloadParentGloas_eq_ok` and `payloadAttributesEventOfHeadGloas_withdrawals` give a forked envelope and its requests through `executionRequestsAt`; `builderMayExit_eq_error_iff` loses its case of a parent payload of another fork and keeps only a missing payload.
+  `prepareExecutionPayloadGloas_eq_ok`, `latestBlockHash_of_prepareExecutionPayloadGloas`, `payloadExpectedWithdrawals_of_prepareExecutionPayloadGloas`, `slot_of_prepareExecutionPayloadGloas`, `parentRoot_of_prepareExecutionPayloadGloas` and `checkExecutionPayloadBid_of_prepareExecutionPayloadGloas` take the parent requests of the block as those of the held envelope through `executionRequestsAt`.
+  `Store.getSupportedNode_of_lt` holds for a vote of any fork. `Store.latestNode_ne_empty`, `Store.getHead_eq_ghost_full_of_gloas`, `Store.getHead_eq_ghost_full_withBoost_of_gloas`, `Store.getHead_eq_ghost_full_of_verified` and `Store.getHead_eq_ghost_full_withBoost_of_verified` take the payload votes of every held vote with a slot, of any fork.
+  `Store.payload_of_otherFork`, `Store.getSupportedNode_of_otherFork`, `builderMayExit_of_otherFork` and `payloadParentGloas_of_otherFork` are removed. `Store.getSupportedNode_of_slot?_none`, `ForkedLatestMessage.slot?_eq_none_iff`, `ForkedExecutionPayloadEnvelope.builderExits_executionRequestsAt`, `ForkedLatestMessage.slot?_mk`, `ForkedLatestMessage.slot?_mk_of_lt`, `ExecutionRequests.convert_self`, `ForkedExecutionPayloadEnvelope.gasLimit_mk` and `ForkedExecutionPayloadEnvelope.executionRequestsAt_mk` are new.
+- In Lean on the PQ branch, no field of the fork-choice store depends on its fork, the sixth step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.ptcTimeliness`, `Store.payloads`, `Store.payloadTimelinessVote` and `Store.payloadDataAvailabilityVote` are plain maps, no longer functions of a proof that the fork is from Gloas. `getForkchoiceStore` leaves them empty before Gloas, and the handlers write them from Gloas only. The fork parameter of `Store` stays for now and only marks the fork whose rules run; the next step removes it.
+  `Store.payload`, `Store.isPayloadVerified`, `Store.payloadTimeliness`, `Store.payloadDataAvailability`, `Store.removeFullDescendants`, `Store.ptcTimely`, `Store.shouldBuildOnFull`, `Store.shouldExtendPayload`, `Store.shouldApplyProposerBoost`, `Store.getPayloadStatusTiebreaker`, `Store.validatePayloadVote` and `Store.recordPtcVotes` lose their argument `gloas`, which only read those maps; so do the theorems about them, `Store.boostedNode`, `Store.boostScoreOfGloas`, `Store.FullParentsVerified` and the lemmas on the payloads and committee maps after a handler or a removal. `Store.getForkchoiceStore_fields` states the maps with the condition on the fork.
+  `Store.VotesSized`, `Store.SameVotes`, the conclusion of `Store.onInvalidPayload_eq` and the hypotheses of the vote delivery lemmas state the Gloas condition as an implication or a conjunction instead of a binder over its proof.
+  `Store.removeFullDescendants_eq`, `Store.removeFullDescendants_self`, `Store.removeFullDescendants_getSupportedNode`, `Store.removeFullDescendants_of_empty`, `Store.heaviestChild_of_previousSlot`, `Store.isAncestor_full_getHead_of_shouldExtendPayload`, `Store.isAncestor_empty_getHead_of_not_shouldExtendPayload`, `Store.isAncestor_full_getHead_of_timely`, `Store.Reachable.isAncestor_full_getHead_of_timely` and `Store.recordPtcVotes_error_of_votesSized` take `gloas` explicitly, since their statements no longer determine it.
+  The envelope endpoint of the Beacon API reads the held envelope at the fork of the given envelope, which is the version of the answer, instead of the fork of the store; `payloadEnvelopeOf`, `payloadEnvelopeResponse` and `payloadEnvelopeSsz` take a store of any fork, and `payloadEnvelopeOf_of_otherFork` no longer needs `gloas` and names its hypothesis on the held envelope `found`.
+  `Store.getSupportedNode_of_same_slot`, `Store.getSupportedNode_of_lt_slot`, `Store.getSupportedNode_of_unknown` and `Store.getSupportedNode_exists` take a vote of any fork, with its slot through `ForkedLatestMessage.slot?`.
+- In Lean on the PQ branch, the fork-choice store has no fork parameter: `Store preset` holds the blocks, states, votes and payloads of every fork, each with its fork, the seventh step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  A rule takes the fork whose rules run explicitly, right after `config` when it has one, or from the type of its object: `onBlock`, `onAttestation`, `onAttesterSlashing`, `onPayloadAttestationMessage`, `onExecutionPayloadEnvelope` and the gossip checks of a typed message keep their signatures. `onTick` and `getForkchoiceStore` need no fork.
+  The store functions that read the rules fork take it explicitly: `Store.blockAt`, `Store.blockState`, `Store.blockState?`, `Store.checkpointState`, `Store.getAncestor`, `Store.isAncestor`, `Store.getCheckpointBlock`, `Store.getParentPayloadStatus`, `Store.isParentNodeFull`, the head functions from `Store.getSupportedNode` to `Store.getHead`, `Store.shouldExtendPayload`, `Store.getPayloadStatusTiebreaker`, the handler helpers that read a state or the head, `Store.getProposerHead`, the optimistic removals, `Store.hasNoViableBranch`, `Store.headState`, the fast confirmation functions without a state argument, `checkWeakSubjectivitySync`, the vote checks of the attestation topics, the voluntary exit and BLS change topics, and the Beacon API functions that read the store, which run the rules of the given fork; the head event still takes its version from the fork of its head block. `isWithinWeakSubjectivityPeriod` and the envelope endpoint take a store without a fork.
+  The errors `blockOfOtherFork` (56), `blockStateOfOtherFork` (57) and `checkpointStateOfOtherFork` (58) stay: each accessor reads at the fork that its caller gives.
+  No rule crosses an upgrade yet: each reads the state of a parent, a target, its own block or the justified checkpoint at its own fork, where the source reads it at the state's fork and upgrades a state that it advances past a fork. That limit of the model stays until a later step.
+  `Store.Reachable` is renamed `Store.ReachableAt`: a store built with every handler at the fork of the anchor, and every theorem on it keeps its meaning. A new `Store.Reachable` (`Consensus/Proofs/ForkChoice/ReachableForks.lean`) lets each handler run at the fork of its object; `Store.ReachableAt.reachable` embeds the first in it; no handler crosses an upgrade yet, so a handler fails when the state that it reads is of another fork. On it, `Store.Reachable.blockState_fork`, `Store.Reachable.payload_fork` and `Store.Reachable.checkpointState_fork` show that the state after a block is at the fork of the block, that a payload is at the fork of its block, from Gloas, and that the state of a checkpoint is at the fork of the state after its block; `Store.Reachable.ptcTimeliness_fork`, `Store.Reachable.payloadTimelinessVote_fork` and `Store.Reachable.payloadDataAvailabilityVote_fork` show that the maps of the payload committee hold only blocks from Gloas. `Store.ReachableAt.payloads_eq_empty_of_lt`, `Store.ReachableAt.ptcTimeliness_eq_empty_of_lt`, `Store.ReachableAt.payloadTimelinessVote_eq_empty_of_lt` and `Store.ReachableAt.payloadDataAvailabilityVote_eq_empty_of_lt` give the empty maps before Gloas.
+  Proof predicates that read the rules fork take it explicitly: `Store.ReadsVotes`, `Store.Linked`, `Store.OneGenesisTime`, `Store.StatesKeepBids`, `Store.StatesHold`, `Store.CheckpointStatesHold`, `Store.CheckpointStatesFromBlocks`, `Store.VotesSized`, `Store.SameVotes`, `Store.VotesHaveOrigins`, `HeldRegistriesWithinLimit`, `HonestVoteData`, `IsProposer`, `Store.ViableLeafAbove` and the payload-node trees of `PayloadGhost.lean`. The weak subjectivity lemmas drop their unused store fork.
+- In Lean on the PQ branch, the fork-choice rules read the justified and target states at their own fork, the eighth step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  The source runs the functions of the current fork on a state of any fork, reading the fields that every fork has; EthLib now reads such a state at its own fork and keeps the fork whose rules run as a separate argument.
+  `Store.checkpointState` takes no fork and returns the state with its fork; `Store.forkedBlockState` (new) does the same for the state after a block. The error `checkpointStateOfOtherFork` (code 58) is removed, since no rule reads a checkpoint state at another fork; its code is retired and stays unused. The Python rejection tables and `bindings/contract/contract.json` drop it. `blockOfOtherFork` (56) and `blockStateOfOtherFork` (57) stay.
+  `getAttestingIndices`, `getIndexedAttestation`, `checkAttestationCommittees` and `isValidIndexedAttestation` take a state of any fork beside the attestation; the committees, the keys and the domain come from the state. EthLib's choice: the count of committees follows the fork of the state too, where the source counts them by the rules of the current fork; the two differ only between a state before PQ and the rules of PQ (superseded below: the count follows the rules fork). `Store.tallyVotes`, `Store.getAttestationScore` and the balance-source functions of the fast confirmation rule take a state of any fork; `computeEmptySlotSupportDiscount`, `getNodeSupportBetweenSlots` and `computeSafetyThreshold` take the rules fork explicitly, and `getSlotCommittee`, `getCommitteesBetweenSlots`, `computeCommitteeWeightAndMembers`, `computeCommitteeWeightBetweenSlots`, `getEquivocationScore`, `computeAdversarialWeight` and `getAdversarialWeight` lose it, since they read the committees from the state of the head at its own fork. `OptimisticStore.isPendingOptimistic` takes a block of any fork. `Store.getProposerScore` and `Store.getVotingSource` lose their fork argument.
+  So, in the fork-choice rules, the head tallies, the boost, `Store.isHeadWeak`, `Store.isParentStrong`, the balance sources, committees and blocks of the fast confirmation rule, the target state of an attestation and the justified state that checks an attester slashing are each read at their own fork. The gossip checks, the pulled-up head of the fast confirmation rule and the attestation data of the Beacon API still read at the rules fork (superseded below for the blocks, sidecars, attestations, the pulled-up head and the attestation data). `Store.addBlock` computes the head before the block under the rules of the fork of the current epoch, not of the block.
+  The Beacon API separates the fork whose rules find the head from the fork that versions the answer: `stateAfter` and `resolveStateId` give the state with its fork, the head event and the debug node view read their state at its own fork, and `bootstrapAtBlockFork` and `bootstrapAnswer` (new) give a light-client bootstrap at the fork of its block, which versions it; both exports use them.
+- In Lean on the PQ branch, a block runs from the state of its parent across the upgrades, the ninth step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.validateOnBlock` reads the state of the parent with its fork and runs `stateTransitionAcross`, so the first block of a fork builds on a block of the previous fork, as the source's slot processing upgrades the state; `onBlock` no longer fails with `blockStateOfOtherFork` (code 57) on the state of the parent. The Bellatrix merge check reads the state of the parent when it is of the block's fork; a parent before Bellatrix upgrades to the empty header, so the block is the merge block when its payload is not empty. The consensus check of a block to publish in the Beacon API runs the same transition.
+  `Store.onPayloadAttestationMessage` reads the state after the voted block at its own fork, so a Heze block that carries votes on its Gloas parent counts them; `Store.validatePtcMessage` takes a state of any fork. EthLib's choice: a vote before PQ on a state from PQ is the error `blockStateOfOtherFork`.
+  `Store.validateOnBlock_ok`, `Store.addBlock_ok`, `Store.onBlock_new`, `Store.onBlock_insert`, `Store.onBlock_same_or_insert`, `Execution.exists_signed_of_blocks`, `processBlock_of_onBlock` and `parentState_of_onBlock` give the state of the parent with its fork and the crossing transition. `Store.onBlock_statesHold`, `Store.onBlock_ordered_finalized` and `Store.onBlock_ordered` take the parent's state at the block's fork; `bidParentRoot_of_onBlock`, `parentSlot_of_onBlock`, `payloadTimestamp_of_onBlock` and `payloadOutcome_reject_of_onBlock` take the parent's state known at the block's fork; the honest-proposal witnesses take a consensus fork.
+  `Store.onBlock_first_pq_keeps_parent_votes` (`Consensus/Proofs/ForkChoice/PqCrossing.lean`, new): the first PQ block on a Heze parent runs the transition across the upgrade from the Heze state, keeps the votes of the payload committee on the parent, and the payload timeliness of the parent is the majority of those votes at the Heze committee size. `stateTransition_of_stateTransitionAcross` and `processSlotsAcross_same` (`Consensus/Proofs/Transition/ForkBoundary.lean`, new) bring back the transition of one fork when the parent's state is already at the block's fork, with `advanceSlotsAcross_fork_le`, `advanceSlotAcross_of_not_first` and `stateTransitionAcross_of_next_slot`. `Store.ReachableAt.fork_of_blockState`, `Store.ReachableAt.validateOnBlock_at`, `Store.ReachableAt.same_or_insert_of_onBlock` and `processBlock_of_onBlock_of_parent` (new) give the same in a store reachable from one anchor, which holds states of one fork only.
+  The gossip checks, the computation of the target state of an attestation, the attestation data, and the pulled-up head and the execution block hash of the fast confirmation rule still read their state or block at the rules fork (superseded below, except for some gossip checks).
+- In Lean on the PQ branch, the fork choice counts committees by the rules of the running fork and reads more states across the upgrades, the tenth step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `getCommitteeCountPerSlot`, `getCommitteeCountPerSlotChecked` and `getBeaconCommittee` take an optional last argument, the fork whose rules count the committees, by default the fork of the state; `attestationCommitteesSize` takes it after the bits. `getAttestingIndices` and `checkAttestationCommittees` count by the fork of the attestation, `Store.isHeadWeak` by its rules fork, and the committees of the fast confirmation rule by its rules fork, as the source runs the functions of the current fork; `getSlotCommittee`, `getCommitteesBetweenSlots`, `computeCommitteeWeightAndMembers`, `computeCommitteeWeightBetweenSlots`, `getEquivocationScore`, `computeAdversarialWeight` and `getAdversarialWeight` take the rules fork again.
+  `forkedStateAt` and `Store.blockStateAcross` (new) read a state at the fork of a rule, and advance a state of an earlier fork to a slot across the upgrades. The target state of an attestation (`Store.blockStateAtEpoch`), the vote state of the gossip checks of attestations, the head, parent and justified states of the gossip checks of blocks and sidecars (`parentStateAtSlot`, new; `expectedProposer` takes the rules fork, the parent root and the forked parent state; `parentWithoutStateOutcome` takes the configuration, the signature checks and the slot), the pulled-up head state of the fast confirmation rule (`Store.getPulledUpHeadState` loses its fork and gives the state with its fork) and the head state of the attestation data of the Beacon API use them, so the first block of each fork passes the gossip checks. EthLib's choices, where the source reads a state of the earlier fork whose domain, keys or actives the upgrade changes: the head state of the block and sidecar checks and the justified state of a block whose parent has no state are advanced to the slot of the block, and from PQ a vote state of an earlier fork always advances to the start of the target epoch. `Store.executionBlockHashAt` reads the block at its own fork: a block before Gloas gives the hash of its payload, and a block before Bellatrix the zero hash (EthLib's choice).
+  Still at the rules fork: the gossip checks of bids, proposer preferences, operations, payloads and sync committee messages, and the gossip export of a block (superseded below). An attestation whose target epoch is before its own fork is an error, where the source reads the older state.
+  `Store.onBlock_first_pq_keeps_parent_votes` takes a store reachable from any anchor instead of the size of the votes and the state of the parent, and gives that state; `Store.Reachable.payloadTimelinessVote_size`, `Store.Reachable.payloadDataAvailabilityVote_size` and `Store.Reachable.blockState_of_block` (new) give the sizes of the votes and the state of a held block. The honest-proposal witnesses no longer assume that the fork of epoch zero is before Gloas. `Store.onBlock_statesHold`, `Store.onBlock_ordered_finalized` and `Store.onBlock_ordered` take a parent state of any fork that keeps the invariant. `Store.Reachable.checkpointState_fork` gives a checkpoint state at or after the fork of its block. Lemmas on the committee count, the committees and the attesting indices take the rules fork. `Execution.justified_comparable_of_checked`, `Execution.justified_eq_currentTarget_of_noConflictingCheckpoint`, `Execution.rootViableAt_of_checked`, `Execution.rootViableAt_of_checked_or_evidence`, `Execution.honestHeadsCover_of_checked_call`, `Execution.rootViable_of_checked_call`, `Execution.rootInFilteredTree_of_checked` and `Execution.rootInFilteredTree_of_checked_or_evidence` assume that no upgrade falls within the horizon of the honest stores, and `Execution.honestTargetVotes_signed_of_checked` and `Execution.honestTargetVotes_signed_of_checked_or_evidence` that none falls at or before the epoch of the target, through `Store.ForwardReachable.pulledUpHeadState_fork`, `Store.ForwardReachable.pulledUpHeadState_fork_of_horizon` and `Store.ForwardReachable.pulledUpHeadState_fork_of_epoch` (new). `quorum_of_no_conflicting_checkpoint` and `quorum_of_current_target` assume that the pulled-up state of the head is at the rules fork, where the honest count reads its stake (superseded below). `Store.executionBlockHashAt_of_lt`, `Store.executionBlockHashAt_of_gloas`, `Store.getSafeExecutionBlockHash_of_lt`, `Store.getSafeExecutionBlockHash_of_gloas`, `Store.getFinalizedExecutionBlockHash_of_lt` and `Store.getFinalizedExecutionBlockHash_of_gloas` assume that the block is at the rules fork, and `Store.executionBlockHashAt_eq` (new) reads the hash of any held block at the fork of that block. `validateBeaconBlock_reject_of_onBlock_of_lt_gloas` and `validateBeaconBlock_reject_of_onBlock` assume that the states of the parent and of the head are of the fork of the new block, and `validateGloasBeaconBlock_reject_of_onBlock` that the state of the parent is (superseded below); `Store.ReachableAt.validateBeaconBlock_reject` keeps its statement, and `Store.blockStateAcross_eq_blockState` assumes one fork at its root only, and takes that root implicitly. `BeaconApi.produceAttestationData_internal_iff` covers a head state of any fork, with one more case of code 500: a head state of another fork, a slot not before it, and a failed read of that state at the given fork or a failed root of the target. `validateBeaconBlock_eq`, `validateBeaconBlock_ignored`, `validateBeaconBlock_eq_accept`, `validateGloasBeaconBlock_eq` and `validateGloasBeaconBlock_eq_accept` take a parent state of any fork, the head through `Store.getHead` and `Store.blockStateAcross`, and from Gloas the advanced parent state through `parentStateAtSlot`; the same names with `_of_same_fork` keep the former hypotheses, and `forkedStateAt_of_processSlotsAcross`, `parentStateAtSlot_of_lt` and `expectedProposer_of_lt` (new) read a parent state of an earlier fork across the upgrades. `Store.ReachableAt.checkpointState_fork` (new) gives a checkpoint state at the fork of the state of its block.
+- In Lean on the PQ branch, the remaining gossip checks read their states at their own fork, the eleventh step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.headState` takes the signature checks and reads the state after the head at its own fork: a state of the fork of the rule as it is, and one of an earlier fork advanced across the upgrades to the first slot of the fork of the rule (EthLib's choice: the upgrade gives the version, the new fields and from PQ the keys; the source reads the state of the earlier fork); the checks of operations, sync committee messages and contributions, payload attestation messages and the subnets of the Beacon API submissions use it. `Store.headState_ok` gives the head, its kept state, and either that state or its crossing to the first slot of the fork of the rule. `Config.activationEpoch` moves from the proofs to the fork schedule. The check of an envelope still reads the state after its block at the fork of that block, which is the fork of the envelope. `parentStateAtSlot` moves to the fork-choice handlers. The checks of a bid read the parent state at its own fork for the lookahead and the RANDAO mix, and advance it with `parentStateAtSlot`. EthLib's choices for a parent block before Gloas, which the source leaves open: it holds its payload, which no envelope carries, so `Seen.parentGasLimitFor` (new, with `ForkedBeaconBlock.heldPayloadGasLimit` and `Store.heldPayloadGasLimitBack`) takes the gas limit of the payload of the last block before Gloas on the chain of the parent when the bid builds on its hash, and `builderMayExit` finds no builder exit there; `Store.isBidCompatibleWithHead` reads the head block at its own fork, and a head block before Gloas holds its payload, in place of the bid of the head, both in the reorg case and on the head itself (EthLib's choice; the source reads the bid of the head unguarded). The checks of proposer preferences read a dependent state of an earlier fork advanced across the upgrades to the first slot of the proposal epoch, whose lookahead then starts there, and, when the crossing passes the upgrade to PQ, the key of the validator is read in the state after the head at the fork of the rule, since that upgrade takes the keys from registrations that later blocks can change (EthLib's choice). The gossip export of a block runs `stateTransitionAcross` from the state of the parent with its fork.
+  `validateBeaconBlock_reject_of_onBlock_of_lt_gloas`, `validateGloasBeaconBlock_reject_of_onBlock` and `validateBeaconBlock_reject_of_onBlock` no longer assume that the states of the parent and of the head are of the fork of the new block, so they cover the first block of a fork; they take the link of states to blocks and the kept bids at every fork, and `Store.OneGenesisTimeAcross` (new), one genesis time for the states of all forks. `Store.Reachable.validateBeaconBlock_reject` (new) gives the same three reasons for a store reachable over every fork, through `Store.Reachable.linked`, `Store.Reachable.oneGenesisTimeAcross` and `Store.Reachable.statesKeepBids` (new); `Store.Linked.of_fork`, `Store.OneGenesisTime.across` and `Store.StatesKeepBids.of_fork` (new) give them for a store whose states are of one fork. `genesisTime_processUpgrades`, `genesisTime_processSlotsAcross`, `processSlotsAcross_latestBlockRoot`, `parentStateAtSlot_of_processSlotsAcross`, `Store.blockStateAcross_genesisTime`, `payloadTimestamp_of_onBlock_across`, `payloadOutcome_reject_of_onBlock_across` and `bidParentHash_of_onBlock_across` (new) read a parent or head state of an earlier fork. `parentSlot_of_onBlock` takes a parent state of any fork, and `bidParentRoot_of_onBlock` no longer needs the state of the parent. The same-fork theorems of the block checks take the head and its state at the rules fork instead of `Store.headState`. `validateSidecarHeader_eq`, `validateSidecarHeader_of_proposer_out_of_range` and the `_eq`, `_eq_accept`, `_ignored` and `_rejected` theorems of `validateBlobSidecar`, `validateDataColumnSidecar` and `partialHeaderOutcome` take a parent state of any fork and the head state through `Store.blockStateAcross`; the same names with `_of_same_fork` keep the former hypotheses. `Config.activationEpoch_consensus_isSome` (new): every consensus fork has a first epoch. `exists_head_of_isBidCompatibleWithHead` and `exists_head_of_validateExecutionPayloadBid_eq_accept` read the head block at its own fork, with the case of a head before Gloas; `isBidCompatibleWithHead_eq_ok_iff` takes a head block from Gloas of any fork, and `isBidCompatibleWithHead_eq_ok_iff_of_lt_gloas` (new) covers one before Gloas. `validateExecutionPayloadBid_eq`, `validateExecutionPayloadBid_eq_accept` and `validateExecutionPayloadBid_ignored` take the parent state with its fork, advanced through `parentStateAtSlot`, and the gas limit through `Seen.parentGasLimitFor`; `Seen.parentGasLimitFor_of_lt_gloas`, `Seen.parentGasLimitFor_of_envelope`, `Store.heldPayloadGasLimitBack_succ_of_lt_gloas`, `Store.heldPayloadGasLimitBack_succ_of_gloas`, `Store.heldPayloadGasLimitBack_of_slot_lt` and `Store.heldPayloadGasLimitBack_of_le` (new) give the lookup step by step, and show that the slot of the parent block gives enough steps in a store whose blocks come after their known parents. `builderMayExit_eq_ok_iff`, `builderMayExit_eq_error_iff` and `exists_envelope_of_validateExecutionPayloadBid_eq_accept` read the fork of the parent block. `validateProposerPreferences_eq_accept_of_lt` (new) covers a dependent state of an earlier fork, with the key read in the head state when the crossing passes the upgrade to PQ, else in the state reached. `Store.exists_blockStates_of_headState` is removed, since nothing used it.
+  `HonestTargetVotes` and `TargetCountBounds` read the pulled-up state of the head at its own fork; `quorum_of_count` takes such a state of any fork, and `quorum_of_no_conflicting_checkpoint` and `quorum_of_current_target` no longer assume that it is at the rules fork, and give its fork.
+- In Lean on the PQ branch, the fork choice stores the state of a target checkpoint with its own fork, the twelfth step of a store over every fork (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.forkedBlockStateAtEpoch` (new) gives the state after a block with its fork, advanced across the upgrades to the start of an epoch when it is earlier. `Store.computeCheckpointState` and `Store.storeTargetCheckpointState` no longer take a fork: the state of a target checkpoint is that state, and the store keeps it with its fork. On a schedule whose fork epochs are in order, a block state on the schedule at or before the start of the target epoch gives a state at the fork of that epoch. So an attestation whose target epoch is before its own fork reads the target state of the earlier fork, as the source does; it was an error. `Store.blockStateAtEpoch` reads the same state at the fork of a rule, and a state of another fork is the error `blockStateOfOtherFork` (57).
+  `ReadsAttestation`, `VoteCommittees`, `VoteAt.accepted_of_target_known`, `Execution.targetStates_eq_or_collision` and the lemmas on the handler of attestations read the target state at its own fork. `Execution.targetState_fixedChecks` gives the target state as `Store.forkedBlockStateAtEpoch` of its block, and `Store.exists_storeTargetCheckpointState` no longer takes a reachable store. `Store.Reachable.checkpointStatesAdvanced`, `Store.ForwardReachableWith.checkpointStatesAdvanced` and `Store.ReachableAt.checkpointState_invariant` (new) give each held checkpoint state as the state of its block advanced to its epoch. `Store.computeCheckpointState_consensusForkAtEpoch` and `Store.computeCheckpointState_consensusForkAtEpoch_of_start` (new) give that fork for a block state before the start of the target epoch and at it.
+  `Store.ReachableAt.checkpointState_of_fork`, `Store.ReachableAt.checkpointState_fork`, `Store.ReachableAt.storeTargetCheckpointState_of_fork` and `Store.ReachableAt.forkedBlockStateAtEpoch_of_fork` (new) assume that no upgrade after the fork of the anchor starts by the epoch of the checkpoint; the fast confirmation lemmas `Store.ForwardReachableWith.supportersOf_mem_committees`, `Store.ForwardReachableWith.supportersOf_mem_committees_of_near`, `Store.ForwardReachableWith.lt_two_mul_honest_supportersOf_of_partialRange`, `Store.ForwardReachableWith.weight_add_weight_le_withBoost`, `Store.ForwardReachableWith.weight_add_weight_add_stake_le_withBoost` take the same window for the epoch of the current slot. `Execution.exists_sent_of_votesBelow` assumes that each state the store holds is before the first slot of the next fork, and `Store.ForwardReachable.justified_epoch_lt_of_held` (new) gives the justified epochs of such a store before that fork.
+  `Execution.votersInHeadWindow_of_newlyActive`, `walk_inputs` and `walk_holds` take the window for the horizon of the honest store epochs, and `Execution.votersInHeadWindow_of_newlyActive` takes that bound on the epochs too; `Execution.honest_vote_of_caller_margin` takes it for the epoch of the slot of the call. `Execution.source_surplus_or_historical_evidence`, `Execution.source_surplus_or_historical_evidence_with`, `Execution.isAncestor_getHead_of_historical_anchor`, `Execution.isAncestor_getHead_of_historical_anchor_with`, `Execution.honestHeadsCover_of_viableAt`, `Execution.honestHeadsCover_of_historical_anchor`, `Execution.honestHeadsCover_of_signed_justification` and `Execution.honestHeadsCover_of_byzantine_bound` take the window for that horizon in place of the assumption that every held honest state is before the next fork, which follows from it: `Execution.heldStatesBeforeUpgrade_of_bounded` moves to `FastConfirmation/HistoricalStatements.lean`.
+- In Lean on the PQ branch, the checked-call fast confirmation theorems no longer assume that every held honest state is before the next fork, and the target count takes the same window as the others (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Execution.justified_comparable_of_checked`, `Execution.rootInFilteredTree_of_checked`, `Execution.rootInFilteredTree_of_checked_or_evidence`, `Execution.rootViableAt_of_checked`, `Execution.rootViableAt_of_checked_or_evidence`, `Execution.honestHeadsCover_of_checked_call` and `Execution.rootViable_of_checked_call` no longer take `HeldStatesBeforeUpgrade`, and the context `StepCtx` loses its field `heldEarly`: each derives it with `Execution.heldStatesBeforeUpgrade_of_bounded` from the window for the horizon and `HonestStoreEpochsBounded`, which they already take.
+  `Execution.honestTargetVotes_of_byzantineStakeAtMost` takes the horizon of the honest store epochs (`HonestStoreEpochsBounded`) and the window for that horizon, in place of the window for the epoch of the slot of the store.
+- On the PQ branch, the Lake library `LeanSphincsExports` is now `LeanVMExports`, and the archive of leanVM's packages is now `.lake/build/lib/libEthLib_LeanVMDeps.a`, since both hold the leanXMSS exports too (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  A build that ran `lake build Exports LeanSphincsExports` runs `lake build Exports LeanVMExports`; `setup.py`, `scripts/leanvm_deps.py`, CI and the docs use the new names, and the CI cache key of the archive moves to `v2`.
+- In Lean on the PQ branch, the codes stored as EIP-7851 indicators are kept by every block, at every fork (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `applyBody_indicatorsStored` and `stateTransition_indicatorsStored` (`Execution/Proofs/Blocks/IndicatorsKept.lean`) no longer take `.dencun ≤ fork`: before Paris the DAO transfer and the rewards change only balances.
+  The clause of `BodyOutputsApart` for a transaction now covers only a transaction that is not a frame transaction (`item.1.isFrame = false`); frame transactions keep their own clause.
+
+- On the PQ branch, the list limits move into the types at PQ too, as consensus-specs `pq` at 901d0903 has them, and decoding rejects a list past its limit.
+  `ValidatorPQRegistrationRequests` and `BuilderPQRegistrationRequests` (Heze), and `ValidatorPreregistrationRequests`, `BuilderPreregistrationRequests` and `VoluntaryExitRequests` (PQ), become `LimitedProgressiveList`s and take the preset.
+  `ExecutionRequests.checkPqCounts` and `ExecutionRequests.checkPqOnlyCounts` are removed with the count checks of the block body at PQ.
+  The presets `MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE_PQ`, `MAX_ATTESTER_SLASHING_SIZE_PQ` and `MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_PQ` are removed, with their beacon API entries and the size limits of their gossip topics.
+  The attester slashing topic no longer rejects an attestation for too many indices, since its type bounds them.
+  `Attestations.size_le` takes `fork < .pq`, and `Attestations.size_le_of_pq_le` (new) gives `MAX_ATTESTATIONS_PQ` from PQ.
+
+- On the PQ branch, the consensus exports that check signatures verify leanXMSS signatures with leanVM from PQ, and accept every STARK proof (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  Before, their checks with the verify flag on rejected every leanXMSS signature and every proof, so a valid PQ case ran with the checks off.
+  `Cryptography/Exports/LeanXmss.lean` (new) imports leanVM's statement package, and holds `xmssMessageOf`, `XMSSPubkey.toLeanVM`, `XMSSSignature.toLeanVM`, `XMSS_SIGNATURE_SIZE_toNat_eq_signatureByteCount` and `XMSSChecks.leanVM`, which moved there from `Cryptography/Proofs/Xmss/LeanVM.lean`.
+  `Engine/Exports/LeanVM.lean` (new) is the root of `LeanVMExports` in place of `Execution/Exports/LeanSphincs.lean`, which it imports.
+  It defines `SignatureChecks.leanVM`: the BLS checks, with `XMSSChecks.leanVM` and a check of proofs that accepts every proof, since leanVM gives no verifier of a proof.
+  The exports `consensus_process_operation`, `consensus_state_transition`, `consensus_upgrade_state`, `consensus_state_transition_across`, `consensus_state_transitions`, `consensus_state_transitions_across`, `consensus_fork_choice`, `consensus_is_optimistic_node`, `consensus_compute_new_state_root`, `consensus_gossip_validation` and `consensus_api_post` moved there with the same names, and pass `SignatureChecks.leanVM` when the verify flag is on.
+  The functions behind them (`processOperationOf`, `stateTransitionOf`, `upgradeStateOf`, `stateTransitionAcrossOf`, `stateTransitionsOf`, `stateTransitionsAcrossOf`, `forkChoice`, `isOptimisticNodeOf`, `computeNewStateRootOf`, `gossipValidationOf` and `apiPostOf`, in `Consensus/Exports/`) take the checks as their first argument; `Engine/Exports/Gossip.lean` is removed.
+  `SignatureChecks.leanVM_verify`, `SignatureChecks.leanVM_fastAggregateVerify`, `SignatureChecks.leanVM_verifyAt_of_lt_pq`, `SignatureChecks.leanVM_verifyAt_of_pq_le` and `SignatureChecks.leanVM_verifyAggregates` (`Engine/Proofs/LeanVM.lean`, new) state what the checks verify at each fork.
+  Only the six transition exports and gossip validation accept PQ; the four others answer up to Heze, where the checks are those of BLS.
+  `test_pq_vectors.py` runs every PQ case with the checks that its meta file asks for, and flips a byte of a leanXMSS block signature in three cases.
+  Three gossip cases of invalid STARK proofs, which the checks now accept, are pinned with that outcome.
+  `ARCHITECTURE.md` and `scripts/check_layers.py` allow the two exports that import leanVM and their root; the Lake globs of `Exports` list the cryptography and Engine exports by name, and `module.c` initializes the new root.
+
+- On the PQ branch, the JSON-RPC export runs leanVM's leanSPHINCS checks, in the blocks of its chain view and in the methods that run them (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `BlockChain` (`Execution/Blocks/Transition.lean`) holds the checks of the protocol verifiers, `verifiers`, which default to `ProofVerifiers.rejectAll`; `runBodyWith` and `stateTransitionWith` take them by default from the chain, so `runBody` and `stateTransition` run the checks of the chain.
+  `ChainView` (`Execution/Rpc/View.lean`) holds `verifiers` too, and `chainAt` passes them to the chain; `ChainView.headerEnvironment` and `ChainView.nextEnvironment` use the view's checks, and `bodyStart` and `simulateBlock` use those of their chain, which `chainAt` takes from the view.
+  The view of an Engine node keeps the default checks, since it holds no block from Hegotá.
+  The theorems that state the environment of a body name the checks of the chain: `runBody_unfold`, `runBody_eq_ok`, `stateTransition_eq_ok` and their users take `blockEnvironment … chain.verifiers` (after `none`, or after the blob gas price for `runBody_unfold`); `BlockRecord.baseFee_eq_baseFeeOf` takes the checks as an optional argument, and `simulateBlock_environment_baseFee` as an argument.
+  The theorems about blocks now hold for any checks that the chain holds.
+  `nextRecord`, `recordsOf`, `viewOf` and `serveOf` (`Execution/Exports/Rpc.lean`) take the checks first, and the export `rpc_serve` moved to `Execution/Exports/LeanSphincs.lean`, where it passes `ProofVerifiers.leanVM`; `serveExport_eq` (`Execution/Proofs/Evm/ProtocolVerifiers.lean`) states it.
+  `stateTransitionOf` (`Execution/Exports/Transition.lean`) puts its checks in the chain and runs `stateTransition`.
+  A `BlockChain` built with `⟨config, state, recent⟩` must now name its fields.
+- On the PQ branch, the network layer reads the type 6 as a frame transaction only from Hegotá, and only in a form that the fork has (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  Before, `wireHash` and `mayBroadcastWire` decoded a frame payload at every fork, with no form check, so before the provisional fork an `ASSERT` frame was hashed and sent whole although the envelope rejects it.
+  `wireHash`, `mayBroadcastFrame`, `mayBroadcastWire`, `checkPooled` and `checkPooledResponse` (`Execution/Network/Transactions.lean`, `Message.lean`) take the fork, and decode with `Transactions.decodeFramePayload`.
+  `Message.transactionHashes`, `sendEth`, `receiveEth`, `EthSession.run`, `EthEvent.sentHashes` and `EthEvent.receivedHashes` (`Execution/Network/Session.lean`) take the fork of the head, and so do their theorems; `wireHash_frame` takes `.hegota ≤ fork` and a payload that `decodeFramePayload` accepts, and `mayBroadcastWire_of_encodeTransaction` takes `t.fork ≤ fork`.
+  `Execution/Proofs/Network/Transactions.lean` (new theorems): the wire hash of bytes that the envelope decodes to a frame transaction is its transaction hash, in the form of a block (`wireHash_of_decodeTransaction_frame`) and in the network form (`wireHash_of_decodeNetwork_frame`); bytes of type 6 that the envelope rejects stay back (`mayBroadcastWire_of_decodeTransaction_error`).
+  `wireHash_frame_of_error` and `mayBroadcastWire_frame_of_error` cover a payload that the frame decoder rejects at the fork, and `wireHash_of_lt_hegota` and `mayBroadcastWire_of_lt_hegota` the forks before Hegotá.
+  In Python, `wire_hash` and `check_pooled` take the fork name; `session` reads the fork of the head from the schedule, and raises `EthWireError` with code 0 when the head reaches no fork or is at PQ.
+- In Lean on the PQ branch, the threshold of the votes of the payload committee reads the denominators `PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR` and `DATA_AVAILABILITY_THRESHOLD_DENOMINATOR` (both 2, new in `Consensus/ForkChoice/PayloadVotes.lean`), as consensus-specs `pq` at [901d0903](https://github.com/ethereum/consensus-specs/blob/901d0903e7f59fba1243f9ad3bd8e2d490560360/specs/gloas/fork-choice.md#constants) names them, in place of a written 2 (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `ptcMajority` takes the denominator first; `ptcMajority_iff` reads it, and `ptcMajority_not_both` takes `within : denominator.toNat = 1 ∨ denominator.toNat = 2`.
+  No outcome changes.
+
+- In Lean on the PQ branch, from PQ the gossip checks of a single attestation and of an aggregate advance the voted block's state only when the target epoch is past `e + MIN_SEED_LOOKAHEAD`, for the epoch `e` of that state, as consensus-specs `pq` at [901d0903](https://github.com/ethereum/consensus-specs/blob/901d0903e7f59fba1243f9ad3bd8e2d490560360/specs/_features/pq/p2p-interface.md#modified-beacon_attestation_subnet_id) does (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  They advanced it to the start of the target epoch whenever it was earlier; within the lookahead they now read the block's own state, as the spec does.
+  `Store.voteState` (`Consensus/Gossip/Attestation.lean`, new) gives that state, and is `Store.blockStateAtEpoch` before PQ (`voteState_of_lt_pq`); `voteState_of_within` gives the block's own state within the lookahead, and `voteState_of_past` the advanced state past it.
+  `validateSingleAttestation_eq`, `_eq_accept`, `_ignored`, `validateAggregateInCommittee_eq`, `_eq_accept`, `_ignored` (`Consensus/Proofs/Gossip/Attestation.lean`) and the two `validateAggregateInCommittee_constructAggregate…_eq_accept` theorems (`Consensus/Proofs/HonestAggregateSignatures.lean`) take their `head` premise on `Store.voteState`; `validateAggregateInCommittee_eq_accessors` reads `Store.voteState` in its right-hand side.
+
+- In Lean on the PQ branch, from PQ a vote of the payload committee is always checked as one from the wire: its slot is the current slot and its signature verifies, whatever `isFromBlock` says (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `Store.onPayloadAttestationMessage` (`Consensus/ForkChoice/Handlers.lean`) skips those checks for a vote from a block only before PQ; from PQ a block carries no such vote, so no outcome changes.
+  `onPayloadAttestationMessage_from_block` (`Consensus/Proofs/ForkChoice/Handlers.lean`) takes `before : fork < .pq`; `onPayloadAttestationMessage_of_pq` (new) gives the same result for both values of the flag from PQ.
+
+- In Lean on the PQ branch, the votes of the payload committee in the fork-choice store are an `Array (Option Bool)` per block, as the spec's unsized list, not a `Vector` of the store's committee size (part of [#5566](https://github.com/ethereum/EthLib/issues/5566)).
+  `ptcMajority` takes an array and reads its size; `setPtcVotes` takes the root and positions as numbers, and fails with the new `ForkChoiceError.ptcPositionOutOfRange` (code 55) on a position past the votes, as the spec's list index does.
+  `setPtcVotes_ok` replaces `setPtcVotes_get_of_mem` and `setPtcVotes_get_of_not_mem`; the vote result of `onPayloadAttestationMessage` reads votes with `[i]?`; `shouldExtendPayload_of_timely` and the `isAncestor_full_getHead_of_timely` theorems take the threshold at the length of the votes.
+  `ptcCounts_le` (`Consensus/Proofs/BeaconApi/Debug.lean`) takes `store.VotesSized`.
+- In Lean on the PQ branch, the EIP-7851 irreversibility over a block assumes the stored indicators only before the block (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `processTransaction_indicatorsStored`, `processFrameTransaction_indicatorsStored` and `indicatorsStored_processMessageCall` (`Execution/Proofs/Transactions/IndicatorsKept.lean`), and `applyBody_indicatorsStored` and `stateTransition_indicatorsStored` (`Execution/Proofs/Blocks/IndicatorsKept.lean`), (all new) carry `IndicatorsStored` along a run, under `TransactionOutputsApart`, `FrameOutputsApart`, `SystemCallOutputsApart`, `BodyOutputsApart` and `BlockOutputsApart` (new: no frame output collides with an indicator, an assumption on Keccak-256) and, for transactions, `AuthorizationsApart` (bundled in `BodyOutputsApart` for a block).
+  `applyBody_holdsIndicator`, `stateTransition_holdsIndicator` and `stateTransition_ecdsaDisabled` take `IndicatorsStored` before the block and `BodyOutputsApart` or `BlockOutputsApart`, in place of `IndicatorsNotEmpty` and `IndicatorsStoredIn` (the latter removed); `stateTransition_ecdsaDisabled` no longer takes `IndicatorsStored` after the block.
+  `stateTransition_ecdsaDisabled_of_ecdsaDisabled` (new) starts from a disabled key, where the account's code is under the hash of that code.
+- In Lean on the PQ branch, the storage invariant of a contract no longer assumes that a run keeps the pending code hash of the contract; it proves it.
+  From Hegotá, SETSELFDELEGATE records a pending code hash only for an account that holds a delegation indicator, by [EIP-7851 at 2531ce09](https://github.com/ethereum/EIPs/blob/2531ce094ea203db1999382143aa12b081b524e1/EIPS/eip-7851.md#setselfdelegate), and the contract holds other code.
+  `NoPendingAt`, `noPendingAt_processMessage` and `noPendingAt_processCreateMessage` (`Execution/Proofs/Evm/Call/NoPendingAt.lean`, new) show that every call, and every creation at another address, keeps the account at its code with no pending code hash, even a frame that runs there.
+  `RunKeepsPending` (`Execution/Proofs/Transactions/StorageInvariant.lean`) is removed, and so is the pending clause of `FrameCallApart`.
+  `CallApart`, `TransactionApartWith`, `TransactionApart`, `FrameCallApart`, `FrameTransactionApart`, `SystemCallApart`, `BodyApart` and `BlockApart` lose their `address` argument: they only read the code.
+  `goodAt_processMessageCall` and `processFrameTransaction_goodAt` take `pending`: no code hash is pending at the account where the run starts.
+  `FrameGood` adds that no code hash is pending at the account, and `FrameGood.of_sameWrites` takes the equality of the pending code hashes.
+  `PendingKeeps.of_none` (new) gives the hypothesis of `goodAt_writePendingCode` from no pending code hash.
+  Callers drop the address from the bundles and their pending proofs; a transaction or a system call starts with no pending code hash, so `pending` holds by `rfl` after `pendingCode_buyGas` or `checkFrameInclusion_pendingCode`.
+- In Lean on the PQ branch, from Hegotá ECRECOVER returns a signer whose code check fails when the signer vouches for the call, by [EIP-8151 at 78597b80](https://github.com/ethereum/EIPs/blob/78597b809ff30dec636687e60885710b3d227972/EIPS/eip-8151.md#vouched-signatures) (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `checkSignerCode` (`Execution/Evm/Call/MessageCall.lean`) keeps the address when the transient storage of the signer holds a non-zero word at `vouchSlot` of the call data; the read costs no gas, adds no accessed address and records nothing in the block access list.
+  `VOUCH_PREFIX` and `vouchSlot` (`Execution/Evm/Precompiles/Ecrecover.lean`, new): the slot is `keccak256(VOUCH_PREFIX ‖ hash ‖ v ‖ r ‖ s)` over the four words as the precompile reads them.
+  `output_checkSignerCode_of_isEcdsaDisabledDelegation` (`Execution/Proofs/Transactions/EcdsaDisabled.lean`) now concludes an empty output or a vouch that keeps the output; `output_checkSignerCode_of_isEcdsaDisabledDelegation_of_unvouched` (new) gives the empty output when there is no vouch.
+  The citations of EIP-8151 move to 78597b80.
+- In Lean on the PQ branch, `HonestBlock.parentRequests` (`Consensus/Proofs/HonestBlockInput.lean`) holds from Gloas to Heze, and from PQ on an empty parent only, where it held from Gloas (part of [#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  From PQ the full parent payload of an honest block may carry execution requests.
+  `stateBeforeOperations_honestBlock`, `stateBeforeOperations_honestBlock_deposits`, `processBlock_honestBlock` and `processBlock_honestBlock_honestSlotAggregate` take `noParentRequests`: from PQ the parent payload carries no request.
+  Callers before PQ pass it by the fork, and callers from PQ pass the field they held.
+  `ProposalConditions.complete` (`Consensus/Proofs/LivenessBlock.lean`) gives the same fact with the honest block, so the liveness theorems keep their statements.
+  A caller that builds `complete` or takes it apart handles one more component, right after the honest block.
+
+- In Lean and Python on the PQ branch, from PQ a node subscribes to `SUBNETS_PER_NODE_PQ` attestation subnets, as consensus-specs `pq` at [780d3d1f](https://github.com/ethereum/consensus-specs/blob/780d3d1f6f2d70e54adf277ae124a53b95011bc2/specs/_features/pq/p2p-interface.md#modified-compute_subscribed_subnets) specifies (part of [#5755](https://github.com/ethereum/EthLib/issues/5755)).
+  `Config.SUBNETS_PER_NODE_PQ` (new) is 1 on mainnet and minimal, and the spec map of the Beacon API writes it.
+  `Config.subnetsPerNode` (new) gives the count of a fork: `SUBNETS_PER_NODE_PQ` from PQ and `SUBNETS_PER_NODE` before.
+  `Config.subnetParametersAt` sets the subnets per node to `config.subnetsPerNode (config.forkAtEpoch epoch)`, where it kept `SUBNETS_PER_NODE`.
+  `computeSubscribedSubnets` and the binding `compute_subscribed_subnets` of `ethlib.consensus` return `SUBNETS_PER_NODE_PQ` subnets from PQ, once a configuration schedules PQ.
+  `computeSubscribedSubnets_ok` (`Consensus/Proofs/Gossip/Topics.lean`) reads `config.subnetsPerNode (config.forkAtEpoch epoch)` in place of `config.SUBNETS_PER_NODE`, in its `perNode` premise and in the length of the subnets.
+  Callers prove the bound for the count selected at that epoch, which before PQ is `SUBNETS_PER_NODE`.
+
+- In Lean on the PQ branch, from PQ the attester slashing topic runs its cheaper checks before either STARK check, as consensus-specs `pq` at [8b434569](https://github.com/ethereum/consensus-specs/blob/8b434569ee8b438f1670138b2832fc2cbcc4bb19/specs/_features/pq/p2p-interface.md#modified-attester_slashing) specifies ([#5966](https://github.com/ethereum/consensus-specs/pull/5966), part of [#5755](https://github.com/ethereum/EthLib/issues/5755)).
+  In `validateAttesterSlashing` (`Consensus/Gossip/Operations.lean`), after the range of the first attestation come the range of the second, the indices of each attestation, the slashable validator, then the proof of each attestation.
+  The new `checkAttestingIndices` rejects an attestation with no index, with more than `maxAttesters` indices, or with indices that are not sorted and unique, each with its own reason.
+  The spec bounds the count when it decodes the list ([#5642](https://github.com/ethereum/consensus-specs/pull/5642)); from Gloas the list type of EthLib carries no limit, so the topic checks the bound with the shape of the indices.
+  A failed proof rejects with `invalid indexed attestation 1 stark` or `invalid indexed attestation 2 stark`.
+  From PQ the topic accepts, ignores and rejects the same messages as `validateAttesterSlashingCheapFirst`, the proof-side reordering of the checks, cheapest first.
+  Only the reason of a rejection can differ (`validateAttesterSlashingCheapFirst_withoutReason`).
+  No released vector covers the rule yet.
+  `validateAttesterSlashing_eq` (`Consensus/Proofs/Gossip/Operations.lean`) takes `before : fork < .pq`; from PQ, use the new `validateAttesterSlashing_eq_of_pq`.
+  The new `checkAttestingIndices_eq_accept_iff` states that the checks of the indices pass exactly when `indicesWellShaped` holds, at every fork.
+  The new `checkAttestingIndices_cases` states that they never ignore.
+
+- In Lean and Python on the PQ branch, from PQ the payload timeliness committee of a slot has 32 members on mainnet, as consensus-specs `pq` at [b530f073](https://github.com/ethereum/consensus-specs/blob/b530f0731a41c9cc380e2ded740833fe348db4ba/presets/mainnet/pq.yaml) sets (part of [#5755](https://github.com/ethereum/EthLib/issues/5755)).
+  `Preset.mainnet.PTC_SIZE_PQ` is `2^5` in place of `2^7`; the minimal preset keeps `2^3`.
+  So on mainnet the window holds 96 committees of 32 members, one for each slot.
+  Each vote vector of the fork-choice store has 32 positions.
+  The upgrade to PQ keeps the first 32 members of each committee of the window.
+
+- In Lean and Python on the PQ branch, Hegotá runs SETSELFDELEGATE of [EIP-7851 at 2531ce09](https://github.com/ethereum/EIPs/blob/2531ce094ea203db1999382143aa12b081b524e1/EIPS/eip-7851.md) at the opcode `0xA7`, in place of SETCODEFROM of EIP-8298, as hegota-devnet-0 does (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `setselfdelegateStep` (`Execution/Evm/Instructions/SetSelfDelegate.lean`, new; `SetCodeFrom.lean` is removed) halts in a static frame, charges 9500 gas (`OPCODE_SETSELFDELEGATE`), halts with `selfDelegateWithoutDelegation` unless the raw code of the current account is a delegation, pushes 0 for the zero address, and otherwise stores `0xef0101 ‖ delegate` under its hash, records that hash as pending, and pushes 1.
+  From Hegotá, `isDelegation fork` counts `0xef0101 ‖ address` as a delegation; `delegatedAddress` takes the fork first; `isValidDelegation` stays exact `0xef0100`, so an EIP-7702 authorization, EIP-3607 and EIP-8151 reject an EIP-7851 indicator.
+  `ECDSA_DISABLED_MARKER`, `ecdsaDisabledIndicator`, `isEcdsaDisabledDelegation` and `isDelegation` are new (`Execution/Evm/Delegation.lean`), and `NULL_ADDRESS` moves from `Transactions` to `Evm`.
+  A transaction that an account with an EIP-7851 indicator signs fails its inclusion check, its authorizations are skipped, and ECRECOVER returns nothing for it (`Execution/Proofs/Transactions/EcdsaDisabled.lean`, new).
+  SETSELFDELEGATE and the write of the pending code hashes keep such an account at such an indicator, and an authorization it signs is skipped (`Execution/Proofs/Transactions/EcdsaDisabledKept.lean`, new: `EcdsaDisabled`, `IndicatorsStored`, `ecdsaDisabled_setselfdelegateStep`, `ecdsaDisabled_writePendingCode`, `authorityAccepts_of_ecdsaDisabled`).
+  Removed with EIP-8298: `setcodefromStep`, `setcodefromOpStep`, `validSource`, `runsOwnCode`, the errors `codeChangeInSystemContract`, `codeChangeInDelegatedContext` and `codeAdoptionWithReturnData`, the field `adoptedCode` of the transaction state, `writePendingCodeOf`, `TransactionEnvironment.createdEarlier`, the Hegotá pending branch of `depositCode`, `CodeChange.codeHash` and `AccountRecord.adoptedCodeChanges` of the block access list, and the `created` argument of `systemMessage`, `systemCall`, `checkedSystemCall` and `BodyObserver.systemCall` with the field `BodyState.created`.
+  The proofs about them go too: the `setcodefrom…`, `validSource…`, `runsOwnCode…` and `…writePendingCodeOf` lemmas, `Proofs/Blocks/SystemCall/Created.lean`, the `CodesApart` family and `codeHashOf`/`codeHashes` of the access-list proofs, `AdoptedFrom`, `PendingAdoptedFrom`, `KeepsCodeOrigin.adoptCode`, `KeepsCodeOrigin.setPendingCode`, `depositCode_of_pending` and `depositCode_of_pending_output`.
+  Renamed: `setcodefrom…` to `setselfdelegate…`, the opcode `.setcodefrom` to `.setselfdelegate`, the field `setPendingCode` of `StepRules` to `selfDelegate`, and `ofByte_ne_setcodefrom_of_lt` is gone with the exclusion it served: `step_padCode` and `instruction_swapsCode` no longer exclude the opcode.
+  The code rules are restated: a message writes code that meets the rules of its fork or, from Hegotá, an EIP-7851 indicator (`MessageCodeRules`); `TxCodeRules` admits `isDelegation fork` from Pectra; `stateTransition_codeRules` concludes `TxCodeRules fork code` again; `HashFrom` and `SourceFrom` drop the case of a hash read from another account, and `KeepsCodeOrigin` drops `adopted` and `pendingAdopted`.
+  `PendingCodesValid` says each pending hash is the hash of an EIP-7851 indicator (it said not empty); `PendingApart` says the code under it is no EIP-7702 indicator (it said not `0xEF`), and `RebuildState.adoptCode` takes that premise.
+  New Keccak-256 assumptions: `IndicatorsNotEmpty` (no EIP-7851 indicator hashes to the empty code), taken from Hegotá by the nonce-or-code, empty-account and rebuild theorems up to `stateTransition_eq_error_invalid`, `applyBody_ne_noAccount`, `stateTransition_ne_noAccount` and the `stateTransition_rebuild…` theorems.
+  `stepRules_keepsAt` takes that fact, `stepRules_keepsCodeRules` takes the predicate on indicators, and `depositCode_of_prefix` drops its pending premise; the proof-frame theorems take `isDelegation fork` for the verifier check.
+  In Python, the parity plans the EIP-8298 cases of the Bogota devnet out.
+  Migration: rename `setcodefrom` to `setselfdelegate`; pass the fork to `delegatedAddress`; pass `fun _ => apart` for `IndicatorsNotEmpty` where a theorem now asks it; read `NoCollision` through `FrameApart`.
+
+- In Lean on the PQ branch, from Cancun, a transaction and a block keep each account that holds an EIP-7851 indicator, so a key that EIP-7851 disabled stays disabled across a whole block (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `HoldsIndicator` (`Execution/Proofs/Evm/Call/IndicatorsKept.lean`, new) says that the code hash of an account is the hash of an indicator and that the state holds a code under it; `keepsIndicators_processMessage`, `keepsIndicators_processCreateMessage` (for a target with no indicator) and `keepsIndicators_writePendingCode` keep it, whether or not the message ends with an error.
+  `processTransaction_holdsIndicator` and `processFrameTransaction_holdsIndicator` (`Execution/Proofs/Transactions/IndicatorsKept.lean`, new) keep it over a transaction of each type and a frame transaction of EIP-8141; `EcdsaDisabled.of_holdsIndicator` turns it into `EcdsaDisabled` where the indicators are stored.
+  `applyBody_holdsIndicator`, `stateTransition_holdsIndicator` and `stateTransition_ecdsaDisabled` (`Execution/Proofs/Blocks/IndicatorsKept.lean`, new) keep it over a body and a block.
+  They rest on assumptions on Keccak-256: `IndicatorsStored` before a transaction (`IndicatorsStoredIn` before each transaction of a block), so each code under the hash of an indicator is an indicator; `AuthorizationsApart` (new), so no EIP-7702 authorization stores its code under such a hash; and `IndicatorsNotEmpty`, which the frame-transaction and block theorems take and `IndicatorsStored` implies.
+  `stateTransition_ecdsaDisabled` also takes `IndicatorsStored` after the block.
+  `FrameApart` no longer carries the EIP-7851 clause: it moves to `IndicatorsApartFrom code` (new, `Execution/Proofs/Evm/Call/StorageInvariant.lean`), which reads no frame, so `NoCollision` says only that no frame outputs a colliding code.
+  `stepRules_keepsAt`, `goodAt_runFrame`, `goodAt_processMessage_induction`, `goodAt_processMessage`, `goodAt_processCreateMessage`, `goodAt_processMessageCall`, `goodAt_runTransaction`, `goodAt_processTransaction`, `FrameGood.call`, `executeFrame_goodAt`, `runFrames_goodAt`, `processFrameTransaction_goodAt`, `goodAt_systemCall`, `goodAt_applyBody` and `goodAt_stateTransition` take `indicators : .hegota ≤ fork → IndicatorsApartFrom code`; `BlockChain.Reaches.goodAt` takes it for each allowed block.
+  The field `selfDelegate` of `StepRules` takes `delegate ≠ NULL_ADDRESS`, since SETSELFDELEGATE records nothing for the zero address; `MessageCodeRules` admits only an indicator of a nonzero delegate, `TxCodeRules` adds `delegatedAddress fork code ≠ some NULL_ADDRESS`, and the predicate of `stepRules_keepsCodeRules` is asked only for a nonzero delegate.
+  `delegatedAddress_ecdsaDisabledIndicator` (`Execution/Proofs/Evm/Call/Delegation.lean`) is new.
+  The premise `IndicatorsNotEmpty` is named `nonempty` everywhere; it was `apart` in the nonce-or-code, empty-account, storage and never-abort theorems.
+  Migration: pass `IndicatorsApartFrom code` beside `NoCollision` (or `absurd` before Hegotá); give `selfDelegate` one more argument; destructure the zero-address premise out of `MessageCodeRules` and `TxCodeRules`; rename the argument `apart` to `nonempty` where it is passed by name.
+
+- In Lean and Python on the PQ branch, the network form of a frame transaction with blobs runs the fork check of a block, so it rejects an `ASSERT` frame before the provisional fork, as `decodeTransaction` does (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `BlobCarrier.ofItem` (`Execution/Transactions/Network.lean`) takes the fork and runs `checkFrameForm` on a frame transaction; before the provisional fork (Hegotá and PQ), `decodeNetwork` now fails on an `ASSERT` frame with `frameDecoding (unknownMode 4)`, code 17.
+  `decodeNetwork_eq_ok_iff` and `decodeNetwork_encodeNetwork` (`Execution/Proofs/Transactions/Network.lean`) take `w.tx.toTransaction.fork ≤ fork` in place of `hasNetworkForm fork w.tx.type = true`, and the iff states it after the encoding, as `decodeTransaction_eq_ok_iff` does; `NetworkBlobTransaction.ofItem_toItem` takes that premise too, `BlobCarrier.ofItem_toItem` takes `c.toTransaction.fork ≤ fork`, and `BlobCarrier.toItem_of_ofItem` takes the fork.
+  `hasNetworkForm_of_decodeNetwork`, `fork_le_of_decodeNetwork`, `BlobCarrier.hasNetworkForm_of_fork_le`, `checkFrameForm_of_fork_le` and the two `checkFrameForm_of_ofItem` are new.
+  Migration: where `decodeNetwork_eq_ok_iff` gave `hasNetworkForm`, use `hasNetworkForm_of_decodeNetwork`.
+- In Lean on the PQ branch, the constants of the PQ registration contracts that EIP-8483 names take the names of [EIP-8483 at 430e1563](https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#execution-layer), and the contracts move to the addresses that hegota-devnet-0 deploys (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `PQ_VALIDATOR_…` and `PQ_BUILDER_…` become `VALIDATOR_PQ_…` and `BUILDER_PQ_…`, and `MAX_PQ_VALIDATOR_…`/`MAX_PQ_BUILDER_…` become `MAX_VALIDATOR_PQ_…`/`MAX_BUILDER_PQ_…` (`Execution/SystemContracts.lean`); the system contracts carry the new names.
+  `VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS` is `0x0000cb477fCdAFcE22307A89f990BFF8f87795Aa` and `BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS` is `0x000018973c6adDcd2AbdDE521F97BC7Bc5F4B9a3`; both change again with the code of the contracts.
+  `VALIDATOR_PQ_DATA_SIZE` (new, 64) holds the PQ data of a validator; the input, request and record sizes read it and the leanXMSS key size `XMSS_PUBKEY_SIZE` (`Cryptography/Xmss/Types.lean`) beside the leanXMSS signature size, with unchanged values.
+  Migration: rename the constants.
+- In Lean and Python on the PQ branch, a frame transaction has the seven payload fields of EIP-8141 at every fork, the nonce keys second, as [EIPs 8f987970](https://github.com/ethereum/EIPs/blob/8f98797088b5383c6ed99727c44322bf453a813d/EIPS/eip-8141.md#reserved-nonce-keys) asks (part of [#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  `FrameTransaction.nonceKeys` is now a field of type `List U256`, in place of `nonceKeys? : Option (List U256)`; the codec reads and writes seven fields only, and a six-field payload fails with `wrongFieldCount 7 6`.
+  Before the provisional fork, the static rules reject a non-empty list with `FrameError.reservedNonceKeys` (new); `FrameError.missingNonceKeys` is gone, and `FrameError.formAfterFork` now names only an `ASSERT` frame.
+  `FrameTransaction.fork` reads only the `ASSERT` frames, so nonce keys decode at Hegotá, and `checkFrameForm` checks only the modes.
+  `nonceCalldata` takes the fork and prices the nonce fields only from the provisional fork, and `FrameTxEnv.txParam` takes the fork and defines the parameters 0x0C to 0x0F only from it (`txParam_nonce_eq_none`, `txParam_nonce_isSome`, new, `Execution/Proofs/Evm/FrameContext.lean`).
+  `nonceKeys_eq_nil_of_fork_le` is removed: use `checkFrameTransaction_nonceKeys` or `validateFrameTransaction_nonceKeys_eq_nil` (new).
+  `frameIntrinsicGas_execution_eq` and `frameIntrinsicGas_calldataFloor_mono` take two forks on the same side of the provisional fork; `nonceCalldata_congr` and `nonceCalldata_of_lt` are new.
+  The JSON-RPC object of a frame transaction shows `nonceKeys` only when the list is not empty.
+  The signature hash and the transaction hash of each EIP-8141 and EIP-8250 hash vector, read at EIPs d44d2fd4, match at Hegotá and at the provisional fork (`bindings/python/tests/eth/test_frame_hashes.py`); the pin of `ethereum/EIPs` moves from edba685d to d44d2fd4, which changes none of the files read before.
+  Migration: build a frame transaction with `nonceKeys := []` where it had `nonceKeys? := none`, and pass the fork to `nonceCalldata` and `FrameTxEnv.txParam`.
+- In Lean on the PQ branch, a frame transaction of EIP-8141 deletes the accounts that SELFDESTRUCT marked, once, after its last frame ([#5604](https://github.com/ethereum/EthLib/issues/5604)).
+  Before, `processFrameTransaction` (`Execution/Transactions/FrameProcess.lean`) dropped the marks, so at Hegotá and PQ a contract that a frame transaction created and destroyed kept its nonce, code and storage.
+  `FrameJournal` gains `marked`, the accounts that the frames that succeeded marked; a rollback restores the marks of its point.
+  `deleteMarkedAccounts` (new, `Execution/Transactions/Process.lean`) is the deletion of the marked accounts, and `deleteAccounts` now calls it before the deletion of the touched empty accounts.
+  `FrameSteps.processFrameTransaction` takes `delete`, that the deletion keeps the property; `processFrameTransaction_hasNonceOrCode` and `applyFrameTransaction_hasNonceOrCode` no longer take a fork, since the inclusion check gives Hegotá; `FrameGood.of_sameWrites` takes that the created accounts are kept; `processFrameTransaction_rebuildState` takes `.dencun ≤ fork`; `processFrameTransaction_goodAt` takes `.dencun ≤ fork` and that the state has not created the account, and `FrameGood` adds that conjunct.
+  Migration: pass the deletion step to `FrameSteps.processFrameTransaction` (`deleteMarkedAccounts_rel` builds it from one step); drop the fork argument of the two nonce-or-code theorems; pass Cancun where the rebuild and storage theorems now ask for it.
+- In Lean on the PQ branch, the part `exitedClear` of `BuilderDebtCovered` and of `BuilderDebtSettled` reads `ExitedClear` (`Consensus/Proofs/Transition/BuilderDebt.lean`) ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  Before PQ a builder that has started to exit still owes nothing, with no reserve; `BuilderDebtCovered.exitedClear_iff_of_lt_pq` and `BuilderDebtSettled.exitedClear_iff_of_lt_pq` state that the new part is the old one there.
+  From PQ it owes no pending payment, but it may still owe queued withdrawals and the reserve of the late path, which the upgrade to PQ leaves to a builder that did not register.
+  `pendingPaymentsOwed` is what the pending payments of a builder owe.
+  `ForkedPaymentFacts.processUpgrades` takes a positive payment quorum; it and `ForkedPaymentFacts.advanceSlotAcross` no longer take that the upgrades do not cross into PQ, and `ForkedPaymentFacts.chainStep`, `Run.paymentFacts` and `reachable_builderWithdrawalsInside` no longer take that the state is before PQ.
 - In Lean, `Logic.popTopics_append` moves from `Execution/Proofs/Evm/Logic/Log.lean` to `Execution/Proofs/Evm/Instructions/LogData.lean`, as `popTopics_append` in the namespace `EthLib.Execution.Evm`, so that the LOG step lemmas use it ([#6047](https://github.com/ethereum/EthLib/pull/6047)).
   Its statement does not change.
 
@@ -3757,6 +4821,8 @@ Not yet released.
   Migration: take the run with `obtain ⟨run, rfl⟩ := processDepositRequest_ok computed`, then read `run.pendingOk` for the pending deposits.
   In place of `.2.1` cite `validators_processDepositRequest computed`, and in place of `.2.2.1` cite `balances_processDepositRequest computed`.
   The start index of the old equation is `run.start`, with `run.startBefore` before Fulu and `run.startOk` from Fulu.
+  On the PQ branch the run also holds the preregistrations of validators after the request, `records`, and `pendingOk` gains a second case: from PQ, a deposit that its preregistration rejects keeps the pending deposits.
+  `DepositRequestRun.pendingOk_of_lt_pq` gives the plain push before PQ, `processDepositRequest_pendingDeposits` states both cases on the state after the step, and `processDepositRequest_eq_result` takes `early : fork < .pq`, since from PQ the records of a run are not tied to the request.
 
 - In Lean, `createStepUsing_eq_ok` and `createStep_eq_ok` (`Execution/Proofs/Evm/Call/Create.lean`) are removed ([#6103](https://github.com/ethereum/EthLib/issues/6103)).
   They restated by position the operands of a successful CREATE or CREATE2 and the frame after the charge, with its context and its memory.
@@ -4387,7 +5453,6 @@ Not yet released.
   An index of exactly `2^64` is still rejected with code 0 by the conversion to `UInt64` in Lean, before the requirement is computed.
   An index of `-1` still raises `ValueError` in C, before Lean.
   Migration: drop the in-registry conjunct where `EthLib.Consensus.totalEffectiveBalance_eq_ok_iff` is used with `.mp` or `.mpr`, and expect no error for an index outside the registry.
-
 - In Lean, the a priori evidence of the fast confirmation rule's start theorems reads the drift of the anchor at the horizon, with no existential epoch (part of [#2059](https://github.com/ethereum/EthLib/issues/2059)).
   `AnchorAprioriEvidence` (`Consensus/Proofs/ForkChoice/FastConfirmation/AnchorApriori.lean`) now states `AnchorAprioriBound` at the horizon: `U ≤ 3 * A + 2 * drift anchor (max horizon (anchorEpoch - 1))`, or hash evidence on the runs.
   It no longer states the bound at some honest justified epoch at most the horizon, and `HonestJustifiedEpoch` is removed.
@@ -4395,7 +5460,6 @@ Not yet released.
   The four `.apriori` conversions and the two start theorems keep their hypotheses; their alternative is informative only when the guard of the drift holds at the later of the horizon and `anchorEpoch - 1`, and twice the drift there is below `U`.
   The old evidence implies the new one by `AnchorAprioriBound.mono`, not conversely: the alternative no longer holds where the guard holds at the honest justified epochs but fails at the horizon.
   Migration: a caller that destructured the epoch, its `HonestJustifiedEpoch` and its bound by the horizon now reads the bound at the horizon directly.
-
 - In Lean, the fast confirmation proofs take the anchor facts and the network timing facts as two contexts (part of [#3602](https://github.com/ethereum/EthLib/issues/3602)).
   `AnchorCtx` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/Contexts.lean`) bundles that the anchor state and block initialize the anchor store, the anchor block's slot is the anchor state's and starts an epoch, and every honest store starts at the anchor store.
   `DutyCtx` (new) bundles synchrony with delay `Δ`, a positive slot duration and `DelayFits`, with `BlocksAdmitted` and `Prompt` up to a time.
@@ -4411,6 +5475,7 @@ Not yet released.
   `Execution.callInvariant_of_run`, `Execution.segmentMembers_cover_of_run`, `Execution.confirmedRoot_covers` (`ConfirmedCallStep.lean`) and `Execution.confirmedWalk_end_on_honest_heads` (`Consensus/Proofs/ForkChoice/FastConfirmationSafety.lean`) drop their premise `fork < .altair → QuorumDriftWithin`.
   `Genesis.hysteresis` and `processRewardsAndPenalties_credit_le_of_lt_altair` (new, `Consensus/Proofs/Transition/RiseBeforeAltair.lean`) state that a genesis state built from deposits is within the bands of hysteresis, and bound the gain of one balance at the end of a Phase 0 epoch with the includer shares that the reserve counts.
   They read `getTotalBalance_increments_le` (`Consensus/Proofs/Transition/EpochReads.lean`), `mem_of_getMatchingTargetAttestations` and `mem_of_getMatchingHeadAttestations` (`Consensus/Proofs/Transition/Totality/SupplyBeforeAltair.lean`), which are now public with unchanged statements.
+  On the PQ branch `effectiveRise_le`, `quorumDrift_le_quorumReserve` and `Execution.quorumDriftWithin` keep `early : fork < .pq`, and the four endpoints keep `early` or `beforePq`, since the bound is not proved from PQ.
   Migration: in place of the Altair argument, pass a positive least inclusion delay to `effectiveRise_le` and `quorumDrift_le_quorumReserve` (`delay.delay` from `InclusionDelayPositive`) and `delay` to `Execution.quorumDriftWithin`; drop the drift premise of the four endpoints.
 
 - In Lean, the a priori evidence of the fast confirmation rule's start theorems holds at every fork, Gloas included (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
@@ -4418,16 +5483,88 @@ Not yet released.
   `CrossStoreDirectSafetyEvidence.apriori`, `CrossStoreJustifiedEvidence.apriori`, `HistoricalDirectSafetyEvidence.apriori`, `HeldStateFinalityEvidence.apriori`, `Execution.finalized_ancestor_of_heads_or_apriori` and `Execution.observedRestart_covers_or_apriori` drop `fork < .glamsterdam` and take, from Gloas, `AnchorRegistryRoom` at the horizon and `VALIDATOR_REGISTRY_LIMIT ≤ 2^40`.
   `Execution.heldState_epoch_le_horizon` and `Execution.heldState_registry_small` (new) bound a held state's epoch by the horizon and, from Gloas, its registry by `2^40` keys; `AccountableOrHashEvidence.aprioriWith_of_any` (new, `Consensus/Proofs/DirectSafety/Apriori.lean`) is the any-epoch form of `AccountableOrHashEvidence.aprioriWith`, and `AccountableOrHashEvidence.apriori_of_any` is now its instance with the flag off.
 
-- In Lean, the confirming walk of the fast confirmation rule holds at every fork, Gloas included (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
+- In Lean on the PQ branch, an honest step signs its block with leanXMSS at the leaf that its proposer's signer draws, and `PqProposalConditions` (`Consensus/Proofs/LivenessPq.lean`) takes leanXMSS key pairs at those leaves, in place of a valid signature at a leaf of each honest voter and of the proposer ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  The old field put no bound on the leaf, so it could assume a signature at a leaf that the key does not have.
+  `XmssSigning` (`Consensus/Proofs/XmssLeaves.lean`) names the prover that signs, proves the signatures of a committee and merges proofs, and for each validator one key, the counter in its signer's memory at the start, and its list of duties; `XmssSigning.leaf` is the leaf that the signer draws for a duty, in the order of the list from the counter.
+  `Step.Honest`, `Step.HonestRecent`, `Run.Honest`, `Run.HonestRecent` and `ProposesIncluded` take an `XmssSigning`.
+  From PQ, an honest block step meets `HonestXmssBlock`: the duties of the proposer take the block of the slot, its signature is `getBlockXmssSignature` at the leaf of that duty, and the duties of each voter take its vote; before PQ it says nothing (`HonestXmssBlock.of_lt_pq`).
+  Each attestation of the block is then `honestSlotAggregate` of a slot, and its proof is `getBlockProof` by the prover of the signing over the proofs `honestSlotProofs` by the same prover, which prove each voter's signature at the leaf of its vote (`drawnAttestationLeaf`); so `HonestXmssBlock` also takes the honest set and the BLS secret keys.
+  The checks of the STARK proofs stay abstract.
+  `PqProposalConditions`, `PqContinuationConditions` and `PqLateContinuationConditions` take the same `XmssSigning` in place of a prover, keys, an aggregator and a merger at each state; each honest voter and the proposer own their key pairs (`XMSSChecks.KeyPairOn`), and their vote and block are among their duties.
+  `plausible_liveness_beacon_pq`, `plausible_liveness_beacon_pq_of_quorum`, `plausible_liveness_beacon_pq_of_share`, `plausible_liveness_beacon_pq_late`, `exists_epochContinuationPq`, `exists_epochContinuationPqLate` and `exists_honestBlock_gathersCurrentVotes` take the new premise `signersRoom` (`XmssSigning.Room`): the duties of each honest validator are all different, and its counter plus their number is at most `XMSS_KEY_LEAVES`.
+  The state holds no counter, so a counter of zero meets the premise for any list of at most `2^32` different duties; the theorems do not model signatures made before the run.
+  `exists_honestBlock_gathersIncludedVotes` (`Consensus/Proofs/LivenessWindow.lean`) signs with the prover and keys of the `XmssSigning`, at the leaf of the block's duty and at the leaves of the votes' duties, in place of a free leaf for each vote, and takes that the block and the votes are among the duties.
+  `PqProposalConditions.voters_verify` and `PqProposalConditions.proposer_verify` give the per-leaf acceptance at the named leaves; `Step.Honest.blockLeaf_lt_keyLeaves` and `Run.Honest.blockLeaf_ne` (`Consensus/Proofs/LivenessContinuation.lean`) show that an honest run signs each block at a leaf of the key, and two blocks of one proposer at two slots at two leaves; `Run.Honest.blockLeaf_ne_voteLeaf` shows that a validator signs a block it proposes and a vote that a block of the run carries at two leaves.
+  `XmssSignerRun.exists_of_room` (`Cryptography/Proofs/Xmss/Leaves.lean`) builds the run of a signer whose counter has room, `XmssDuty.exists_run_of_room` and `XmssSigning.Room.exists_run` draw a list of duties in it, and `XmssDuty.drawnLeaf_lt_keyLeaves`, `XmssDuty.drawnLeaf_ne` and `XmssDuty.verify_drawnLeaf` show that each duty gets its own leaf of the key, which a key pair accepts.
+  Migration: pass an `XmssSigning` to the honest steps and runs and to the PQ conditions, and `signersRoom`; a statement that reads no leanXMSS signature may pass `default`; before PQ, close the new clause of an honest block step with `HonestXmssBlock.of_lt_pq`.
+
+- In Lean on the PQ branch, `processEpoch_total_of_electra` no longer asks for a sync committee at PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `processEpoch_total_of_electra` (`Consensus/Proofs/Transition/Totality/EpochElectra.lean`) takes `members` and `syncRoom` only before PQ, which has no sync committee.
+  `RunConditions` keeps `members` and the sync part of `loadRoom` unguarded, since one run can start before PQ.
+  Migration: pass `members` and `syncRoom` as functions of `fork < .pq`.
+
+- In Lean on the PQ branch, `Run.not_legacyKeyCollision_of_pq_le` (new, `Consensus/Proofs/DirectSafety/Settled.lean`) discharges a premise on legacy keys that is guarded from PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  The a priori anchor theorems use it; their statements do not change.
+
+- In Lean on the PQ branch, the upgrade to PQ succeeds under bounds and the end of the draws of its first window ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `upgradeToPq_exists_ok` (new, `Consensus/Proofs/Transition/Totality/UpgradePq.lean`) takes `PqUpgradeReady` (new): valid committee counts, room for the seeds and slots of the window, a seed lookahead shorter than the history of mixes, at most `2^40` validators within the registry limit, room for the committees, an effective-balance sum below `2^64`, room for the delay for unregistered validators, at least six slots in an epoch, a payload committee at PQ no larger than at Heze, `PaymentsInside` (new: each pending payment with an amount names a builder) and the end of the draws of the first window of aggregation committees.
+  `computeValidators_exists_ok`, `computeBuilderPendingPayments_exists_ok`, `computeBuilderPendingWithdrawals_exists_ok` (same file) and `initializeAggregationCommitteeWindow_ok` (`AggregationWindow.lean`) are new.
+  `UpgradeReady` (`UpgradeNext.lean`) is `PqUpgradeReady` at Heze in place of `False`, and `upgradeNext_exists_ok` covers the upgrade to PQ.
+  `UpgradeDraws` and `UpgradeDrawsEnd` (`RunHypotheses.lean`) are `PqWindowDrawsEnd` (new) at Heze in place of `True`: the draws of the first window end, on the new state; no fact at the cap makes them end.
+  `committeeWindowEntries_exists_ok` (new, `PtcWindow.lean`) is the part shared by the first windows of payload and aggregation committees; `mapIdxM_exists_ok`, `vector_mapM_exists_ok` and `vector_mapM_ne_error` (new, `Base/Proofs/MapM.lean`) are general.
+  `ChainHolds.beforePq` stays: a chain across PQ still needs its potential, its departures, its participation flags and its queue of consolidations across the upgrade.
+  Migration: a proof of `UpgradeDraws` or `UpgradeDrawsEnd` at Heze gives `PqWindowDrawsEnd`; a run before PQ never reads it.
+
+- In Lean on the PQ branch, a bounded Heze state is ready for the upgrade to PQ, and `beforePq` moves from `RunConditions` to `ChainConditions` and the run theorems ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `UpgradeReady.of_run` (`Consensus/Proofs/Transition/Totality/RunStep.lean`) proves `PqUpgradeReady` at Heze in place of an absurd case, and takes `paid : ForkedPaymentsInside forked` (new, `UpgradePq.lean`): at Heze each pending payment with an amount names a builder, at other forks nothing.
+  A run from genesis gives it (`ForkedPaymentFacts.paymentsInside`, through `BuilderDebtCovered.paymentsInside`, both new); the bounds of a run do not, so it stays a premise.
+  `PqWindowDrawsEnd.ends` and `computeValidators_effective_le` (new) carry the cap of the draw from the Heze validators to the new ones.
+  `RunConditions` drops `beforePq` and gains `unregisteredRoom` (the last epoch plus the delay for unregistered validators is below `2^64`) and `ptcCut` (`PTC_SIZE_PQ ≤ PTC_SIZE`); `ptcSizePq_le_presets` (new) proves the second for mainnet and minimal.
+  `ChainConditions` gains `beforePq` in its place: a chain still stays before PQ, since its potential, departures, flags and consolidations are not yet carried across the upgrade.
+  `RunConditions.toChain`, `RunHolds.advanceSlotAcross_exists_ok`, `RunHolds.of_advanceSlotAcross`, `advanceSlotsAcross_exists_ok_of_run` and `processSlotsAcross_exists_ok_of_run` (`Run.lean`) take `beforePq : lastEpoch < config.PQ_FORK_EPOCH.toNat`.
+  Migration: move `beforePq` from `RunConditions` to `ChainConditions` or to the argument of those theorems; give `RunConditions` the two new fields; pass `paid` to `UpgradeReady.of_run` (`.of_lt_pq` when the upgrade is due before PQ).
+
+- In Lean on the PQ branch, the epoch transition of a bounded run succeeds and keeps the bounds of the run at PQ too ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `processEpoch_exists_ok_of_run` (`Consensus/Proofs/Transition/Totality/RunStep.lean`), `RunBounded.of_processEpoch_of_run`, `RunBounded.of_processEpoch` (`RunBounds.lean`) and `processEpoch_exits_of_electra` (`EpochExits.lean`) drop `fork < .pq`.
+  From PQ a legacy deposit adds a validator that exits at the current epoch, which the exit ceiling of the run already covers.
+  `EpochDraws` and `EpochDrawsEnd` (`RunHypotheses.lean`) gain `aggregation`: from PQ, the draws of the aggregation committees of the epoch after the seed lookahead end, in the form that the epoch transition reads.
+  `RunConditions.loadRoom` bounds the larger of `PTC_SIZE` and `PTC_SIZE_PQ` times the registry load, in place of `PTC_SIZE`; `ptcSize_toNat_le_max` (new) bounds the size of a payload committee by it.
+  From PQ that end is an assumption, as for the epoch transition itself.
+  Migration: drop `early`; give `aggregation` as a function that is absurd before PQ, and prove `loadRoom` for the larger of `PTC_SIZE` and `PTC_SIZE_PQ`.
+
+- In Lean on the PQ branch, the epoch transition succeeds at PQ too ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `processEpoch_total_of_electra` (`Consensus/Proofs/Transition/Totality/EpochElectra.lean`) drops `fork < .pq` and takes `aggregationEnd`: from PQ, the draws of the aggregation committees of the epoch after the seed lookahead end.
+  Its premises on the keys and the draw of a sync committee now apply only before PQ, since PQ has no sync committee and its keys are leanXMSS keys.
+  At PQ the sync committee stage keeps the state, and the legacy deposits read the withdrawal delay within the room of the exit ceiling, which the other premises give.
+  `AggregationDrawsEnd`, `computeAggregationCommittees_ok` and `processAggregationCommitteeWindow_ok` (`Totality/AggregationWindow.lean`, new) state the draws and the move of the window; `committeeWindowSlot_ok` (`Totality/PtcWindow.lean`) is shared by both windows.
+  Migration: drop `early`; wrap `keys` and `syncEnds` in `fun _ =>`; pass for `aggregationEnd` a function that is absurd before PQ, or the end of the draws from PQ.
+
+- In Lean, the pending deposits of an epoch succeed at PQ too ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `processPendingDeposits_total` and `processPendingBalances_total` (`Consensus/Proofs/Transition/Totality/PendingDeposits.lean`) take, from PQ, that the current epoch plus `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` fits in 64 bits, in place of the premise that the fork is before PQ.
+  A legacy deposit at PQ reads that sum as the withdrawable epoch of the validator it makes; from PQ no deposit signature is checked.
+  `applyPendingDeposit_exists_ok_any_fork` (new) states one deposit at every fork, and `applyPendingDeposit_exists_ok` is its case before PQ.
+  Migration: pass the absurd function of the old premise.
+- In Lean, the a priori evidence of the fast confirmation rule's start theorems holds at every fork, Gloas included; on the PQ branch, at PQ too under the assumptions of the upgrade (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
+  `AnchorAprioriBound` (`Consensus/Proofs/ForkChoice/FastConfirmation/AnchorApriori.lean`) reads the drift with the churns of Gloas exactly when the anchor's fork is Gloas or later; before Gloas it is unchanged.
+  `CrossStoreDirectSafetyEvidence.apriori`, `CrossStoreJustifiedEvidence.apriori`, `HistoricalDirectSafetyEvidence.apriori`, `HeldStateFinalityEvidence.apriori`, `Execution.finalized_ancestor_of_heads_or_apriori` and `Execution.observedRestart_covers_or_apriori` drop `fork < .glamsterdam` and take, from Gloas, `AnchorRegistryRoom` at the horizon and `VALIDATOR_REGISTRY_LIMIT ≤ 2^40`; on the PQ branch they also take, from PQ, guarded forms of the premises of `AccountableOrHashEvidence.aprioriWith` for the upgrade to PQ: no collision among the legacy keys of the run to the anchor, ordered withdrawal delays and bounded consolidation backlogs.
+  `Execution.heldState_epoch_le_horizon` and `Execution.heldState_registry_small` (new) bound a held state's epoch by the horizon and, from Gloas, its registry by `2^40` keys; `AccountableOrHashEvidence.aprioriWith_of_any` (new, `Consensus/Proofs/DirectSafety/Apriori.lean`) is the any-epoch form of `AccountableOrHashEvidence.aprioriWith` and, on the PQ branch, takes the same premises as it for the upgrade to PQ, and `AccountableOrHashEvidence.apriori_of_any` is now its instance with the flag off.
+  Migration: on the PQ branch, pass `fun _ => keys` for an existing `keys`; before PQ, pass `fun late => absurd late (Nat.not_le_of_lt early)` for `keys`, `delays` and `backlog`.
+
+- In Lean, the confirming walk of the fast confirmation rule holds at every fork, Gloas included; on the PQ branch, only before PQ (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `Execution.confirmedWalk_end_on_honest_heads` (`Consensus/Proofs/ForkChoice/FastConfirmationSafety.lean`) drops `fork < .glamsterdam` and takes, from Gloas, the three premises of `Execution.callInvariant_of_run`: the anchor's registry room through the epoch after the horizon, `Config.HeadWeightsFit` and `CheckpointHeadWeightCeiling`.
 
-- In Lean, the fast confirmation rule's pin of the justified checkpoints holds from Altair at every fork, Gloas included (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
+- In Lean, the fast confirmation rule's pin of the justified checkpoints holds from Altair at every fork, Gloas included; on the PQ branch, only before PQ (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `justifiedPinned_of_setting`, its `.mainnet` and `.minimal` instances and `Execution.justified_eq_currentTarget_of_noConflictingCheckpoint_of_setting` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinJustified.lean`) drop `fork < .glamsterdam` and take, from Gloas, that the anchor's registry plus `MAX_PENDING_DEPOSITS_PER_EPOCH` validators for each epoch through the one after the horizon is within `VALIDATOR_REGISTRY_LIMIT`.
   `PinPresetFacts` (`PinDriftBound/Band.lean`) gains `registryLimit : VALIDATOR_REGISTRY_LIMIT ≤ 2^40`, which mainnet and minimal meet; `setting_runs_of_call` (`QuorumDrift.lean`) also gives a run from the anchor state to the finalized state.
   The call-invariant endpoints of `ConfirmedCallStep.lean` split their pin premises at Altair only: `pinned` holds before Altair and `pinOrGuard` from Altair; their `room` premise takes the same registry room through the epoch after the horizon, from which they derive `AnchorRegistryRoom` at the horizon.
 
-- In Lean, the setting of the fast confirmation rule's pin drift bound is stated at every fork from Altair (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
+- In Lean, the setting of the fast confirmation rule's pin drift bound is stated at every fork from Altair; on the PQ branch, only before PQ (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Setting` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Setting.lean`) drops its field `early : fork < .glamsterdam`, so `PinDrift.le_pinReserve` bounds the drift from Gloas too, under the setting's `room`.
+
+- In Lean on the PQ branch, the pin of the fast confirmation rule stays before PQ while master lifts it past Gloas ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `PinDrift.Setting` gains the field `beforePq : fork < .pq` in place of the dropped `early`, and `justifiedPinned_of_setting`, its `.mainnet` and `.minimal` instances, `Execution.justified_eq_currentTarget_of_noConflictingCheckpoint_of_setting` and `Execution.confirmedWalk_end_on_honest_heads` take `beforePq : fork < .pq`.
+  The pin reads BLS keys and sync committees, which the upgrade to PQ rewrites and removes.
+  Migration: pass that the fork is before PQ.
 
 - In Lean, the heads endpoint of the Beacon API lists each leaf node of the shown tree with its payload status, as ethereum/beacon-APIs#673 asks (part of [#3619](https://github.com/ethereum/EthLib/issues/3619)).
   From Gloas a block can be listed twice, as its empty node and as its full node.
@@ -4443,30 +5580,39 @@ Not yet released.
 
 - In Lean, more of the fast confirmation rule's pin reads hold at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Internal.created_start` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/CreditBudgets.lean`) drops the conjunct `z.fork < .glamsterdam` from its conclusion, and `prefix_deposits_clean` (`Whistleblower.lean`) drops its argument `aEarly`, and its proof no longer reads `fork < .glamsterdam`; the setting still takes that premise.
+  On the PQ branch `prefix_deposits_clean` takes `beforePq : a.fork < .pq` in place of `aEarly`.
   The deposit events of the window fit the pin's deposit term from Gloas too: from Gloas each epoch's deposit churn is at most `MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS`, the cap that the term reads.
 
 - In Lean, the keys that the fast confirmation rule's pin credits fit its proposer, seat and deposit sets at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Internal.credited_piece`, `credited_pieces_seated` and `credited_pieces` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Setting.lean`) drop the premise that the run ends before Gloas, and their proposer witnesses drop the conjunct `u.fork < .glamsterdam`.
   `PinDrift.Internal.seat_union_card` takes the proposer exclusion of a key at every state reached from the finalized state, at every fork, not only before Gloas.
+  On the PQ branch these three take `beforePq : y.fork < .pq` in place of the old premise, their proposer witnesses keep `u.fork < .pq`, and `seat_union_card` takes the proposer exclusion at the states before PQ.
 
 - In Lean, the partial payments that the fast confirmation rule's pin reads fit the due entries of the queue at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Internal.Run.partialDebit_net` and `Run.partialDebit_le` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Band.lean`) take that the registry at the end of the run fits 64-bit indices in place of `y.fork < .glamsterdam`; they read `run_partial_queue_net_any_fork` with `partialCostGloas_key`.
   `PinDrift.Setting.indexable_of_fin` (new, `Setting.lean`) gives 64-bit registry positions to every state reached from the finalized state; `PinDrift.Internal.Run.steps_indexable` moves from `Setting.lean` to `Band.lean`, with its statement unchanged.
+  On the PQ branch `Run.partialDebit_net` and `Run.partialDebit_le` also take `within : PqUncrossed x.fork y.fork`, which the queue reads of the a priori bound take there.
 
 - In Lean, `PinDrift.Internal.Run.balanceFloor_events_of_route` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Band.lean`) takes that from Gloas the registry at the end of the run has at most `2^40` keys, in place of `y.fork < .glamsterdam`; it reads `FloorTrace.run_of_le_cap_of_route_any_fork` (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   The balance floors of the fast confirmation rule's pin read the any-fork floor traces of the a priori bound with the `2^40` bound of `Setting.small`.
+  On the PQ branch it also takes `within : PqUncrossed x.fork y.fork`, for the any-fork floor traces.
 
 - In Lean, more of the fast confirmation rule's pin reads hold at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Internal.Run.syncDebits_le` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/SeatDebits.lean`) drops the premise that the run ends before Gloas, which it never read.
   `PinDrift.Internal.c_ceiling_abstract` (`BalanceBounds.lean`) and `key_credit_ceiling` (`ExitCharges.lean`) take that the registry at the end of the run fits 64-bit indices in place of `y.fork < .glamsterdam`; a caller before Gloas passes `indexable_of_early early`, and a run from genesis gives it through `run_justified_separated`.
+  On the PQ branch `Run.syncDebits_le` takes `beforePq : y.fork < .pq`, since a block's sync aggregate reads the sync committee, which PQ does not have.
+  `c_ceiling_abstract` and `key_credit_ceiling` take it too, for the effective balance ceilings of `Run.effective_floor_pair`, which takes it there.
+  `Run.fork_lt_pq_of_lt_pq` (new, `Consensus/Proofs/Transition/Trace.lean`) states that the first state of a run is before PQ when its last state is.
 
 - In Lean, the consolidation credits that the fast confirmation rule's pin reads fit the due entries of the finalized state's queue at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Internal.Run.consolidation_credits_le_X_targets` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Keys.lean`) takes that the run ends before Gloas or stays in the fork of its start, in place of `y.fork < .glamsterdam`.
   `PinDrift.Internal.cons_due_bound` (`CreditBudgets.lean`) drops the premise `fork < .glamsterdam`, since its runs stay in one fork.
+  On the PQ branch `Run.consolidation_credits_le_X_targets` also takes that the run ends before PQ, whose upgrade makes each unregistered validator exit, and `cons_due_bound` takes that the fork is before PQ.
 
 - In Lean, the deposit events that the fast confirmation rule's pin reads keep their facts at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Internal.Step.deposit_input` and `Run.events_kept` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/EventsKept.lean`) drop the premise that the slot ends before Gloas; from Gloas the builder payments of the epoch keep the validators.
   `Run.exiting_deposit_credit_zero` and `Run.charge_deposit_credit_zero` (`Keys.lean`) drop the premise that the run ends before Gloas, and `short_in_fin` (`Whistleblower.lean`) drops its setting, which it did not read; callers now name `pulled` and `anc`.
+  On the PQ branch `Step.deposit_input`, `Run.events_kept`, `Run.exiting_deposit_credit_zero` and `Run.charge_deposit_credit_zero` also take that the slot or the run ends before PQ.
 
 - In Lean, more reads of the fast confirmation rule's pin hold at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `PinDrift.Internal.creditScan_bounds` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Keys.lean`) drops the premises that the run and its quiet steps end before Gloas.
@@ -4477,13 +5623,241 @@ Not yet released.
   `PinDrift.Internal.Run.new_key_effective_floor` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Keys.lean`) no longer takes `y.fork < .glamsterdam`: it takes that the tail ends before Gloas when it starts before Gloas, and that from Gloas each state reached from `x` up to the fork of `y` and the epoch after `high` has at most `2^40` keys.
   `PinDrift.Internal.epochFloor` (`SlashFloor.lean`) takes the `2^40` bound at the end of the run from Gloas in place of `n.fork < .glamsterdam`.
   `Run.effective_floor_pair`, `Run.effective_floor_rounded` and `Run.effective_ceiling_of_balance_ceiling` (`Keys.lean`) take that the registry at the end of the run fits 64-bit indices in place of `y.fork < .glamsterdam`; `indexable_of_early` gives it before Gloas.
+  On the PQ branch they also take that the run, or the tail, ends before PQ, whose upgrade rewrites the keys and makes each unregistered validator exit, as the other statements of the pin there do; `epochFloor` takes instead that the run does not cross into PQ.
 
 - In Lean, `PinDrift.Internal.Run.charge_of_exit` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Keys.lean`) drops the premise that the run ends before Gloas (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
 
-- In Lean, the pin's guard `pinGuardAt` of the fast confirmation rule reads the a priori guard with the churns of Gloas from Gloas, and its band holds at every fork (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
+- In Lean, three a priori lemmas that took an end before PQ hold across it now ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `DirectSafety.increment_le_ceiling_of_guard` (`Consensus/Proofs/DirectSafety/CeilingFloor.lean`) takes the assumption that no two keys of the run derive one legacy key at the upgrade to PQ, in place of the premise that the fork is before PQ.
+  `DirectSafety.replay_event_fork_le_any_fork` (`Consensus/Proofs/DirectSafety/IntervalBounds.lean`) takes `PqUncrossed x.fork y.fork`, so a run that starts at PQ is covered.
+  `DirectSafety.funding_deposit_capacity_rate` (`Consensus/Proofs/DirectSafety/IntervalFunding.lean`) takes from PQ a positive least withdrawal delay (`Config.WithdrawalDelayPositive`), as `funding_deposit_run_rate` does.
+  Migration: pass `shared.not_legacyKeyCollision_of_lt_pq`, `.inl` of the old premise, or the absurd function of it.
+
+- On the PQ branch, the draw of a leanXMSS leaf fails once the counter reaches `XMSS_KEY_LEAVES` (`2^32`), the number of leaves of a key, as the PQ honest validator asks; it failed only at the last 64-bit counter, `2^64 - 1` ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `getNextXmssLeafIndex` (`Cryptography/Xmss/Leaves.lean`) returns the new `XmssLeafError.keyExhausted` in place of an `ArithError`.
+  `getNextXmssLeafIndex_ok_iff` states that the counter is below `XMSS_KEY_LEAVES`, `getNextXmssLeafIndex_ok_of_lt` takes that, and `XmssSignerStep.sign_of_lt` takes it of the counter in memory.
+
+- In Lean on the PQ branch, `plausible_liveness_beacon_pq`, `plausible_liveness_beacon_pq_of_share` (`Consensus/Proofs/PlausibleLivenessPq.lean`) and `plausible_liveness_beacon_pq_late` (`Consensus/Proofs/PlausibleLivenessPqLate.lean`) no longer take the drift premise ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `quorum_of_stakeMarginWith` bounds the drift through `stateDrift_le_driftWith`.
+  They take instead `parameters` (`DirectSafety.Parameters`, in place of `apart` and `gloasRoots`), `aligned` (`MaxEffectiveBalancesAligned`), `delays` (`Config.WithdrawalDelaysOrdered`) and `backlog` (`Run.ConsolidationBacklogsBounded` of the run to `x`).
+  `DirectSafety.Parameters` asks for a buffer of block roots of four epochs, where `gloasRoots` asked for two, and for at least one slot an epoch.
+  The preset premises come in the order of `plausible_liveness_beacon`: `parameters caps aligned roots periodFits`.
+
+- In Lean on the PQ branch, the a priori drift bound and the quorum it keeps hold for a window at PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `stateDrift_le_driftWith`, `stateDrift_le_forkDrift`, `derivedDrift_le_driftWith`, `derivedDrift_le_forkDrift` (`Consensus/Proofs/DirectSafety/AprioriFork.lean`), `quorum_of_stakeMarginWith` and `quorum_of_forkStakeMargin` (`Consensus/Proofs/StakeMovement.lean`) take, in place of `beforePq`, that the branch does not cross into PQ (`within`), that no two keys of the run to `x` derive one legacy key (`keys`), and, from PQ at `x`, `Config.WithdrawalDelaysOrdered` (`delays`) and `Run.ConsolidationBacklogsBounded` (`backlog`).
+  `AccountableOrHashEvidence.aprioriWith` and `AccountableOrHashEvidence.aprioriFork` take the same for both runs (`withinA`, `withinB`).
+  `Internal.PqGuard.of_start` builds the guard of the drift chain from these premises.
+  Callers before PQ pass `.of_lt_pq`, `Run.not_legacyKeyCollision_of_lt_pq` and two absurd cases; the weak subjectivity theorems stay before PQ, and `quorum_of_stakeMargin` before Gloas.
+  `quorum_without_slot_of_stakeMarginWith` and `quorum_without_slot_of_forkStakeMargin` (`Consensus/Proofs/SlotCommitteeStake.lean`) take the same four premises in place of `beforePq`; `quorum_without_slot_of_stakeMargin` stays before Gloas, and `exists_counted_quorumWith` stays before PQ, since from PQ the test at the end of an epoch misses the votes of its last `MIN_ATTESTATION_INCLUSION_DELAY_PQ` slots (`Consensus/Proofs/LivenessPqQuorum.lean`).
+
+- In Lean on the PQ branch, `plausible_liveness_beacon_pq_late` (`Consensus/Proofs/PlausibleLivenessPqLate.lean`) also states that its run ends in `e + 5` or before, as a new conjunct before the one on slashing ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+- In Lean on the PQ branch, `Run.Honest`, `Run.BlocksAt` and `Run.HonestRecent` are abbreviations of `Run.Meets` of their step property, with the same meaning ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+
+- In Lean on the PQ branch, the a priori drift chain holds for a window at PQ, under a PQ guard in place of the premise that the window ends before PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `PqGuard shared tail` (`Consensus/Proofs/DirectSafety/Apriori/Contracts/FirstDrop.lean`) says that the tail does not cross into PQ, that no two keys of the branch derive one legacy key, and that at PQ the two withdrawal delays are ordered and the consolidation backlogs of the shared run fit (`Run.ConsolidationBacklogsBounded`).
+  `SupportedWith` and `DerivedProducerWith` take it as their last condition; `PqGuard.of_lt_pq` gives it for a window that ends before PQ.
+  The whistleblower allowance (`otherCredit_le_allowanceWith_electra`, `otherCredit_le_allowanceAtWith_electra`), `otherCredit_sum_electra`, `Run.withdrawnConsolidationCredit_eq_zero`, the active-stake ceiling (`activeStake_le_ceilingOn`, `activeStake_le_ceiling`, `activeStake_prefix_witness*`), the step totals and departure budgets of `Contracts/Ledger.lean`, the penalty and floor lemmas of `Apriori/Penalties.lean` and the funding lemmas (`funding_slot`, `funding_step_of_run`, `funding_le_ceiling`, `previousStake_le_ceiling`, `funding_deposit_run_rate`) take the guard or its parts in place of the before-PQ premise.
+  Their `others` premises take `PqUncrossed x.fork u.fork` in place of `u.fork < .pq`.
+  `funding_deposit_run_rate` takes a positive withdrawal delay at PQ, which the guard `aprioriGuardAtWith` gives.
+  `epoch_prefix_issuance_le` drops its before-PQ premise, which no step used.
+  `stepTotal_le_ceilingOn` and `stepTotal_le_ceiling` take the guard of the whole tail in place of an end before PQ of the step.
+  The other public theorems that take the guard or its parts are `lossCorrection_le_lossBudgetWith_of_guard`, `selected_call_commonLedgerWith`, `NewCohortCuts.ledger_budget_of_ceilingWith`, `recent_inactive_same_epoch_any_fork` (`within`, `keys`), `consolidationSite_epoch_total_any_fork` (`within`), `Step.slot_deposit_site` (`within`, delays, backlog) and `ReservedReplay.fresh_not_initial` (delays in place of `early`).
+  `floor_all_runs_electraWith` quantifies over runs that meet the guard in place of runs that end before PQ, and `NewCohortCuts.allocation_electra_of_ceilingWith` takes the lifted `others` premise.
+  `epoch_credits_data_of_altair`, `epoch_credits_data` and `epoch_sync_data` drop the premise that the totals of the first state can be read from PQ: a PQ block that cannot read them records no reward or sync credit, so the alternative of zero credits holds.
+  The top-level theorems of `DirectSafety/AprioriFork.lean`, `DirectSafety/WeakSubjectivity.lean` and `StakeMovement.lean` asked then that the window end before PQ; the entry above lifts those of `AprioriFork.lean` and `StakeMovement.lean`.
+
+- In Lean on the PQ branch, the slashing count and the window assignment budget hold at PQ, and the activation ledger charges a validator that exits before it activates until it can withdraw ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  The whistleblower allowance itself asked then that the window end before PQ; the entry above extends it.
+  `preKeyCharge` (`Consensus/Proofs/Transition/ValidatorStep.lean`) charges nothing only to a validator that exits before it activates, is not slashed and can withdraw at the current epoch (`StrandedWithdrawable`); before, it charged nothing to every validator that exits before it activates.
+  A legacy deposit at PQ makes such a validator, which can still get an activation epoch and be slashed before it can withdraw.
+  `UnassignedEligibleBalance` states that every unassigned validator is unslashed, and keeps the funding and eligibility facts for each one without an exit or not yet withdrawable.
+  `Run.unassigned_assignment_resources(_of_pending_law)`, `windowAssignments_le_budget` and `Run.windowAssignments_ordered_eq` count at the end the assignments that activate no later than they exit or are slashed, and `newly_slashed_count_le` bounds the newly slashed keys by those.
+  `windowAssignments_le_budget` takes `keys : ¬ LegacyKeyCollision` of the shared run in place of the premise that the window starts before PQ.
+  `slashing_credits_le` (`Apriori/Whistleblower.lean`) takes `PqUncrossed` of the ends of the run in place of the premise that it ends before PQ.
+- In Lean on the PQ branch, the departure sites and the partial withdrawal funding hold at PQ, where the parent payload also runs the voluntary exit requests, and the credit bounds of an epoch read the totals of a PQ block from a premise ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  The exit calls of a parent payload at PQ are those of the withdrawal requests and then those of the voluntary exit requests, in queue order.
+  In `Consensus/Proofs/Transition/DepartureQueue/Window.lean`, `departure_charges_le_window_electra_cap`, `queueCarry_le_of_tail` and `departure_charges_le_window_from_cap` take `PqUncrossed` of the ends of the run in place of the premise that it ends before PQ.
+  So do `run_joint_partial_window_cap`, `run_partial_queue_trace_any_fork`, `run_partial_queue_net_any_fork` and `run_partial_paid_card_le_any_fork` (`Consensus/Proofs/DirectSafety/DepartureQueue/PartialFunding.lean`); a caller before PQ passes `.of_lt_pq`.
+  From PQ a block has no sync aggregate, so `epoch_credits_data_of_altair`, `epoch_credits_data` and `epoch_sync_data` (`Apriori/Credits.lean`) take, from PQ, the assumption that the total active balance and the base reward per increment of the first state can be read, in place of the premise that the run is before PQ.
+  `epoch_total_transport` holds at every fork and takes only the run, the epoch equality and the read at the end.
+- In Lean on the PQ branch, the order of the pending consolidations reads withdrawable epochs only, so that it holds at PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `PendingConsolidationsOrdered` (`Consensus/Proofs/Transition/PendingConsolidations.lean`) now states that an unslashed source withdraws no later than each source behind it, and by the earliest consolidation epoch plus the minimum withdrawal delay; every source still withdraws after the bound.
+  The former order of exits and the delay after each exit do not hold after the upgrade to PQ, which lowers the exit and the withdrawable epoch of each source without a PQ registration.
+  `Run.pendingConsolidationsOrdered` takes, from PQ, the two withdrawal delays in order and `Run.ConsolidationBacklogsBounded` in place of the premise that the run ends before PQ; `Run.pendingConsolidationsOrdered_of_lt_pq` keeps the former statement.
+  `ConsolidationBacklogBounded` states that, before PQ, the earliest consolidation epoch plus the minimum withdrawal delay is at most the fork epoch of PQ plus the delay for unregistered validators; `Run.ConsolidationBacklogsBounded` asks it at each state of a run, with `.last`, `.prefix` and `.append`.
+  `Run.withdrawableEpoch_mono_epoch` shows that, from Electra and along a run that does not cross into PQ, a validator with an assigned exit withdraws no earlier; `PqMigrated.withdrawableEpoch_le` bounds the withdrawable epoch that the upgrade to PQ writes.
+  `reservedReplay_epochNext` (`Apriori/Reserved/Epoch.lean`) and `reservedReplay_epochNext_lowered` (`Apriori/Baseline.lean`) take `positive : config.WithdrawalDelayPositive` in place of the premise that the fork is before PQ, and a premise `assignedSpan` that withdrawable epochs of assigned exits do not fall from `x`; `reservedReplay_epochPrefixDeposits_facts` and `reservedReplay_processPendingDeposits_frame` (`Apriori/Reserved/Operations.lean`) take `positive` too.
+  The contract `SlotStepReplay` (`Apriori/Assembly.lean`) takes `PqUncrossed` of the ends of the branch, the two delays in order from PQ and the backlog of the shared run from PQ, in place of the premise that the step ends before PQ.
+- In Lean on the PQ branch, the theorems of the drift bound that read the fork only to keep a run on one side of the upgrade to PQ hold on any branch that does not cross it ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  Their premise that the branch ends before PQ becomes `PqUncrossed` of the two ends of the branch, or of the step for the step lemmas; a caller before PQ passes `.inl`.
+  In `Consensus/Proofs/DirectSafety/IntervalBounds.lean`: `replay_event_provenance_any_fork`, `Run.consolidation_event_electra`, `Run.deposit_credit_le_funding_any_fork` and `effectiveFall_le_keyLoss_any_fork`.
+  In `Consensus/Proofs/DirectSafety/Apriori/Contracts/Cohorts.lean`: `no_crossing_of_regime_any_fork`, `NewCohortCuts.exists_of_indexable` and `NewCohortCuts.charged_cohort_of_indexable`.
+  In `Consensus/Proofs/DirectSafety/Apriori/Contracts/FirstDrop.lean`: `slot_update_deficit_resources`, `step_decrease_of_regime`, `FloorTrace.run_of_le_cap_general_any_fork`, `FloorTrace.run_of_le_cap_of_route_any_fork`, `FloorTrace.run_potential_floor_once_any_fork`, `FloorTrace.run_potential_floor_slash_any_fork`, `FloorTrace.run`, `unslashed_floor_run` and `Stop.selected_charge_loss_of_small`.
+  In `Consensus/Proofs/DirectSafety/Apriori/Contracts/Ledger.lean`: `firstUpdate_of_slot_replay_any_fork` and `stopped_partial_occurrences_any_fork`.
+  Also `nonreference_boundary_leWith` (`Apriori/Common.lean`), `run_queue_provenance_any_fork` (`Apriori/Reserved/Epoch.lean`) and `reservedReplay_upgrades` (`Apriori/Assembly.lean`).
+  `Run.balanceEvents_bounded_any_fork` (`Consensus/Proofs/DirectSafety/IntervalFunding.lean`) drops the premise, which it did not use.
+- In Lean on the PQ branch, the theorems of the drift bound that read the fork only to know that the registry keys are distinct take the premise that no two keys of the run derive one legacy key ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  That premise, `¬ LegacyKeyCollision` of the legacy keys of the run, replaces the premise that the run ends before PQ; the contract `CachedAbsenceProducer`, whose runs branch, also takes `PqUncrossed` of the ends of each branch.
+  The premise fails only on a collision of Keccak-256.
+  A caller before PQ passes `not_legacyKeyCollision_of_lt_pq`.
+  In `Consensus/Proofs/DirectSafety/Apriori/Contracts/Producers.lean`: `ceiling_unit_of_guardWith`, `floor_le_ceilingWith`, `increment_le_referenceWith` and the contract `CachedAbsenceProducer`.
+  In `Consensus/Proofs/DirectSafety/Apriori/Reserved/Operations.lean`: `initialOwnership_exists` and `initialOwnership_endpointCover`.
+  Also `activeCount_le_refCount` (`CountPath.lean`), `endpointDemand_of_reserveCut_any_fork` (`Apriori/Assembly.lean`) and `reservedFrame_initial` (`Apriori/Common.lean`).
+
+- In Lean on the PQ branch, the two stake-movement bounds behind the honest quorum hold on any branch that does not cross the upgrade to PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `stake_le_add_referenceLoss` and `activeStake_le_add_referenceGain_any_fork` (`Consensus/Proofs/StakeMovement.lean`) replace their premise that the branch ends before PQ by two premises.
+  The branch does not cross the upgrade to PQ, and no two keys of the run derive one legacy key at that upgrade, which would be a collision of Keccak-256.
+  `quorum_of_stakeMarginWith_of_drift` (new) keeps two thirds of honest stake on such a branch, with the drift of the branch as a premise.
+  `quorum_of_stakeMarginWith` is unchanged and follows from it.
+
+- In Lean on the PQ branch, the future cover of the drift bound guards a validator still to activate only while its exit is ahead too ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  At PQ a validator can exit before it activates, so keeping the former guard needed the activation order, which fails there.
+  `FutureEffectiveCover` (`Consensus/Proofs/DirectSafety/Apriori/Reserved/Operations.lean`) gains that premise, and `futureCover_mono` reads and gives it.
+  `FutureEffectiveCoverWithStranded` (new) keeps the former guard.
+  `futureEffectiveCover_iff_withStranded` and `Run.futureEffectiveCover_iff_withStranded` (new) show that both agree when every validator activates no later than it exits, so along any run from genesis before PQ.
+  `reservedReplay_epochNext` (`Consensus/Proofs/DirectSafety/Apriori/Reserved/Epoch.lean`) and `reservedReplay_epochNext_lowered` (`Consensus/Proofs/DirectSafety/Apriori/Baseline.lean`) drop their premise that every validator activates no later than it exits.
+  `reservedReplay_epochPrefixDeposits_facts` (`Consensus/Proofs/DirectSafety/Apriori/Reserved/Epoch.lean`) no longer concludes that the epoch prefix keeps that order.
+
+- In Lean on the PQ branch, the funded stake of the drift bound counts a validator still to activate only while its exit is ahead too ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  At PQ a validator can exit before it activates, and a deposit to it once withdrawn skips the churn, so the former count broke the bound.
+  `fundedStake` and `fundingPotential` (`Consensus/Proofs/DirectSafety/IntervalFunding.lean`) and `retainedFundingPotential` (`Consensus/Proofs/DirectSafety/Apriori/Contracts/Producers.lean`) change in this way.
+  `fundedStakeWithStranded` and `fundingPotentialWithStranded` (new) keep the former counts.
+  `fundedStake_eq_withStranded`, `fundingPotential_eq_withStranded`, `Run.fundedStake_eq_withStranded` and `Run.fundingPotential_eq_withStranded` (new) show that both counts agree when every validator activates no later than it exits, so along any run from genesis before PQ.
+  `fundingPotential_change`, `retainedFundingPotential_change`, `retainedFundingPotential_eligible_le` and `funding_lifecycle_support` read a waiting validator with its exit ahead too, in their premises and conclusions.
+  `funding_pending_balances` (`IntervalFunding.lean`), `funding_epoch` and `funding_before_of` (`Consensus/Proofs/DirectSafety/FundingEpoch.lean`) drop their premises that every validator activates no later than it exits and that the fork is before PQ.
+  `funding_slot` (`Consensus/Proofs/DirectSafety/FundingSlot.lean`) drops the first premise only, since its upgrades still need the second.
+  `funding_pending_funded_extra` (`IntervalFunding.lean`) replaces both premises by a positive withdrawal delay from PQ.
+
+- In Lean, the reserves of the validators not yet active and the activation charge hold along any run from genesis, also at PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  `run_scheduled_reserve`, `run_eligible_balance`, `run_unassigned_eligible_balance` and `preKeyCharge_run` (`Consensus/Proofs/Transition/ValidatorStep.lean`) and `Run.unassigned_assignment_resources_of_pending_law` (`Consensus/Proofs/Transition/ActivationReserve.lean`) drop their premise that the run ends before PQ.
+  `CapStep.run` drops its `PqUncrossed` premise.
+  `Run.unassigned_assignment_resources` (`Consensus/Proofs/DirectSafety/IntervalFunding.lean`) replaces that premise by a positive withdrawal delay from PQ.
+  `windowAssignments_le_budget` (`Consensus/Proofs/DirectSafety/Apriori/Ceiling.lean`) takes that delay too, and asks only that the window start before PQ, where the BLS keys that count the initial keys are distinct.
+  In `CapStep.block` the reserves no longer read the order of activations and exits, since a validator without an exit cannot withdraw, and the keys need to be distinct only before PQ.
+  `EpochStage.Edge.activationExitOrPassed` (new, `Consensus/Proofs/Transition/ActivationExitOrder.lean`) keeps the order or the passed exit through each epoch stage, at every fork.
+
+- In Lean, from PQ a block without attestations must carry the empty proof, as consensus-specs [#5957](https://github.com/ethereum/consensus-specs/pull/5957) specifies ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  A STARK cannot prove an empty set of claims.
+  `processStark` (`Consensus/Transition/Operations.lean`) then checks only that the proof is empty, and fails with `invalidStarkProof 0` otherwise; it runs no check of a proof.
+  `getBlockProof` (`Consensus/HonestProposer.lean`) returns the empty proof when it has no proof to merge.
+  The prover assumptions (`Cryptography/Proofs/Xmss/Checks.lean`) no longer ask the checks to accept a proof of no claim, which a real STARK cannot give.
+  `XMSSProver.ProveCompleteOn` takes two premises after the statements and the signatures: there is a statement, and each statement has a key.
+  `XMSSProver.MergeSoundOn` takes a premise `parts ≠ #[]` after the parts.
+  Both assumptions are weaker, so the honest-block and liveness results, such as `exists_honestBlock_gathersIncludedVotes`, keep their statements and hold for more provers.
+  `XMSSProver.not_proveCompleteOn_rejectAll` and `XMSSProver.not_mergeSoundOn_rejectAll` are removed, since checks that reject everything now meet both assumptions.
+  `XMSSProver.not_proveCompleteOn_rejectProofs` and `XMSSProver.not_mergeSoundOn_oneStatement` (new) show instead that every prover fails them, against checks that reject every proof, and against checks that accept a proof for exactly one statement.
+  `verifyAggregates_getAggregateStark` (`Consensus/Proofs/HonestAggregation.lean`) takes a premise `keyed`: the statement of the aggregate has a key.
+  `committeeSingles_ne_nil_of_constructAggregateOfSingleAttestations` (new) shows that an aggregate of single attestations has one, which gives that key.
+  `processStark_ok_of_getBlockProof` (`Consensus/Proofs/HonestProposer.lean`) takes a premise `present`: the block has attestations exactly when there are parts.
+
+- In Lean, `gloasBlockBalanceReplay_result` (`Consensus/Proofs/DirectSafety/IntervalFunding.lean`) drops its premise that the fork is before PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  From PQ a block that the transition accepts also replays to the state after it: its proof changes no state, and no sync aggregate follows.
+  Callers drop the `beforePq` argument.
+
+- In Lean, a validator can send its registered PQ key again with a new second half of its PQ data, as consensus-specs [#5956](https://github.com/ethereum/consensus-specs/pull/5956) specifies ([#5697](https://github.com/ethereum/EthLib/issues/5697)).
+  In `processValidatorPqRegistrationRequest` (`Consensus/Transition/PqRegistrations.lean`), the duplicate-key check ignores a request when another validator has registered the same first 32 bytes.
+  The other conditions of the request still ignore it when they fail.
+  A request that passes writes its data over the registration of the validator, or adds one if it has none.
+  `processValidatorPqRegistrationRequest_keys_nodup` now also asks that the owners of the registrations be distinct, which `PqRegistrationsDistinct` already holds.
+  Without it a second registration of the same validator could keep the key that the request writes over the first.
+  Builder registrations do not change.
+- In Lean, `ProposalConditions` takes the signature checks of the run after the configuration ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  From PQ, `complete` takes a STARK proof and returns a block that carries it, without assuming that it verifies.
+  The BLS key equation and the non-cancellation conditions apply only before PQ; the registry lookup still applies at every fork.
+  Before PQ, pass `Since.absent beforePq` to `complete`.
+  A proof of `complete` takes the STARK proof after the length bound and shows that the block carries it, which before PQ holds by `absurd`; `committeeKeys` and `slotKeys` take `fork < .pq` as their first premise, and `registered` asks for the key equation only under `fork < .pq`.
+  `ContinuationConditions.propose` and `ForkContinuationConditions.propose` read `ProposalConditions config .bls`, which before PQ is equivalent to the old conditions.
+  `exists_honestBlock_gathersVotes` and `applySignedBlock_of_processBlock` still stop before PQ.
+  They take the signature checks of the run, with the hypothesis that before PQ its signature check is BLS verification and, for gathering, that its aggregate check is BLS aggregate verification.
+
+- In Lean, on the PQ branch, the drift, replay and liveness results that hold at every fork up to Heze hold at every fork before PQ ([#5627](https://github.com/ethereum/EthLib/issues/5627)).
+  Theorems whose run could reach PQ take a guard: `beforePq : y.fork < .pq`, an `early : _ < .pq` or a `PqUncrossed` argument.
+  `Step.balanceEvents` (`DirectSafety/IntervalFunding.lean`) replays PQ steps too: a block step from Gloas takes the Gloas replay, and a slot step takes its epoch replay, then its upgrades.
+  The `*balanceEvents_beforePq*` lemmas are removed; a successful replay no longer shows that a run ends before PQ.
+  Theorems that used them take `beforePq : y.fork < .pq`, or a premise `u.fork < .pq →` in their callback.
+  `Step.balanceEvents_epoch_slot`, `FirstUpdate.events_prefix` and `slot_epoch_events_eq` no longer take `beforePq`.
+  New: `crossesPq` with `pqUncrossed_of_not_crossesPq`, `depositExtras_cases` and `Run.Contains.fork_lt_pq`.
+  `SupportedWith` gains a last conjunct `y.fork < .pq`, `DerivedProducerWith` assumes an end before PQ, `SlotStepReplay` takes `_beforePq`, and `ForkContinuationConditions` gains the field `beforePq`.
+  `FrameStep` gains the constructors `preregistrations`, `pqRegistrations` and `exitRequest`.
+  `BlockReplay` holds at PQ too: from PQ a block has no sync aggregate, and the preregistrations and voluntary exit requests of its parent payload record nothing (`reservedReplay_voluntaryExitRequests`, new).
+  `lossCorrection_le_lossBudgetWith_of_guard` takes `beforePq : y.fork < .pq` after `room`, and the four `source_safety_of_weakSubjectivityPeriod_gloasEnvelope*` theorems take `beforePqA : a.fork < .pq` and `beforePqB : b.fork < .pq` after `gloas`.
+  `Step.balanceEvents_credit_sources_any_fork`, `Step.balanceEvents_withdrawals_any_fork`, `Step.balanceEvents_withdrawals_parentEmpty`, `Step.balanceEvents_sites_any_fork`, `Step.balanceEvents_excess_cap` and `Step.consolidation_withdrawable` take `PqUncrossed x.fork y.fork` in place of `beforePq`, so they also hold for a step at PQ.
+  `Step.balanceEvents_ok_any_fork`, `Run.balanceEvents_ok_any_fork`, `segment_events_cases_any_fork` and `run_cuts_le_any_fork` no longer take `beforePq`, as on master.
+  `processUpgrades_validators_of_electra`, `processUpgrades_retained_data` and `advanceSlotAcross_consolidationQueue` take `PqUncrossed` of their two ends in place of `beforePq`; `processUpgrades_eq_of_pq_le` shows that no upgrade runs from PQ.
+  `slot_delayed_slashing_nondebit`, `slashing_step_count_le`, `floorSlash_step_bound`, `withdrawal_site_floor`, `FloorTrace.excess`, `FloorTrace.event_any_fork`, `FloorTrace.step_events`, `FloorTrace.step_general_of_route` and `FloorTrace.step` take `PqUncrossed` of the two ends of their step in place of `beforePq`.
+  `Run.exit_withdrawable_delay` holds at every fork: it takes `delays : .pq ≤ last.fork → config.WithdrawalDelaysOrdered` in place of `early`.
+  `Config.WithdrawalDelaysOrdered` (`Transition/UpgradePq.lean`) says that `UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY` is at least `MIN_VALIDATOR_WITHDRAWABILITY_DELAY`, and `Config.withdrawalDelaysOrdered_mainnet` and `Config.withdrawalDelaysOrdered_minimal` prove it for both configurations.
+  `Config.WithdrawalDelayPositive` says that `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` is at least one epoch, so that from PQ a legacy deposit makes a validator that is not yet withdrawn at the next epoch; `Config.withdrawalDelayPositive_mainnet` and `Config.withdrawalDelayPositive_minimal` prove it.
+  The pending-deposit funding lemmas take it from PQ, and `BlockReplay` takes it in place of `0 < config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY.toNat` (the same statement), so the replay has one withdrawal-delay assumption.
+  New at every fork: `applyPendingDeposit_known_registry` (a deposit to a key that a validator has keeps the registry and adds its amount), `depositTargetStatus_applyPendingDeposit_of_ne_or_held` (a deposit keeps the status of a key that a validator already had, and of any key whose registry form differs from that of the deposit) and `depositTargetStatus_ok_of_applyPendingDeposit` (the status at a key succeeds before a deposit when it succeeds after it, with the same result or both tests negative).
+  `PassPendingDepositsFacts.statusOk` holds at every fork: it no longer takes `fork < .pq`.
+  New: `ActivationExitOrPassed` (every validator activates no later than it exits, or its exit has passed), with `Run.activationExitOrPassed` and `Run.exit_activated_or_passed` (a validator with an assigned exit has reached its activation epoch, or its exit has passed) at every fork, PQ included, where a validator can exit before it activates.
+  `Run.slashed_activated`, `Run.slashed_activation_assigned` and `newly_slashed_count_le` hold at every fork: they no longer take `beforePq`.
+  `unassignedPreStake` (`PreU`) counts every validator whose activation epoch is not assigned, exited ones included.
+  New: `unassignedPreActiveStake`, the former `PreU` (the validators that are neither active nor exited and have no assigned activation epoch), with `unassignedPreStake_eq_of_lt_pq` (along a run from genesis before PQ, with a current epoch before the sentinel, the two are equal) and `le_unassignedPreStake` (at every fork the former is at most `PreU`).
+  `windowAssignments_le_budget` no longer takes `finite`.
+  `preKeyCharge` charges nothing to a validator whose exit comes before its activation; such a validator is never active, and from PQ a legacy deposit or the upgrade makes one.
+  `UnassignedEligibleBalance`, `ScheduledEligibleBalance` and `ScheduledEligibleBalanceElectra` hold for the validators without an exit: each takes the premise `exitEpoch = FAR_FUTURE_EPOCH` after the validator lookup, and so do `run_eligible_balance`, `run_scheduled_reserve` and `run_unassigned_eligible_balance`.
+  `CapStep` holds across the PQ upgrade: its field `frozen` says that a set exit stays set and does not rise, in place of staying equal, since the upgrade lowers the future exits of the validators without a PQ key to the current epoch.
+  `CapStep.upgrade` no longer takes `beforePq`, and `CapStep.processUpgrades` no longer takes `PqUncrossed`.
+  New: `CapStep.upgradeToPq` (the upgrade to PQ is a cap step) and `PqMigrated.epochs` (the upgrade to PQ only lowers an exit, never unsets one, and keeps the eligibility epoch, the passed epochs and the withdrawable epoch of a slashed validator).
+  New: `Run.windowAssignments_ordered_eq`, before PQ the window assignments that activate no later than they exit are all the window assignments.
+  The charge part of `CapStep.registry` takes `ActivationExitOrPassed` of the state before the registry updates.
+  `Run.unassigned_assignment_resources` and `Run.unassigned_assignment_resources_of_pending_law` count at `u` only the validators that activate no later than they exit, and so does `windowAssignments_le_budget`; `Run.windowAssignments_le_initial_add_new` takes a test `keep` on the validator at `u`.
+  `EpochStage.Edge.exit_withdrawable_delay` and `deposit_prefix_facts` no longer take `early`.
+  New: `applyPendingDeposit_known_others`, at every fork a deposit to a known key changes no balance at another index.
+  `step_weight`, `step_base_split`, the `intervalGain_*` theorems and `joining_growth_from_admission` no longer take `delay`.
+  The delegated-branch lemmas of `Execution/Proofs/Evm/Call/Reads.lean` take `isProtocolVerifier fork address = false`.
+- In Lean, the execution layer calls the two PQ registration contracts of EIP-8483 at the end of each block from Hegotá ([#5689](https://github.com/ethereum/EthLib/issues/5689)).
+  `SYSTEM_CONTRACTS` (`Execution/SystemContracts.lean`) gains `PQ_VALIDATOR_REGISTRATION_CONTRACT` and `PQ_BUILDER_REGISTRATION_CONTRACT`, after the builder exit contract.
+  Their requests have the types `0x05` and `0x06`, as in Heze, and a block with no code at either address is invalid.
+  The addresses are those where the EIP-7997 factory deploys the current code; EIP-8483 leaves them to be decided.
+  The sizes of the queues, which follow the leanXMSS signature, are named constants there.
+  `requestContracts_of_pectra` gains the Hegotá branch, and `requestContracts_types_of_glamsterdam` now asks for `fork < .hegota`; `requestContracts_types_of_hegota` gives the types 1 to 6.
+- In Lean, the theorems of `Blocks/BodyFollow.lean` and `Blocks/StorageInvariant.lean` ask for the nonce manager only from the provisional fork, as `Blocks/NoAccount.lean` does.
+  `checkFrameTransaction_nonceKeys` shows that a checked frame transaction has no nonce key before the provisional fork.
+- In Lean, a new fork `provisional` follows PQ on the timeline (`Base/Fork.lean`, [#5690](https://github.com/ethereum/EthLib/issues/5690), [#5691](https://github.com/ethereum/EthLib/issues/5691), [#5692](https://github.com/ethereum/EthLib/issues/5692)).
+  It holds the execution EIPs that hegota-devnet-0 leaves out of Hegotá: EIP-4758, EIP-7906, EIP-8250, EIP-8253 and EIP-8272.
+  Their scope is pending ACDE, so the name and the place of the fork are provisional; the consensus layer reads it as PQ.
+  Hegotá keeps EIP-8141 with its proof frames, EIP-8151 and EIP-8298 on the execution layer, and so does PQ.
+  Each rule of a moved EIP keeps its behaviour from the provisional fork:
+  - SELFDESTRUCT deletes a contract created in the same transaction up to PQ; `finishSelfdestruct_keeps_of_hegota` becomes `finishSelfdestruct_keeps_of_provisional`, and the theorems of `Evm/Call/ToDelete.lean` and both `KeepsNonceOrCode.lean` take `.provisional ≤ fork`.
+  - The nonce bump of EIP-8253 runs at the first block of the provisional fork.
+  - TXTRACE and EVENTDATACOPY decode and run from the provisional fork, and `wp` asks for that fork.
+  - A frame transaction holds `nonceKeys? : Option (List U256)`: none is the six-field payload of EIP-8141, some the seven fields of EIP-8250. `FrameTransaction.nonceKeys` reads none as no key.
+    Before the provisional fork, nonce keys and `ASSERT` frames do not decode (`decodeFramePayload` and `checkFrameForm`, which `decodePayload` now runs with the fork), and the static rules reject them (`FrameError.formAfterFork`); from it, the static rules reject the six-field form (`FrameError.missingNonceKeys`).
+    `checkFrameTransaction_fork_le` shows that a checked frame transaction has a form that its fork has, and `applyTransactions_checkInclusion` now gives it for each frame transaction of a body.
+    The nonce of EIP-8141 is not priced as call data, and `TXPARAM` `0x0C` to `0x0F` halt without nonce keys.
+    `Transaction.fork` of a frame transaction is `FrameTransaction.fork`, so the decoding theorems keep their statements.
+  - The theorems of `Blocks/NoAccount.lean` and `stateTransition_eq_error_invalid` ask for a nonce manager with an account only from the provisional fork.
+  The execution exports accept `provisional` through `executionForkOfName`, and still reject PQ; `decodeAt` takes the fork reader.
+  The Bogota fixtures of `tests-bogota-devnet@v2.0.0` run at the provisional fork.
+
+- In Lean, a frame transaction crosses the wire under its transaction hash, by EIP-8141 at 7188434f ([#5693](https://github.com/ethereum/EthLib/issues/5693)).
+  `wireHash` decodes its payload, or the body of its network form, and hashes its signature hash with its proofs; a payload that holds no frame transaction keeps the hash of its bytes.
+  `wireHash_networkForm` now covers only the blob transaction, `wireHash_frame` gives the frame case, and `networkBody` names the body of a network form.
+  The citations of EIP-8141 move to 7188434f and those of EIP-8151 to 8194528a.
+
+- In Lean, the leanXMSS and VRF primitives move from `Consensus/` to `Cryptography/`, as the BLS types live in `Cryptography/Bls/`, and their namespaces follow.
+  `XMSS_SIGNATURE_SIZE`, `XMSSPubkey` and `XMSSSignature` are in `Cryptography/Xmss/Types.lean`; `XMSSAggregateStatement`, `XMSSChecks` and `XMSSProver` in `Cryptography/Xmss/Checks.lean`; `XMSSLeafCounter` and `getNextXmssLeafIndex` in `Cryptography/Xmss/Leaves.lean`; all in the namespace `EthLib.Cryptography.Xmss`.
+  `VRF_TREE_DEPTH`, `VRF_LEAF_DOMAIN`, `VRFProof`, `computeVrfLeaf`, `hashVrfChildren` and `isValidVrfProof` are in `Cryptography/Vrf.lean`, in the namespace `EthLib.Cryptography.Vrf`.
+  The proofs move with them, into the namespace `EthLib.Cryptography.Xmss`: `Consensus/Proofs/Xmss.lean` becomes `Cryptography/Proofs/Xmss/LeanVM.lean`, and `Consensus/Proofs/XmssClaimSet.lean` becomes `Cryptography/Proofs/Xmss/ClaimSet.lean`.
+  The assumptions, which need no leanVM, move to `Cryptography/Proofs/Xmss/Checks.lean`: `XMSSChecks.AggregateSoundOn` and `XMSSChecks.VerifySoundOn` from `Consensus/Proofs/Xmss.lean`, `XMSSProver.ProveCompleteOn` from `Consensus/Proofs/HonestAggregation.lean` and `XMSSProver.MergeSoundOn` from `Consensus/Proofs/HonestProposer.lean`, each with its theorems on `XMSSChecks.acceptAll` or `XMSSChecks.rejectAll`.
+  So no consensus module imports leanVM any more.
+  The counter theorems, `XmssLeafHistory`, `XmssSigner`, `XmssSignerStep` and `XmssSignerRun` move to `Cryptography/Proofs/Xmss/Leaves.lean`; the duties stay in `Consensus/Proofs/XmssLeaves.lean`.
+  `AttestationProof` moves to `Consensus/Containers/Attestation.lean`, the SSZ form of a leanXMSS key to `Consensus/Types.lean` and its laws to `Consensus/Proofs/Types.lean`, beside those of a BLS key.
+  `Consensus/Xmss.lean` and `Consensus/Vrf.lean` are removed.
+  No statement or definition changes.
+  Migration: import the new module, and open `Cryptography.Xmss` or `Cryptography.Vrf`, or qualify the names.
+
+- In Lean, `PinDrift.Internal.Run.charge_of_exit` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Keys.lean`) drops the premise that the run ends before Gloas (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
+  On the PQ branch it takes instead the premise that the run ends before PQ: from PQ a pending deposit may make its new validator exit in the same epoch step.
+
+- In Lean, the pin's guard `pinGuardAt` of the fast confirmation rule reads the a priori guard with the churns of Gloas from Gloas, and its band holds at every fork, under the PQ guard on the PQ branch (part of [#2056](https://github.com/ethereum/EthLib/issues/2056)).
   `pinGuardAt` (`Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Band.lean`) reads `aprioriGuardAtWith config (decide (.glamsterdam ≤ x.fork))`; before Gloas it is unchanged, and `pinGuardAt.apriori` reads the old guard from it.
   `pinGuardAt_of_electra` takes the flagged guard; `ratio_of_pinGuard` and `PinDrift.Internal.first_floor_of_guard` conclude on the flagged ceiling and floor.
   `PinDrift.Internal.total_within_guard` and `total_band_of_guard` take `pinGuardAt` and, for each bounded state, the premise that it is before Gloas when the guarded state is, and a `2^40` registry bound from Gloas, in place of the premise that it is before Gloas.
+  On the PQ branch they also take, for the run to each bounded state, the PQ guard `DirectSafety.Apriori.Internal.PqGuard` (`Consensus/Proofs/DirectSafety/Apriori/Contracts/FirstDrop.lean`), and `first_floor_of_guard` takes the assumption that no two keys of the run derive one legacy key at the upgrade to PQ: the a priori guard reads keys that the upgrade rewrites.
   `PinDrift.Setting` (`PinDriftBound/Setting.lean`) gains the field `room`, and `PinDrift.Internal.total_band_of_setting` takes `.glamsterdam ≤ m.fork → m.fork ≤ fork` in place of `m.fork < .glamsterdam`.
   `PinDrift.Internal.ratio_of_guard` is renamed `ratio_of_guardWith` and takes the flag `gloas`.
   New: `stakeCeilingAtWith_mono`, `stakeFloorAtWith_anti`, `pinFlag_eq_false` (`Band.lean`) and `PinDrift.Internal.Setting.small` (`Setting.lean`); `run_validators_size_le_of_gloas` (`Consensus/Proofs/ForkChoice/BlockRuns.lean`) is no longer private.
@@ -4492,6 +5866,10 @@ Not yet released.
   `blockStep_unconditional`, `blockStep_noConsolidations` (new, `Consensus/Proofs/ForkChoice/FastConfirmation/PinDriftBound/Keys.lean`), `gloasBlockReplay_sync_split` and `blockStep_sync_split` (new, `PinDriftBound/SeatDebits.lean`) state the block facts it reads on the block step.
   `PinDrift.Internal.step_topUp_of_electra`, `topUpScan_of_electra`, `topUpC_of_electra`, `topUpC_eq_or_pre`, `step_credit_le_sources`, `block_balance_le_gross`, `block_credit_le_gross`, `block_gross_keys`, `block_step_gross_keys`, `credits_le_sources`, `flip_credits_le_sources` (`PinDriftBound/Setting.lean`), `run_located`, `Run.exiting_deposit_credit_zero_of_exited` (`PinDriftBound/Keys.lean`), `block_deposit_zero`, `slot_noSync`, `slot_syncDebit_zero` (`PinDriftBound/SeatDebits.lean`) and `Run.flip_split` (`PinDriftBound/ExitCharges.lean`) drop the premise that the run or step ends before Gloas.
   `epochRewards_le` (`PinDriftBound/Keys.lean`) and `step_flip_min` (`PinDriftBound/ExitCharges.lean`) take `RegistryIndexable` of the step's first state in its place.
+  On the PQ branch, these theorems and `step_flip_min` take the premise that the run, step or block ends before PQ instead, where deposits derive new keys, a block has no sync aggregate and the parent payload carries voluntary exits: `Run.flip_split`, `run_located`, `Run.exiting_deposit_credit_zero_of_exited`, `gloasBlockReplay_sync_split` and `blockStep_sync_split`.
+  `block_gross_keys` and `block_step_gross_keys` hold at every fork from Altair on the PQ branch too: from PQ a block has no sync pass, so every such credit is the proposer's.
+  `gloasBlockReplay_sync_split` and `blockStep_sync_split` pass `⟨altair, beforePq⟩` to `processSyncAggregate`.
+  `step_credit_le_sources`, `credits_le_sources` and `flip_credits_le_sources` take that the step or run does not cross into PQ (`PqUncrossed`).
 
 - In Lean, `Evm.callInstruction_decreases` (`Execution/Evm/Call/Instructions.lean`) and `Evm.createInstruction_decreases` (`Execution/Evm/Call/Create.lean`) are removed (part of [#3635](https://github.com/ethereum/EthLib/issues/3635)).
   Use `callStep_decreases` and `createStep_decreases`, or `messageInstruction_decreases`, which keeps its statement.
@@ -4866,6 +6244,624 @@ Not yet released.
   Gone from `MeterSteps.lean`: `MeterRules.popTopics_keeps`, `MeterRules.unaryOp_keeps`, `MeterRules.binaryOp_keeps`, `MeterRules.ternaryOp_keeps`, `MeterRules.popStep_keeps`, `MeterRules.pushN_keeps`, `MeterRules.dupN_keeps`, `MeterRules.swapN_keeps`, `MeterRules.dupnStep_keeps`, `MeterRules.swapnStep_keeps`, `MeterRules.exchangeStep_keeps`, `MeterRules.expStep_keeps`, `MeterRules.keccak256Step_keeps`, `MeterRules.stackOnlyStep_keeps`, `MeterRules.readFrame_keeps`, `MeterRules.readNumber_keeps`, `MeterRules.jumpStep_keeps`, `MeterRules.jumpiStep_keeps`, `MeterRules.jumpdestStep_keeps`, `MeterRules.controlFlowStep_keeps`, `MeterRules.mloadStep_keeps`, `MeterRules.mstoreStep_keeps`, `MeterRules.mstore8Step_keeps`, `MeterRules.mcopyStep_keeps`, `MeterRules.calldataloadStep_keeps`, `MeterRules.copyToMemory_keeps`, `MeterRules.returndatacopyStep_keeps`, `MeterRules.memoryDataStep_keeps`, `MeterRules.haltWithOutput_keeps`, `MeterRules.returnOpStep_keeps`, `MeterRules.blockhashStep_keeps`, `MeterRules.blobhashStep_keeps`, `MeterRules.environmentStep_keeps`, `MeterRules.balanceStep_keeps`, `MeterRules.extcodesizeStep_keeps`, `MeterRules.extcodecopyStep_keeps`, `MeterRules.extcodehashStep_keeps`, `MeterRules.accountStep_keeps`, `MeterRules.sloadStep_keeps`, `MeterRules.tloadStep_keeps`, `MeterRules.tstoreStep_keeps`, `MeterRules.transientStorageStep_keeps`, `MeterRules.logStep_keeps` and `MeterRules.logOpStep_keeps`.
   Migration: apply the theorem of `ChargeRules` with the same instruction to the instance, as in `surplusKept_chargeRules.unaryOp_keeps` for `surplusKept_unaryOp` and `rules.toChargeRules.stackOnlyStep_keeps` for `rules.stackOnlyStep_keeps`; for `running_haltWithOutput h`, use `(haltWithOutput_stops h).2`; for `MeterRules.returnOpStep_keeps`, take the relation from either disjunct of `rules.toChargeRules.returnOpStep_keeps`.
 
+- In Lean, the leanVM pin moves to `7784c66c`, whose leanXMSS and leanSPHINCS take keys, messages and signatures as their bytes ([#5591](https://github.com/ethereum/EthLib/issues/5591)).
+  `XMSSPubkey.toLeanVM`, `XMSSSignature.toLeanVM` and `xmssMessageOf` (`Cryptography/Proofs/Xmss/LeanVM.lean`) pass the same bytes to leanVM, which reads the fields itself.
+  `xmssDigestAt`, `littleEndianBytes_ofLE`, `littleEndianBytes_xmssDigestAt` and `XMSSPubkey.toLeanVM_toBytes` are removed; `XMSSPubkey.toLeanVM_bytes`, `XMSSSignature.toLeanVM_bytes` and `xmssMessageOf_bytes` give the bytes, and `XMSSSignature.toLeanVM_injective` and `xmssMessageOf_injective` join `XMSSPubkey.toLeanVM_injective`.
+  `XMSS_SIGNATURE_SIZE_toNat_eq_signatureByteCount` shows that the size of a signature is leanVM's.
+  The decoders of `Cryptography/Proofs/LeanSphincs/Codec.lean` are removed, with the module: leanVM's `Sphincs.PublicKey.fields` and `Sphincs.Signature.fields` read the same layout; leanVM's `lean_sphincs` package proves them inverse to the encoders, outside the statement package that EthLib requires.
+  The length lemmas that `Permutations.lean` uses move there, into the namespace `EthLib.Cryptography.HashSignatures.Sphincs`.
+
+- In Lean, the unsigned forms of accountable safety counted by index hold at every fork (`DirectSafety/IndexSafety.lean`, [#5609](https://github.com/ethereum/EthLib/issues/5609)).
+  `accountable_safety_indices` and `accountable_safety_third_indices` take `upgraded : .pq ≤ a.fork ∨ .pq ≤ b.fork → PqInSharedPrefix x` in place of `earlyA` and `earlyB`, and add the alternative `LegacyKeyCollision shared.legacyKeys` as their last disjunct, as their forms keyed by BLS key do.
+  A caller that cases on the old conclusion handles the new case, or calls the new `accountable_safety_indices_of_lt_pq` and `accountable_safety_third_indices_of_lt_pq`, which keep the old statements.
+  The move from keys to indices counts only the two slashable votes, which target the left finalized epoch or later, and slashing evidence in a tail at any epoch.
+  The new `SlashableFrom`, `AccountableFrom` and `accountable_safety_from` (`DirectSafety/Conflict.lean`, `DirectSafety/Safety.lean`) state it.
+  `view_same_epoch` and `view_conflicting_fields_quorums` conclude `SlashableFrom` in place of `Slashable` for the common voters; a caller that needs `Slashable` drops the last two conjuncts.
+  `stake_accountableKeys`, `accountableKeys_eq_image`, `accountableAt_iff`, `accepted_keyAt_of_votes`, `slashingEvidence_keyAt_of_at` and `keyAt_of_prefix` (`DirectSafety/Indices.lean`) are removed: nothing reads them once the headlines no longer move every vote.
+  `votes_of_accepted_keyAt` takes `within`, that each step casting a vote for the data does not cross into PQ before the end of the run, in place of `within : PqUncrossed g.fork a.fork`, and the hypothesis moves after `data`, before `accepted`.
+  The new `accountableAt_of_accountableFrom` and `stake_accountableFrom_le_accountableIndices` move a key accountable from a settled epoch to its index.
+  `PqSettledFrom.uncrossed_of_vote` (`DirectSafety/Settled.lean`) gives that a step casting a vote from the settled epoch is on the PQ side of the end of the run; `SlashableFrom.slashable` and `AccountableFrom.accountable` drop the epoch bounds.
+  `accountable_safety`, `accountable_safety_at_calls_reference` and `conflicting_fields_quorums` keep their statements.
+
+- In Lean, `processMessageCall_ne_noAccount` (`Execution/Proofs/Transactions/NoAccount.lean`) covers frame transactions ([#5588](https://github.com/ethereum/EthLib/issues/5588)): its hypothesis `plain` becomes `hosted`, that each first frame finds the nonce manager settled when the transaction has nonce keys (`ApproveHosted` of the first state).
+  An APPROVE with payment writes the slots of the nonce manager, by EIP-8250, and that write fails with no account there.
+  Migration: a message of no frame transaction passes `fun _ _ => .of_none plain`.
+
+- In Lean, the theorems on static messages, the supply and the burns of a run cover the frame transactions of EIP-8141 that approve no payment ([#5588](https://github.com/ethereum/EthLib/issues/5588)).
+  `staticStep_instruction_of_isStatic` (`Evm/Instructions/Static.lean`), `staticTouchResult_step` (`Evm/Call/StaticMessage.lean`) and `supply_of_step_eq_next` (`Evm/Call/Burn.lean`) take `fork < .hegota ∨ NoPayment evm.message.txEnv` in place of `evm.message.txEnv.frame = none`, and `RunBurns.supply` (`Evm/Call/BurnRun.lean`) the same on `start.message.txEnv`.
+  `processMessage_touchesOnly_static`, `processMessage_static`, `processMessage_sameOutside_static`, `processMessage_touches_static`, `destroyTouchedEmptyAccounts_processMessage_static` (`Evm/Call/StaticMessage.lean`), `processMessage_supplyLe`, `supplyLe_processMessage`, `supplyLe_processCreateMessage` (`Evm/Call/Supply.lean`), `supplyLe_processMessageCall` (`Transactions/Supply.lean`) and `MessageCallBurns.supply` (`Transactions/Burn.lean`) take it on `message.txEnv`.
+  `staticTouchStep_runFrame` takes a predicate `P` on the frame of the transaction in place of `frame = none`: its start frame satisfies `P`, and its callbacks `next`, `child` and `runs` assume `P` of their frame or message instead of `frame = none`.
+  APPROVE is no instruction before Hegotá, and an APPROVE with payment consumes the nonce of the sender and debits the payer by the maximal cost, even in a static VERIFY frame.
+  An approval without payment keeps the state; `.inr (NoPayment.of_none plain)` gives the new hypothesis outside a frame transaction.
+  `RunBurns.total_eq` and `MessageCallBurns.total_eq` drop the hypothesis: from Glamsterdam both totals are 0, and before Hegotá both are the drop of the supply.
+  The rules of steps add `instruction_of_approveSince`, `step_of_approveSince`, `runFrame_of_approveSinceOn`, `processMessage_of_approveSinceOn` and `processMessage_of_incorporateSince`, whose callback for APPROVE may assume that the fork is Hegotá or later; `NoPaymentFrame` states `NoPayment` on the frame view alone, as the predicates `Q` of the rules read it.
+  `Evm/Instructions/FrameData.lean` adds `NoPayment`, `NoPayment.of_none`, `NoPayment.of_frame_eq`, `attemptApproval_of_noPayment` and `approveStep_of_noPayment`: APPROVE in a frame that may not approve payment keeps the state and the payer.
+  `Evm/Instructions/Static.lean` adds `staticStep_approveStep_of_noPayment`, so such an APPROVE is a static step, and `staticStep_approveStep_of_hegota`, its form from Hegotá under `fork < .hegota ∨ NoPayment`, where only the second case can hold; `eq_of_glamsterdam_of_lt_hegota` (`Evm/Call/BurnRun.lean`) gives the equality of two totals that are 0 from Glamsterdam and equal before Hegotá.
+
+- In Lean, the refund bounds of a message no longer leave out frame transactions (`Evm/Call/Refund.lean`, `Transactions/Refund.lean`, `Transactions/RefundStack.lean`, [#5588](https://github.com/ethereum/EthLib/issues/5588)).
+  An approval with payment and no nonce keys raises the nonce of the sender, by EIP-8250, so cleared slots of a sender with nonce 0 and no code may start to count with no refund gained.
+  The sender is then plain, and no frame runs code at a plain account, so no write fills those slots again: the bounds leave them out.
+  The new `stuckSlots` are those slots, from Hegotá, in a transaction with no nonce keys, while the sender is plain; `fillableRefund` is the refund of the other cleared slots, with `fillableRefund_nonneg`, `fillableRefund_of_lt_hegota`, `fillableRefund_eq_zero`, `stuckSlots_of_none`, `stuckSlots_of_lt_hegota`, `stuckSlots_subset`, `stuckSlots_subset_of`, `stuckSlots_subset_of_createsFresh`, `stuckSlots_restoreTxState`, `fillableRefund_le`, `fillableRefund_approveStep`, `fillableRefund_entered_le` and `fillableRefund_prepareCreation_le`.
+  `processMessage_clearedRefund_le` takes `home : .hegota ≤ fork → message.code.size ≠ 0 → CodeOrCreated state message.currentTarget` after `hcode` in place of `plain : txEnv.frame = none`; `processCreateMessage_clearedRefund_le` drops `plain`; both bound the change of `fillableRefund`, which `fillableRefund_of_lt_hegota` turns back into `clearedRefund` before Hegotá.
+  `RunBurns.refund` and `RunStack.surplus_le` take `home : .hegota ≤ fork → start.RunsAtCodeOrCreated` (new, with `runsAtCodeOrCreated_child`) in place of `plain`; `RunStack.surplus_le` bounds the counter of the start less its `fillableRefund`.
+  `refundFrame_step` takes `home : .hegota ≤ fork → CodeAtCodeOrCreated evm` in place of `plain`.
+  `refundSurplus` subtracts `fillableRefund`; the surplus over all cleared slots is now `clearedSurplus`, which `RefundKept` reads.
+  `RefundEnds` takes the transaction environment first; on success it bounds the change of `fillableRefund`, and on failure it adds to the equal cleared slots that the state keeps each stuck slot of the start.
+  `CallRefund` takes the hypothesis `.hegota ≤ fork → message.code.size ≠ 0 → CodeOrCreated state message.currentTarget` and ends with `ChildCallRefund` (new), and `CreateRefund` ends with `ChildCreateRefund` (new); both add that from Hegotá the message creates only fresh accounts.
+  `RefundFrame` adds the same for frames, and from Hegotá asks the surplus only of a frame that runs code only at an account that holds code or was created.
+  `callRefund_rollbackOnError` takes the frame relation under both start invariants; `refundKept_incorporateChild` gives way to `refundSurplus_incorporateChild`.
+  `prepareFirstFrame_refundCounter_nonneg_of_wipesHideZeros`, `processMessageCall_refundCounter_nonneg_of_wipesHideZeros` and `runStack_refundCounter_nonneg_of_wipesHideZeros` drop `plain`, and so do `prepareFirstFrame_refundCounter_nonneg`, `processMessageCall_refundCounter_nonneg` and `runStack_refundCounter_nonneg`.
+  The other new public declarations are `nonceOrCodeClearedSlots_setStorage_subset`, `nonceOrCodeClearedSlots_approveStep_subset` (from Hegotá, APPROVE adds no cleared slot but a stuck one), `mem_nonceOrCodeClearedSlots_of_incrementNonce`, `refundSurplus_le`, `CodeAtCodeOrCreated.of_refundFrame`, `PlainAccount.keeps`, `PlainAccount.ne_of_codeOrCreated` and `RebuildState.getStorageOriginal_eq_ofBlock`.
+  `keepsPlain_approveStep` is now public and holds for any gas meter (`Evm/Call/CreatesPlain.lean`), in place of a private copy for the state gas meter.
+
+- In Lean, the slot surplus proofs drop the condition on the sender of a frame transaction (`Evm/Call/SlotSurplus.lean`, `Evm/Call/SlotSurplusSteps.lean`, `Evm/Call/SlotSurplusCalls.lean`, `Evm/Call/SlotSurplusRun.lean`, `Transactions/StateGasUsed.lean`, [#5613](https://github.com/ethereum/EthLib/issues/5613)).
+  An approval with payment and no nonce keys may make a sender with nonce 0 and no code count fresh slots with no state gas, a case that a reverted creation at its address reaches, but no frame runs code at that sender again, so no write reaches those slots.
+  The new `stuckFreshSlots` are those slots, from Hegotá, in a transaction with no nonce keys, for a frame at another address than the sender, while the sender has a nonce and no code; with `stuckFreshSlots_subset`, `stuckFreshSlots_of_none`, `stuckFreshSlots_of_lt_hegota`, `stuckFreshSlots_of_not`, `stuckFreshSlots_self`, `stuckFreshSlots_subset_of`, `stuckFreshSlots_congr`, `stuckFreshSlots_of_readsMore`, `stuckFreshSlots_congr_here`, `counted_le_of`, `KeepsStuck` with `.refl`, `.trans`, `.symm_of` and `.of_eq`, `slotSurplus_le_of` and `messagePays_iff_of_lt_hegota`.
+  `slotSurplus` and `MessagePays` leave out the stuck slots of the frame or the message; `messagePays_iff_of_lt_hegota`, `slotSurplus_eq_of_lt_hegota` and `childPays_iff_of_lt_hegota` give back the former meanings before Hegotá, and `childStuckLe_of_none` discharges `ChildStuckLe` outside a frame transaction.
+  `slotSurplus` is now noncomputable.
+  `paysSlots_instruction`, `paysSlots_step`, `processMessage_messagePays`, `processCreateMessage_messagePays` and `processMessageCall_stateGasUsed_nonneg` drop `hready` or `ready`.
+  `paysSlots_step` and `paysSlots_messageInstruction` ask each message to satisfy `ChildPays` (new), which adds `ChildStuckLe` (new) to `ChildRel MessagePays`.
+  `keepsStuck_modifyState`, `keepsStuck_incrementNonce`, `keepsStuck_setAccountBalance`, `keepsStuck_moveEther`, `keepsStuck_selfdestructTransfer`, `keepsStuck_setStorage`, `keepsStuck_adoptCode` and `stuckFreshSlots_subset_of_keeps` are new.
+  `SenderStorageReady` with `senderStorageReady_of_plain` and `SenderStorageReady.of_kept`, and `Keyless`, are removed.
+
+- In Lean, the SSTORE rules in any transaction give that the record of the frame transaction keeps the payer and the approval of the sender (`Evm/Logic/Rules.lean`, [#5588](https://github.com/ethereum/EthLib/issues/5588)).
+  `sstoreStep_eq_frame` adds both equations after the step, and `sstore_of_accountG_frame` adds them before the frame after the write, which callers now skip with `Triple.pure_pre`.
+
+- In Lean, a run that reaches no frame at an address keeps or wipes its storage in a frame transaction too (`Evm/Call/StorageAway.lean`, [#5588](https://github.com/ethereum/EthLib/issues/5588)).
+  `RunBurns.keptOrWipedEmpty`, `keptOrWipedEmpty_processMessage_of_away`, `keptOrWipedEmpty_processCreateMessage_of_away` and `Transactions.keptOrWipedEmpty_processMessageCall_of_away` take `keys : KeyedNoncesElsewhere address message.txEnv` in place of `plain : message.txEnv.frame = none`.
+  The new `KeyedNoncesElsewhere` says that a frame transaction with nonce keys does not have `address` as its nonce manager: an approval with payment writes the slots of the nonce manager by EIP-8250, though no frame runs there.
+  The payer of an approval is the account of the frame that runs, which is not `address`, and the nonce of the sender only grows.
+  `KeyedNoncesElsewhere.of_none plain` gives the old hypothesis; the new `keptOrWipedEmpty_consumeNonceSet`, `keptOrWipedEmpty_attemptApproval` and `keptOrWipedEmpty_approveStep` carry the approval.
+
+- In Lean, a run that starts with a payer keeps or wipes the storage of an account it does not reach, even when that account is the nonce manager of a frame transaction with nonce keys (`Evm/Call/StorageAway.lean`, `Transactions/StorageAt.lean`, [#5612](https://github.com/ethereum/EthLib/issues/5612)).
+  `RunBurns.keptOrWipedEmpty`, `keptOrWipedEmpty_processMessage_of_away`, `keptOrWipedEmpty_processCreateMessage_of_away` and `Transactions.keptOrWipedEmpty_processMessageCall_of_away` take `keys : KeyedNoncesElsewhere address txEnv ∨ substate.frame.payer.isSome` in place of `KeyedNoncesElsewhere address txEnv`, with the transaction and the substate of the start.
+  An approval writes the state only with payment, and it needs that no payer is set, so a run that starts with a payer writes no nonce slot.
+  The new `keptOrWipedEmpty_approveStep_of_payer`, `stepRules_payerKept`, `BurnStart.frame_child` and `RunBurns.payer_isSome` keep the payer through a run, with `approveStep_of_keeps` and `approveStep_of_payer` (`Evm/Instructions/FrameData.lean`) and `frame_prepareFirstFrame` (`Transactions/Deletion.lean`).
+
+- In Lean, the accountable-safety theorems of fork choice no longer take that the fork of the store is before PQ (`ForkChoice/CheckpointAncestry.lean`, [#5580](https://github.com/ethereum/EthLib/issues/5580)).
+  `Store.ForwardReachableWith.pubkeysDistinct_of_blockState` and `Store.ForwardReachableWith.countedRun_enoughStake` take `keys : ¬ LegacyKeyCollision pre.legacyKeys` in place of `beforePq : fork < .pq`.
+  `Store.Reachable.finalized_ancestor_or_accountable`, `Store.Reachable.finalized_prefix_or_accountable`, `Store.Reachable.justified_eq_or_accountable`, `Execution.finalized_read_or_accountable`, `Execution.finalized_prefix_or_accountable`, `Execution.justified_eq_or_accountable` and `Execution.held_finalized_read_or_accountable` drop `beforePq` and take no `keys`: like direct accountable safety, they add the alternative `LegacyKeyCollision pre.legacyKeys` as their last disjunct.
+  All their states are in the fork of the store, so no run from the anchor to a held state crosses into PQ, and only a collision of legacy keys in the run to the anchor, a collision of Keccak-256, could break distinct keys.
+  Where the old argument `beforePq` came before `pre`, `keys` now comes after it; `pre.not_legacyKeyCollision_of_lt_pq beforePq` gives it before PQ.
+  The fast-confirmation theorems below keep `keys` as a hypothesis too, since their top-level theorems derive it from the pre-Gloas bound.
+
+- In Lean, the fast-confirmation theorems no longer take that the fork is before PQ when they need it only for distinct keys ([#5580](https://github.com/ethereum/EthLib/issues/5580)).
+  The theorems of `HistoricalSigners`, `HistoricalReads`, `HistoricalCoverage`, `HonestHeads`, `DutySupport`, `HistoricalAnchor`, `ConfirmedCalls`, `ConfirmedCallStep`, `RootHeld`, `RootViability`, `SourceWindowMargin` and `CheckpointConsistency` that took `beforePq` take `keys : ¬ LegacyKeyCollision pre.legacyKeys` after `pre` instead; `pre.not_legacyKeyCollision_of_lt_pq beforePq` gives it before PQ.
+  The theorems that end in a fast-confirmation result still take that the fork is before Gloas, and `Execution.callInvariant_of_run` and `Execution.confirmedRoot_covers` still take `early : fork < .pq`, since their bound on the quorum drift reads the pending deposits before PQ.
+  `PinDrift.Internal.fresh_unslashed` takes `keys` on the run to the first state and `within : PqUncrossed m.fork n.fork` in place of `early`; `PinDrift.Internal.slashed_waits` takes `keys` on the run to the split in place of `beforePq`, and the private `seat_positions` takes `keys` in place of `early`.
+  The other facts of the pin drift bound read the fork of its setting, which is before Gloas.
+
+- In Lean, the signed forms of accountable safety counted by index hold at every fork (`DirectSafety/IndexSafety.lean`, [#5580](https://github.com/ethereum/EthLib/issues/5580)).
+  `accountable_safety_signed_indices` and `accountable_safety_signed_third_indices` take `upgraded` and the leanXMSS assumptions in place of `beforeA` and `beforeB`, and add the alternative `LegacyKeyCollision shared.legacyKeys`, as their forms keyed by BLS key do; the `_of_lt_pq` forms keep the old statements.
+  `accountableAt_iff`, `accountableKeys_eq_image` and `stake_accountableKeys` take `withinA : PqUncrossed g.fork a.fork` and `withinB` in place of `earlyA` and `earlyB`, and `accepted_keyAt_of_votes` takes `within` in place of `early`: neither run from the start of the shared prefix crosses into PQ.
+  `selected_vote_key` is removed: `vote_key_of_uncrossed` gives it.
+
+- In Lean, direct accountable safety holds for runs that reach PQ, when the PQ upgrade lies in the shared prefix ([#5580](https://github.com/ethereum/EthLib/issues/5580)).
+  `accountable_safety` and `accountable_safety_third` take `upgraded : .pq ≤ a.fork ∨ .pq ≤ b.fork → PqInSharedPrefix x` in place of `earlyA` and `earlyB`.
+  They add the alternative `LegacyKeyCollision shared.legacyKeys`: two keys of the shared prefix derive one legacy key at the upgrade to PQ, a collision of Keccak-256.
+  `accountable_safety_signed` and `accountable_safety_signed_third` hold at every fork in the same way: in place of `earlyA` and `earlyB` they take `upgraded` and the three leanXMSS soundness assumptions of `accountableKeys_subset_signedConflictKeys`, and they add the same alternative.
+  The new `accountable_safety_of_lt_pq` and `accountable_safety_third_of_lt_pq` keep the old statements of the unsigned theorems, and `accountable_safety_signed_of_lt_pq` and `accountable_safety_signed_third_of_lt_pq` keep theirs.
+  `accountable_safety_at_calls`, `accountable_safety_at_calls_reference`, `accountable_safety_justified`, `accountable_safety_justified_terminal`, `accountable_justified_unique` and `accountable_justified_unique_terminal` take, in place of `earlyA` and `earlyB`, that neither tail crosses into PQ (`PqUncrossed x.fork a.fork` and `PqUncrossed x.fork b.fork`) and that the legacy keys of the shared prefix do not collide.
+  The upgrade rewrites every key, so a vote must be read on the side of the upgrade of the quorum that counts it.
+  So `conflicting_fields_quorums` and `view_conflicting_fields_quorums` take that each run is settled on one side of PQ from the finalized epoch, through the new `PqSettledFrom`, and `view_same_epoch`, `quorum_attestations` and `view_quorum_attestations` take it from an epoch at most the target.
+  `quorum_count`, `view_quorum_count`, `quorum_voters_recent` and `view_voters_recent` take that the legacy keys of the run do not collide, in place of `early`.
+  The new `DirectSafety/Settled.lean` holds `PqSettledFrom` with `PqSettledFrom.of_lt_pq`, `PqSettledFrom.mono` and `PqSettledFrom.of_append`, `settled_vote_key`, `Run.fork_eq_of_slot_le`, `Step.vote_epoch_le`, `PqInSharedPrefix.pqUncrossed`, `Run.legacyKeys_append`, `Run.legacyKeys_eq_nil_of_pq_le`, `Run.legacyKeys_eq_nil_of_uncrossed`, `Run.not_legacyKeyCollision_of_lt_pq`, `Run.not_legacyKeyCollision_prefix`, `Run.not_legacyKeyCollision_append` and `Run.pubkeysDistinct_of_keys`.
+  `PqInSharedPrefix`, `PqInSharedPrefix.le_fork` and `pqInSharedPrefix_of_lt_pq` move there from `Indices.lean` and `SignedSafety.lean`.
+  `vote_key_of_uncrossed` (`DirectSafety/Identity.lean`) and `EpochCall.pubkeysDistinct_of_keys` (`DirectSafety/Fields.lean`) are new.
+
+- In Lean, `stateTransition_gas_lt_of_fusaka` drops its hypothesis `framed`, which asked from Hegotá for a gas limit of the block below `2^63` when the block holds a frame transaction.
+  `messagesStatePaid` (`Execution/Proofs/Transactions/FrameStateGas.lean`) proves that each message of a frame draws from its pool at most 8160 state gas per unit of execution gas it spends, plus one approval allowance, for a transaction of at most 16 nonce keys.
+  So each frame records at most its bound in state gas (`frameStatePaid`), and the gas of every Fusaka block, frame transactions included, fits in 64 bits with no hypothesis (`stateTransition_gas_lt_of_fusaka`).
+  New: `frameStatePaid`, `substatePayer`, `NoncesPaid`, `StepResult.Reaches`, `rel_runFrame_of_reaches` and `attemptApproval_pool`; `applyFrameTransaction_gasUsed_le` and `applyTransactions_cumulativeGasUsed_le_weights` take no hypothesis on the frames.
+  `processMessage_messageStatePaid` and `processCreateMessage_messageStatePaid` (`Execution/Proofs/Evm/Call/StatePaid.lean`) give that bound for every call and every creation under the meter of a frame transaction, at every fork, when each nonce consumption of the transaction takes at most the allowance.
+
+- In Lean, `gasSpent_chargeRules` (`Execution/Proofs/Evm/Call/StatePaidParts.lean`) is a third instance of `ChargeRules`, and `ChargeRules.frameStep_keeps_of_ne_approve` (`Execution/Proofs/Evm/Call/ChargeSteps.lean`) gives the relation for each instruction of a frame transaction but APPROVE; the theorems that remain in `StatePaidParts.lean` keep their statements.
+  Gone: the `gasSpent_` theorems of one instruction, `gasSpent_twoWordRead` and `gasSpent_fourWordCopy` (`StatePaidSteps.lean`), and the `MeterRules` theorems of the frame family other than `MeterRules.frameStep_keeps`.
+  Migration: apply the theorem of `ChargeRules` with the same name to `gasSpent_chargeRules`.
+
+- In Lean, `RunBounded.of_upgradeNext` and `RunBounded.of_processUpgrades` hold across the upgrade to PQ, and drop their arguments `early` and `within`.
+  The upgrade to PQ sets the exit epoch of a validator without a PQ registration to the fork epoch at the latest, which the exit ceiling covers by the condition on the current epoch that the upgrade to Electra already needs.
+
+- In Lean, the lemmas that read an exit epoch along a run hold at every fork, through `Run.exitStep`.
+  `Internal.inactive_from_exit`, `Internal.inactive_of_exited`, `Internal.Stop.selected_prefix_exit_gt` and `Internal.prefix_exit_gt_of_endpoint` take `caps : CapOrder preset` in place of their argument `within`, and `Internal.retained_local_replay` takes it in place of `early`.
+  They now need `CapOrder preset`, which mainnet and minimal satisfy; `Run.registryLifecycle` still gives the facts before PQ without it.
+
+- In Lean, `FlagsActive.of_upgradeNext`, `FlagsActive.of_processUpgrades`, `ChainStep.flagsActive` and `flagsActive_of_chainSteps` hold across the upgrade to PQ.
+  The upgrade to PQ exits each validator without a PQ registration by the current epoch, so a flag of the previous epoch stays at a validator active then.
+  It runs at the first slot of an epoch, where no flag of the current epoch is set.
+  So the two upgrade lemmas take, in place of `early` and `within`, that no current flag is set and the epoch is not the first when the upgrades reach PQ; the step and run lemmas drop `within`.
+  `upgradeNext_quiet` is public.
+
+- In Lean, `Run.pendingConsolidations_apart`, `Run.pendingConsolidation_targets` and `Run.pendingConsolidation_sources` hold at every fork, and drop their arguments `delay` and `early`.
+  `PendingApart` now also says that each source is in the registry, and the proof of it no longer runs through `PendingConsolidationsOrdered`.
+  `Run.pendingConsolidationsOrdered` still needs a run that ends before PQ: the upgrade lowers to the fork epoch the exit of an unregistered source that exits later, so its withdrawable epoch can exceed that exit plus the minimum withdrawal delay.
+  `Run.pendingConsolidation_invariant` holds at every fork, and its proof no longer goes through the order of the queue.
+  Its argument `early` becomes `delays`, which requires `MIN_VALIDATOR_WITHDRAWABILITY_DELAY ≤ UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY` once the run reaches PQ.
+  `PqMigrated.withdrawalDelay` says that the upgrade to PQ keeps any delay of at most `UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY` between exit and withdrawal, and `PqMigrated.exitEpoch_ne` says that an exit epoch that was set stays set.
+  `joining_growth_from_admission` drops its argument `delay`.
+
+- In Lean, the lemmas on the departure charges of a run that do not read a charge's epoch hold at every fork, through `Run.loweredLifecycle`, a lifecycle of the registry in which a set exit epoch stays set but may fall.
+  `DirectSafety.departureCharges_run_indices`, `Run.departure_charge_ne_of_assigned`, `PinDrift.Internal.charge_unique`, `PinDrift.Internal.stop_of_charge`, `PinDrift.Internal.step_charges_of_exits`, `Apriori.Internal.Stop.charge_of_new_exit` and `Apriori.Internal.initial_active_exit_cutoff` drop their argument `within`.
+  New: `LoweredLifecycle`, `RegistryLifecycle.toLowered`, `LoweredLifecycle.trans`, `upgradeToPq_loweredLifecycle`, `upgradeNext_loweredLifecycle`, `Step.loweredLifecycle`, `Run.loweredLifecycle`, `Run.departure_charged_of_assigned`, `Run.departure_charge_assigned`, `Run.departure_charge_ge_of_assigned`, `Run.departure_charge_exit_le` and `PqMigrated.activationEpoch`.
+  The lemmas that equate a charge's epoch with the final exit keep `within`: the upgrade to PQ lowers to the fork epoch the exit of an unregistered validator that exits later, so the final exit can fall below an earlier charge.
+  At every fork, `Run.departure_charge_exit_le` bounds the final exit by each charge's epoch and keeps it assigned, and `Run.departure_charge_ge_of_assigned` gives each newly assigned exit a charge at that epoch or later.
+
+- In Lean, the run lemmas on slashed and retired validators hold at every fork, through `Run.exitStep`.
+  `run_slashed_exit_assigned` drops its argument `early`, and `Run.newly_slashed_initial_exited_unwithdrawable`, `Run.newly_slashed_withdrawableEpoch`, `Run.slashed_withdrawableEpoch_mono_epoch`, `Run.slashed_withdrawable_eq`, `Run.compounding_of_exit_assigned`, `Run.retired_validator`, `epochPrefix_slashedSpan` and `newly_slashed_unwithdrawable` drop their argument `within`.
+
+- In Lean, `HonestBlock` takes the seed of the proposer's VRF tree after its BLS secret key, and its new field `vrfReveal` says that from PQ the block reveals the slot of the state from that seed (`computeVrfProof`).
+  `ProposalConditions`, `ContinuationConditions`, `Step.Honest` and `Run.Honest` take a seed for each validator after the keys, and the honest-block and liveness theorems thread it.
+  Before PQ the field is vacuous; from PQ an honest run also reveals from the seed of each proposer, which the run lemmas of `LivenessVotes.lean` and `PlausibleLivenessSteps.lean` now assume at every fork.
+  The new `processRandao_ok_of_honestReveal` shows that the RANDAO step of an honest proposer passes at every fork: before PQ by its BLS signature of the epoch, under checks that verify BLS signatures, from PQ by its VRF reveal under a VRF root that commits to the seed, for a slot below `2^31`.
+
+- In Lean, from PQ the payload timeliness committee of a slot has `PTC_SIZE_PQ` members (a new preset field: 32 on mainnet, 8 on minimal) in place of `PTC_SIZE`.
+  `ptcSize preset fork` gives the size at a fork (`ptcSize_of_lt_pq`, `ptcSize_of_pq`), and `PayloadTimelinessCommittee`, `PayloadTimelinessCommitteeWindow` and `PtcResponse` take the fork; `computePtc` draws `ptcSize` members.
+  The vote vectors of the fork-choice store have one entry for each position of the committee at the fork of the store, and a side wins a vote when it has more than half of those entries.
+  `ptcMajority` takes the votes alone, and `ptcThreshold` is removed.
+  The upgrade to PQ cuts each committee of the window to its first `PTC_SIZE_PQ` members (`cutPtc`, `cutPtcWindow`; `upgradeToPq_ptcWindow`, `cutPtcWindow_ok_iff` and `getElem_cutPtcWindow` state it), and fails with an SSZ count error for a preset whose PQ committee is larger; `upgradePqFields` takes the cut window.
+  The lawful SSZ form of a state takes `[NeZero (ptcSize preset fork).toNat]` in place of `[NeZero preset.PTC_SIZE.toNat]`, and the draw bounds of an epoch are on the size at its fork.
+  Before PQ every size and threshold is unchanged.
+  No EIP fixes the PQ size yet, and EIP-8530 keeps the payload committees whole at the fork.
+
+- In Lean, `Frame` has a new field `pqRegistrationsDistinct`, and `Frame.of_registry`, `Frame.of_validators`, `EpochFrame.of_validators` and `BlockFrame.of_validators` an optional argument `pqRegistrations`, filled by default when the step keeps both lists of PQ registrations.
+  `HeaderCheck.proposerIndex_eq` takes distinct keys at the last common state and a tail that does not cross into PQ, in place of a genesis and a tail that ends before PQ.
+  `signedConflict_of_accountable` and `accountableKeys_subset_signedConflictKeys` take the hypothesis that the PQ upgrade lies in the shared prefix and the three leanXMSS soundness assumptions, and may return `LegacyKeyCollision`; the forms for runs that end before PQ are renamed with the suffix `_of_lt_pq`.
+  `justifiedPinned_of_setting` drops its argument `beforePq`, which follows from `preGloas`.
+
+- In Lean, from PQ a block body carries a VRF reveal of the slot in place of the BLS RANDAO reveal, as EIP-8530 specifies.
+  `BeaconBlockBody.randaoReveal` becomes `Until .pq`, and the new field `vrfReveal : Since .pq fork VRFProof` takes the same SSZ place, named `randao_reveal`.
+  `processRandao` checks the reveal with the new `randaoRevealValid` (from PQ, `isValidVrfProof` under the proposer's VRF root at the slot of the state) and mixes it in with the new `BeaconBlockBody.mixReveal` (from PQ, `SHA-256(mix || secret || DOMAIN_RANDAO)`).
+  `RandaoRun` holds `revealOk` in place of the domain, signing root and signature fields, and `randaoMixesOk` writes `body.mixReveal mix`; `randaoRevealValid_of_lt_pq`, `randaoRevealValid_of_pq_le` and `mixReveal_of_pq_le` state the two forms.
+  `HonestBlock.reveal` and `processRandao_ne_invalidRandaoReveal` take `fork < .pq`; the new `randaoRevealValid_computeVrfProof` and `processRandao_ne_invalidRandaoReveal_of_vrf` show that, from PQ, the reveal of the slot from the seed of the proposer's VRF root passes, for a slot below `2^31`.
+
+- In Lean, from PQ a signed bid and a signed envelope carry a leanXMSS signature, checked under the leanXMSS key of the builder, or of the proposer for a self-build, as EIP-8530 specifies.
+  `SignedExecutionPayloadBid` and `SignedExecutionPayloadEnvelope` have `signature : Until .pq` and the new `xmssSignature : Since .pq`; `verifyExecutionPayloadBidSignature` and `verifyExecutionPayloadEnvelopeSignature` check with `SignatureChecks.verifyAt`, and `envelopeSignerKey` gives both keys of the signer.
+  A self-built bid carries the empty signature, `SignedExecutionPayloadBid.signatureEmpty`: zero bytes only from PQ; `getSelfBuiltExecutionPayloadBid` builds it, and `getSelfBuiltExecutionPayloadBid_eq_ok_iff` states both parts.
+  `verifyExecutionPayloadBidSignature_of_sign` and `verifyExecutionPayloadEnvelopeSignature_of_sign` take `fork < .pq`, and the second one's signer key is a pair.
+  `envelopeSignerKey_selfBuild` and `envelopeSignerKey_builder` give the pair of keys.
+
+- In Lean, PQ stops serving the four light client protocols and drops the sync committee subnets from the metadata and the node record, since EIP-8530 removes the sync committees and the light client protocol built on them.
+  `ReqRespProtocol.removedAt?` names the fork that removes a protocol, and `ReqRespProtocol.versions` lists the light client protocols from Altair until PQ; `mem_protocolIds_of_le` takes the hypothesis that the later fork keeps the protocol, and `not_mem_protocolIds_of_removed` shows that no fork from the removal has an ID of it.
+  PQ adds version 4 of the metadata protocol (`metadataFork 4 = some .pq`), and the `syncnets` field of `MetaData` becomes `During .altair .pq`.
+  A response chunk whose digest names PQ or a later fork fails for a light client protocol: `ReqRespProtocol.typedAt` replaces the first-fork check in `decodeChunkAtFork`, `decodeChunkAtFork_eq_ok` and `decodeChunkAtFork_response`.
+  `ConsensusKey.removedAt?` names the fork that removes a node record entry, and `ConsensusKey.existsAt` tells whether an entry exists at a fork.
+  `keysAt` lists `syncnets` from Altair until PQ, `readAt` reads it and `consensusPairs` writes it in the same range, and `readEntries_consensusPairs` states it.
+  `keysAt_mono` takes the hypothesis that the later fork keeps the key, and `readAt_absent`, `readAt_removed`, `readConsensusEntries_syncnets_of_pq` and `lookup_syncnets_of_consensusPairs` are new.
+  From PQ, the gossip size limits of aggregates, attester slashings and bids are their PQ preset values (`sizeLimit_beaconAggregateAndProof_of_pq`, `sizeLimit_attesterSlashing_of_pq`, `sizeLimit_executionPayloadBid_of_pq`).
+
+- In Lean, from PQ a builder exit request names its builder by the last 32 bytes of its key, whatever the first 16 bytes are, as the PQ rules read it.
+  `builderExitRegistryKey` (`Consensus/DepositPubkey.lean`) gives the key in registry form, and `processBuilderExitRequest` and the exit check of a bid (`ExecutionRequests.exitsBuilder`) look the builder up by it; before PQ nothing changes.
+  A legacy exit key whose last 32 bytes are the leanXMSS key of a builder now exits that builder, where EthLib ignored it before.
+  `processBuilderExitRequest_cases`, `processBuilderExitRequest_error_of_le`, `builderMayExit_eq_ok_iff` and `exists_envelope_of_validateExecutionPayloadBid_eq_accept` state the lookup with `builderExitRegistryKey`.
+  `findBuilderByPubkey_of_legacy` is removed; `Proofs/Transition/RequestKeys.lean` adds `builderExitRegistryKey_of_pq`, `findBuilderByPubkey_builderExitRegistryKey` (from PQ the exit finds the first builder whose leanXMSS key is the last 32 bytes of its key) and `processBuilderExitRequest_of_suffix` (two exits whose keys share those bytes, from the same address, change the state alike).
+- In Lean, a builder has the PQ layout of EIP-8530 from PQ: `Builder` gains the field `xmssPubkey`, which the PQ layout encodes in the place of the BLS key, and whose request form the 48-byte key field holds.
+  `Builder.sszGloas`, `Builder.sszPq` and `Builder.sszAt` are the two layouts and the choice by fork, and `Builder.KeysAt` names what a layout gives back; the global `SszType Builder` instance is removed.
+  `Builders` takes the fork (`Builders fork`), with the layout of that fork, so `BeaconState.builders`, `computeBuilders` and `frame_setBuilders` change type; `BuilderResponse.toJson` takes the fork.
+  `addBuilderToRegistry` gives a new builder `Builder.xmssPubkeyAt`, the last 32 bytes of its key from PQ and the zero key before; `computeBuilders` gives each builder its leanXMSS key.
+  `BuilderKeysOfFork` (`Consensus/Proofs/Builders.lean`) says each builder fits the layout of its fork; `Frame`, `UpgradeFrame` and `Invariant` gain the field `builderKeysOfFork`, `Frame.of_registry` and `UpgradeFrame.of_carried` take it as a last argument, and `frame_setBuilders` and `frame_putBuilder` take a proof that the new builders fit.
+  `reachable_builderKeysOfFork` gives the property for each state of a run from genesis, `upgradeToPq_builderKeysOfFork` across the upgrade to PQ, and `BeaconState.ofValue_toValue_of_keys` and `BeaconState.deserialize_serialize_of_keys` take it as a second hypothesis.
+  `ProgressiveList.lawfulProjection` and `ProgressiveList.ofValue_toValue_of` give a progressive list of projection elements its laws.
+
+- A frame transaction of EIP-8141 with blobs travels in the network form of EIP-7594 from Hegotá, as a blob transaction does.
+  In Lean, `NetworkBlobTransaction.tx` is now a `BlobCarrier`, a blob transaction or a frame transaction; `NetworkBlobTransaction.ofItem` takes the type byte; `decodeNetwork` reads the type 6 from Hegotá (`hasNetworkForm`); `validateNetwork` and `validateElided` first run `checkCarriesBlobs`, which rejects a frame transaction without versioned hashes (new error `frameWithoutBlobs`, code 107).
+  `eth_sendRawTransaction` reads a frame transaction whose payload starts with a list as its network form, and rejects a frame transaction with blobs in the form of a block (new error `frameWithoutSidecar`, code 108).
+  `wireHash` hashes the network form of a frame transaction as the transaction without its blobs, and `mayBroadcastWhole` and `mayBroadcastWire` hold back a frame transaction with blobs.
+  `decodeNetwork_encodeNetwork` takes `hasNetworkForm fork w.tx.type`, `decodeNetwork_eq_ok_iff` states it, `getElem?_zero_of_decodeNetwork` gives the type of the transaction, `validateNetwork_eq_ok_iff` and `validateElided_eq_ok_iff` add `checkCarriesBlobs`, and the three `validateElided_of_*` lemmas take it; `wireHash_networkForm` takes the type 3 or 6; `decodeRawTransaction_eq_ok_iff` asks a plain transaction to carry no blobs, and `ChainView.sendRawTransaction_keccak` also excludes a first byte 6 followed by a list whose first item is a list (`startsWithList`, now shared with `wireHash`).
+  The Python `network_check` and `elided_check` accept the forks up to Hegotá.
+
+- In Lean, the PQ execution requests carry the validator and builder preregistrations of EIP-8205 and the voluntary exits, with request types `0x07`, `0x08` and `0x09`.
+  `ExecutionRequests` has three new fields (`validatorPreregistrations`, `builderPreregistrations`, `voluntaryExits`), ten active SSZ fields from PQ, and the parser of the honest proposer and the gossip limits read them.
+  The parent payload checks their counts, runs the preregistrations after the requests of builders, and the voluntary exits last (`processVoluntaryExitRequest`); the new module `Transition/Preregistrations.lean` holds the preregistration rules, `usePreregistration` and `processPreregistrationExpiry`.
+  `processDepositRequest` first meets the preregistration of its key from PQ, and `processEpochAltair` ends with the expiry of preregistrations.
+  `ExecutionRequests.toGloas` is replaced by `ExecutionRequests.toFork`, which converts requests to any fork from Gloas on; `parentRequestsRoot` loses its Gloas argument and, from PQ, checks a parent before the fork against its Heze form (new error `preForkParentPqRequests`, code 92).
+  `applyParentExecutionPayload_ok` and `processParentExecutionPayload_ok` expose the PQ registration, preregistration and voluntary exit steps, in that order after the builder exits (12 witnesses); `payloadInputs_parentSteps` takes the voluntary exits from the state with the PQ registrations and preregistrations written (new implicits `validatorRecords` and `builderRecords`), `processParentExecutionPayload_counts`, `checkExecutionRequestsLimits_eq_accept` and `mem_requestTypes` add the PQ cases, `parentRequestsRoot_of_before` takes `fork < .pq` (the new `parentRequestsRoot_of_before_pq` covers PQ), and `processParentExecutionPayload_step_of` takes a voluntary exit handler.
+  `processDepositRequest_ok` now says the deposit is queued or, from PQ, the queue is unchanged, and its result may also write the validator preregistrations; `processDepositRequest_pendingDeposits_of_lt_pq` keeps the plain push before PQ, and `processDepositRequest_of_fusaka` matches on `usePreregistration`.
+  `processEpoch_randaoCut`, `EpochTrace.through_effectiveBalances` and `processEpochAltair_eq_epochBeforePayments_bind` have the expiry stage (new constructor `EpochStage.preregistrationExpiry`, last of `tailStages`), `EpochBaseLaws` a `preregistrations` law, `ExecutionRequests.NoneFrom` and `VoterStep.of_plain` also cover voluntary exit requests, and `RegistryWrites` records the validator preregistrations.
+  `Proofs/Transition/RequestKeys.lean` proves that, from PQ, a legacy request key matches no validator and any other key finds the validator whose leanXMSS key is its last 32 bytes, as the legacy-key early return of the rules requires; `parentRequestsRoot_toFork_pq` proves that the requests of a Heze parent, converted to PQ, meet the root of the parent bid.
+
+- In Lean, `ChainView.Valid.exists_blockJson_eq_ok_iff` and `ChainView.Valid.exists_blockJson_of_fusaka_le` (`Rpc/Block.lean`) cover the blocks with frame transactions of EIP-8141 when the transactions are not hydrated, since a frame transaction has a hash.
+  They take `full` before the condition, which now reads `full = true → ...`: only the objects of hydrated frame transactions stay rejected, as their RPC schema is not specified yet.
+
+- In Lean, the block access list of a block covers the run of each of its frame transactions of EIP-8141.
+  `applyTransactions_covers`, `applyBody_covers_transaction` and the transaction clause of `stateTransition_accessList_covers` (`Blocks/AccessListComplete.lean`) no longer ask for blocks with no frame transaction.
+  They state the coverage of the transaction at each index with the new `RunCovered`: through `checkInclusion` and `processTransaction` before Hegotá or for a transaction other than a frame transaction, and through `checkFrameInclusion` and `processFrameTransaction` for a frame transaction.
+  New: `applyFrameTransaction_covers`, `applyBodyTransaction_extends`, `applyBodyTransaction_runCovered` and `RunCovered.mono`.
+
+- In Lean, the noninterference theorems of a message cover the frame transactions of EIP-8141.
+  `processMessage_agrees`, `processCreateMessage_agrees` (`Evm/Call/NoninterferenceRun.lean`), `processMessageCall_agrees` (`Transactions/Noninterference.lean`), `step_agrees` and `instruction_agrees` no longer ask for a message of no frame transaction.
+  They take `FrameReadsIn` instead (new `Evm/FrameAgreement.lean`: the sets hold the sender, its nonce slots and, with nonce keys, the nonce manager), and, in an assertion frame, `WritesRead` (new `Evm/Call/WritesRead.lean`: from Paris, every write is read) or `WritesIn` for one step; a message of no frame transaction meets both.
+  The rule `FrameStepRules.sstore` (`Evm/Call/StepRules.lean`) takes the read of the key as a new premise.
+  `rel_applyAuthorization`, `rel_foldlM_applyAuthorization` and `rel_prepareFirstFrame` move from `Transactions/StorageAt.lean` to the new `Transactions/FirstFrameRel.lean`.
+
+- In Lean, each transaction of a block that passes depends only on what its block access list names, frame transactions of EIP-8141 included.
+  `stateTransition_transaction_agrees` (`Blocks/AccessListAgrees.lean`) drops its hypothesis `regular`, and states the transaction at each index with the new `RunAgrees`.
+  Before Hegotá, or for a transaction other than a frame transaction, its clause is the old conclusion.
+  For a frame transaction, `checkFrameInclusion` on an agreeing block state accepts it with a state that agrees, from which `processFrameTransaction` gives the same output up to an agreeing state.
+  The new `Transactions/FrameNoninterference.lean` proves it: `checkFrameInclusion_agrees` for any sets that hold the reads of the checks; `executeFrame_agrees`, `runFrames_agrees`, `processFrameTransaction_agrees` and `frameTransaction_agrees` for sets that also cover the block and hold the reads of the run.
+  These four take the nonce manager in the sets when the transaction has nonce keys; a block access list names it, since it names one of its slots.
+
+- In Lean, the nonce theorems of a block, its body and a run of blocks now cover the frame transactions of EIP-8141.
+  `applyTransactions_keepsNonces`, `applyTransactions_nonce_gt`, `applyTransactions_sender_nonceAbove`, `applyTransactions_nonce_lt`, `applyBody_keepsNonces`, `applyBody_nonce_gt`, `applyBody_sender_nonceAbove`, `applyBody_nonce_lt`, `ChainRun.nonce_lt` and `ChainRun.eq_of_nonce_eq` (`Blocks/Replay.lean`) no longer ask for blocks with no frame transaction.
+  A frame transaction lowers no nonce (`Transactions.processFrameTransaction_nonceLe`, new `Transactions/FrameNonceLe.lean`, with `Transactions.FrameNonceLe` and `Transactions.frameSteps_nonceLe`), and a transaction whose signature names a sender is no frame transaction (`recoverSender_not_frame`).
+  New: `applyFrameTransaction_keepsNonces` and `applyBodyTransaction_keepsNonces`.
+  `applyBody_exists_recoverSender` and `ChainRun.eq_of_transactionAt` keep the condition (`RunRegular` for a run): a frame transaction has no signature that names a sender.
+
+- In Lean, `stateTransition_eq_error_invalid` (`Blocks/NeverAborts.lean`) now covers the frame transactions of EIP-8141.
+  It no longer asks for a block with no frame transaction; from Hegotá, a block with a frame transaction with nonce keys needs the nonce manager of EIP-8250 in the state before it (`nonceManager`, as for `stateTransition_ne_noAccount`).
+
+- In Lean, the overflow theorems of a block and its body now cover the frame transactions of EIP-8141, and take no new hypothesis.
+  `applyBody_ne_balanceOverflow` and `stateTransition_ne_balanceOverflow` (`Blocks/Overflow.lean`) no longer ask for blocks with no frame transaction.
+  An approval of payment moves the escrow out of the balance of the payer, and the refund and the tip at the end are together at most that escrow (`Transactions.processFrameTransaction_ne_balanceOverflow`, new `Transactions/FrameOverflow.lean`, with `Transactions.attemptApproval_supply_le`, `Transactions.SupplyAtMost` and `Transactions.frameSteps_supplyAtMost`).
+  `Transactions.FrameSteps` loses its `credit` field: `FrameSteps.processFrameTransaction` takes the credit step as an argument, and the second case of `FrameSteps.processFrameTransaction_error` states the property for the state of the first credit, and one credit after such a state for the second.
+  `Transactions.loopEscrow_start` is now public.
+
+- In Lean, the no-account theorems of a block and its body now cover the frame transactions of EIP-8141.
+  `applyBody_ne_noAccount` and `stateTransition_ne_noAccount` (`Blocks/NoAccount.lean`) no longer ask for blocks with no frame transaction.
+  From Hegotá, a block with a frame transaction with nonce keys needs a nonce or code at the nonce manager of EIP-8250 in the state before it (`nonceManager`, as for the rebuild); `applyBody_ne_noAccount` now takes the start state before that hypothesis.
+  Without it the theorem is false: an approval with nonce keys writes the slots of the nonce manager, and aborts for no account when it has none.
+  `Evm.processMessage_ne_noAccount` and `Evm.processCreateMessage_ne_noAccount` take `Evm.ApproveHosted` in place of a message of no frame transaction: keyed nonces find the nonce manager settled.
+  `Transactions.FrameSteps.FrameAborts` records that an approval aborts only for nonce keys, on a state of the property where the nonce manager has no account.
+  New: `Evm.ApproveHosted` (with `of_none` and `mono`), `Evm.ApproveAbsent`, `Evm.step_eq_error_state_of_ready`, `Evm.attemptApproval_aborted_absent`, `Evm.foldlM_setStorage_absent`, `Transactions.FrameSteps.defaultVerifyCode_aborted_absent`, `Transactions.FrameHasNonceOrCode`, `Transactions.processFrameTransaction_ne_noAccount` and the theorems that a transaction, a frame transaction and each step of a body before the withdrawals keep each nonce or code (`Transactions/KeepsNonceOrCode.lean`, `Transactions/FrameNoAccount.lean`, `Blocks/KeepsNonceOrCode.lean`); `Transactions.hosts_prepareFirstFrame` and `Transactions.hasNonceOrCode_prepareFirstFrame` are now public.
+
+- In Lean, six error theorems of a block and its body now cover the frame transactions of EIP-8141, and take no new hypothesis.
+  `stateTransition_systemCallFailed` and `stateTransition_ne_systemCallFailed_state` (`Blocks/Halts.lean`), `applyBody_ne_insufficientBalance` and `stateTransition_ne_insufficientBalance` (`Blocks/Funded.lean`), and `applyBody_aborted` and `stateTransition_aborted` (`Blocks/StateAborts.lean`) no longer ask for blocks with no frame transaction.
+  `Transactions.FrameSteps.FrameAborts` also records that a frame that sends value calls only once its caller holds that value, and `Transactions.FrameSteps.always` proves the steps for the property that always holds.
+  `Transactions.processFrameTransaction_eq_error` shows that a frame transaction aborts only with an error of the state, and `Transactions.frameFees_gasPrice_lt` that its price per unit of gas fits a word.
+  `checkFrameInclusion_frameFees` and `checkFrameTransaction_maxFee_lt` move from `Blocks/Burn.lean` (namespace `Blocks`) to `Transactions/FrameGasBound.lean` (namespace `Transactions`) and are now public; `Transactions.funded_prepareFirstFrame` is now public.
+
+- In Lean, the signed theorems of direct accountable safety now count leanXMSS signers, through `VoteSignedIn` and `voteSignings`.
+  Once the fork boundary runs the upgrade to PQ (the entry below), they take again that both runs end before PQ, and the hypotheses listed here are discharged inside their proofs.
+  `signedConflict_of_accountable`, `accountableKeys_subset_signedConflictKeys`, `accountable_safety_signed`, `accountable_safety_signed_third`, `accountable_safety_signed_indices` and `accountable_safety_signed_third_indices` no longer ask that both runs end before PQ.
+  They take the hypothesis that the PQ upgrade lies in the shared prefix when a run reaches PQ, and three leanXMSS soundness assumptions: on the proof checks of blocks (`starkCalls`), on the proof checks of attester slashings (the new `xmssAggregateCalls`), and on the leanXMSS header checks (`xmssVerifyCalls`).
+  `accountable_safety_signed_of_lt_pq` and `accountable_safety_signed_third_of_lt_pq` keep the old hypotheses, and count the signers with no leanXMSS signature at all; `xmssSoundOn_of_lt_pq` and `pqInSharedPrefix_of_lt_pq` discharge the new hypotheses for runs that end before PQ.
+  In `SignedConflict` each vote of a slashable pair is a BLS signature by the key or, through the new `VoteSignedIn`, a leanXMSS signature by a validator with the key at the last common state, which is at PQ or later, with its leanXMSS key there; a pair across the PQ fork counts only when the BLS key of the earlier vote equals the key at the last common state.
+  Its header case now names that leanXMSS key: the key of the proposer at the last common state, where it was free before.
+  `SigningEvidence` reads the vote signings through the new `voteSignings`, which adds `starkSignings` to `attestationSignings`; `voteSignings_eq_of_lt_pq` shows that nothing is added for a run that ends before PQ.
+  These definitions and theorems move from `DirectSafety/Signatures.lean` to the new `DirectSafety/SignedSafety.lean`, with `AttestationCheck.voteSignedIn` and `Run.voteSignedIn_of_accepted`.
+  `AttestationCheck.xmssSignedIn`, `Run.attestationCheck_of_step_accepted`, `attestationSignings_subset_voteSignings`, `starkCalls_eq_empty`, `starkSignings_eq_empty`, `xmssAggregateCalls_eq_empty` and `Validator.xmssPubkey_eq_of_keysAt` are new.
+
+- In Lean, the fork boundary runs the upgrade to PQ of EIP-8530: `upgradeNext` takes a Heze state to `upgradeToPq`, in place of an error.
+  - `Consensus/Proofs/Transition/UpgradePq.lean` proves the upgrade: `upgradeToPq_ok_iff` reads it from its four computed parts, `PqMigrated` and `upgradeToPq_validator` give each validator after it, `upgradeToPq_validators_size`, `upgradeToPq_keysOfFork`, `upgradeToPq_exit_of_unregistered`, `upgradeFrame_upgradeToPq` and `upgradeToPq_getAggregationCommittee`.
+    `upgradeToPq_isActiveAt` states activity after it exactly: a position is active when it was active before and either the epoch is before the fork epoch or a PQ registration names it.
+    `validatorPqData` names the map of registrations that `computeValidators` reads.
+    The builder payment theorems of `UpgradePq/BuilderPayments.lean` now read the upgrade through `upgradeToPq_ok_iff`.
+  - `UpgradeFrame` drops its field `beforePq`; its fields `pubkeysPrefix` and `pubkeysDistinct` take that the fork after it is before PQ, since that upgrade rewrites the key field of each validator.
+  - The bands of hysteresis across the upgrades (`Hysteresis.upgrade`) move to `Consensus/Proofs/Transition/UpgradeHysteresis.lean`, and cover the upgrade to PQ.
+  - New helpers of the fork boundary: `fork_lt_pq_of_upgradeNext`, `within_pq_split` and `processUpgrades_induction_within`.
+    A span of a run "does not cross into PQ" when its last state is before PQ or its first state is at PQ.
+  - Facts that fail across the upgrade to PQ take that the span does not cross into PQ, or that the last state is before PQ.
+    Each validator without a PQ registration exits by the fork epoch, each key field changes, and each unregistered builder becomes withdrawable.
+    Per-upgrade lemmas take that the fork after it is before PQ: `activeKept_upgradeNext`, `upgradeNext_validators_of_electra`, `registryLifecycle_upgradeNext`, `FlagsActive.of_upgradeNext`, `upgradeNext_supplyPotential_le`, `RunBounded.of_upgradeNext`, `CapStep.upgrade`.
+    Step and run lemmas take the span condition: `validatorKeys_prefix_and_distinct_of_chainSteps` (the genesis form takes that the chain ends before PQ), `ChainStep.activeKept`, `activeKept_of_chainSteps`, `ChainStep.exit_assigned_activated`, `RegistryLifecycle.chainStep`, `Run.registryLifecycle`, `Run.registryKept`, `ForkedBuilderDebtCovered.processUpgrades`, `.advanceSlotAcross`, `.advanceSlotsAcross`, `.processSlotsAcross` and `.stateTransitionAcross`, `PendingConsolidationsSound.processUpgrades`, `ChainStep.flagsActive`, `flagsActive_of_chainSteps`, `CapStep.run`, the slashed-exit, departure-charge and retired-validator run theorems, and `SlackStepHypotheses.of_activeSetAt`.
+    Theorems that end a run before PQ take that: the `Run.pendingConsolidations*` family, `Run.pubkeysDistinct`, `selected_vote_key`, the quorum theorems of direct safety, the slack-finality theorems, `Run.lookaheadActive`, `exited_not_proposer`, `effectiveFall_le`.
+    Accountable safety (`accountable_safety*`, `accountable_justified_unique*`, `conflicting_fields_quorums` and their views) takes that both runs end before PQ, and so do `accountableAt_iff`, `accountableKeys_eq_image`, `stake_accountableKeys`, `accountable_safety_indices` and `accountable_safety_third_indices`.
+    The signed theorems of accountable safety (`signedConflict_of_accountable`, `accountableKeys_subset_signedConflictKeys`, `accountable_safety_signed`, `accountable_safety_signed_third` and their index forms) now take that both runs end before PQ, in place of the hypothesis that the PQ upgrade lies in the shared prefix and the three leanXMSS soundness assumptions: their PQ case was only vacuous while the upgrade failed, and distinct keys across the upgrade are not proved yet, which would need an invariant that registrations hold distinct PQ keys and that legacy keys do not collide.
+    `HeaderCheck.proposerIndex_eq` takes that the tail ends before PQ, and `accountable_safety_signed_of_lt_pq` and `accountable_safety_signed_third_of_lt_pq` are now instances of the signed theorems.
+    The key lemmas of a tail from a state (`validatorKeys_prefix_of_contains_start`, `slashingEvidence_keyAt_of_at`, `slashingEvidenceAt_of_keyAt`) take the span condition, so a tail from a state at PQ still uses them.
+    The fork-choice store and fast-confirmation execution theorems take that the fork is before PQ.
+  - New facts that hold at every fork: `Run.validators_size_le`, `Run.activationKept`, `Run.within_of_same_epoch`, `upgradeNext_validatorCap_mono`.
+  - `Base/Proofs/MapM.lean` gains `mapIdxM_go_ok` and `mapIdxM_ok_getElem`.
+
+- In Lean, the gas bounds of a block body now cover the frame transactions of EIP-8141.
+  `applyTransactions_execution_le_of_glamsterdam`, `applyTransactions_state_le_of_glamsterdam` and `applyTransactions_gas_le` no longer ask for a body with no frame transaction, and take no new hypothesis.
+  `applyTransactions_cumulativeGasUsed_le_sum` keeps that condition, since a frame transaction has no gas limit of its own.
+  `stateTransition_gas_lt` no longer asks for it either: the new `stateTransition_gas_lt_of_gasLimit` bounds each receipt by the execution gas plus the state gas of the body, each at most the gas limit of the block, so a gas limit below `2^63` suffices at every fork.
+  `stateTransition_gas_lt_of_fusaka` takes, in place of that condition, a gas limit of the block below `2^63`, asked only from Hegotá of a block with a frame transaction.
+  The cap of `2^32 - 1` on the gas limit of a transaction does not apply to a frame transaction, which has no gas limit of its own; EIP-8141 holds only its execution gas to the cap of `2^24` of EIP-7825.
+  No counterexample is known: the proof lacks a bound on the state gas that a frame uses in terms of its execution gas.
+  `Transactions/FrameGasBound.lean` adds `processFrameTransaction_executionGas_le`, which bounds the execution gas that a frame transaction settles by its execution reservation, and `checkFrameTransaction_standardGasLimit`.
+
+- In Lean, the nonce theorems of a block now cover the frame transactions of EIP-8141.
+  `applyTransactions_noncesFit`, `applyBody_noncesFit`, `stateTransition_noncesFit`, `stateTransition_rebuild_nonce` and `applyBody_nonceChanges_le` no longer ask for blocks with no frame transaction, and take no new hypothesis.
+  `stateTransition_rebuild_nonce_of_wipeAllowed` and `stateTransition_rebuild_nonce_of_rebuildableBlock` take, in place of that condition, the hypothesis on the nonce manager that `stateTransition_rebuild_of_wipeAllowed` takes.
+  The new module `Transactions/FrameNoncesFit.lean` proves `processFrameTransaction_noncesFit` and `checkFrameInclusion_noncesFit`, through `FrameNoncesFit`, `FrameNoncesFit.of_sameWrites` and `frameSteps_noncesFit`.
+  `applyFrameTransaction_noncesFit` and `applyBodyTransaction_noncesFit` are new, and so is `noncesFit_attemptApproval`, which `noncesFit_approveStep` now uses.
+
+- In Lean, the supply theorems of a block now cover the frame transactions of EIP-8141.
+  `applyBody_bodyBurns`, `stateTransition_supply_eq`, `applyBody_supply`, `applyBody_supply_le`, `applyBody_supply_of_glamsterdam`, `stateTransition_supply_le` and `stateTransition_supply_of_glamsterdam` no longer ask for blocks with no frame transaction.
+  `applyFrameTransaction_supply` (`Blocks/Burn.lean`) shows that a frame transaction burns exactly its gas used at the base fee plus its blob gas at the blob base fee, and the new `frame` case of `TransactionsBurns` carries it.
+  The proof rests on `processMessage_escrow` (`Evm/Call/Escrow.lean`): from Glamsterdam, every call and creation keeps the supply plus the escrow that APPROVE holds, `escrowOf`; `processFrameTransaction_supply` (`Transactions/FrameSupply.lean`) and `processFrameTransaction_gasUsed_le` (`Transactions/FrameGasBound.lean`) carry it to the transaction.
+  `StaticStep` has a new field `payer`, and `FrameStepRules.processMessage_of_incorporate` generalizes `StepRules.processMessage_of_approveOn` to relations that read the approval context.
+
+- In Lean, the code theorems of a block now cover the frame transactions of EIP-8141.
+  `applyBody_hasCodes`, `applyBody_ne_missingCode`, `stateTransition_hasCodes`, `stateTransition_ne_missingCode`, `stateTransition_ne_invalidTransaction_missingCode` and `stateTransition_codeRules` no longer ask for blocks with no frame transaction.
+  `BodyLeaves.errorsMeet_applyBody` takes the new `FrameLeaves` in place of that condition; `FrameLeaves.of_regular` gives it before Hegotá or for a block with no frame transaction.
+  The new module `Transactions/FrameSteps.lean` proves, once, that a property of the state that each step of a frame transaction keeps holds at its end (`FrameSteps`), and where each abort of a frame transaction comes from (`FrameSteps.processFrameTransaction_error`).
+  `processFrameTransaction_rebuildState` now follows from it; `executeFrame_rebuildState`, `runFrames_rebuildState`, `FrameLoopRebuild` and `rebuildState_rollback` are gone.
+  `FrameSteps` comes with `LoopHas`, `FrameAborts`, `framePrepare`, `framePrepare_rel` and `checkFrameInclusion_readsMore`; `frameSteps_rebuildState` is its instance for the rebuild property.
+  `sameWrites_recordNonceReads`, `sameWrites_checkNonceSet` and `defaultVerifyCode_approved` move from `Transactions/FrameRebuild.lean`, and `checkFrameInclusion_sameWrites` from `Transactions/FrameStorageInvariant.lean`, to `Transactions/FrameSteps.lean`.
+  The new module `Transactions/FrameCodes.lean` proves `processFrameTransaction_codes`, `processFrameTransaction_ne_missingCode` and `checkFrameInclusion_ne_missingCode`, through `FrameCodes` and `frameSteps_codes`.
+  `AllCodes`, `AllCodes.of_same`, `AllCodes.recordAccountRead`, `NoMissRead`, `allCodes_ofBlock` and `noMissRead_prepareFirstFrame` are now public, and so are `KeepsCodeOrigin.setAccountBalance`, `KeepsCodeOrigin.setStorage` and `KeepsCodeOrigin.restoreTxState`.
+  `Base.foldlM_error_of_step_of_mem` is new.
+
+- In Lean, the storage invariant of a contract (`Blocks/StorageInvariant.lean`) now covers the frame transactions of EIP-8141.
+  `goodAt_applyBody`, `goodAt_stateTransition` and `BlockChain.Reaches.goodAt` no longer ask for blocks with no frame transaction.
+  From Hegotá they take `FramesKeepCode` with `FrameGasMeter`, the gas meter of frames, when a block holds a frame transaction, and `NonceSafe` when it holds one with nonce keys.
+  `BodyApart` reads the transactions of the body through `applyBodyTransaction`, and gains a clause for frame transactions (`FrameTransactionApart`); before Hegotá that clause says nothing.
+  The new module `Transactions/FrameStorageInvariant.lean` proves `executeFrame_goodAt`, `runFrames_goodAt` and `processFrameTransaction_goodAt`.
+  `Evm.ApproveSafe` asks `NonceSafe` only in a frame transaction with nonce keys, and `ApproveSafe.of_none` gives it for a message in no frame transaction.
+  `GoodAt.of_attemptApproval` is new.
+  `executeFrame` builds the call of a frame with the new `frameCall`, `frameOrigin` and `frameWarm`, and `processFrameTransaction` starts the loop at `FrameLoop.start`; the behaviour is the same.
+
+- In Lean, the honest PQ duties sign with leanXMSS, at a leaf that the signer gives.
+  - `constructSingleAttestation` and `getSignedProposerPreferences` take an `XMSSProver`, the BLS key as `Until .pq fork Signatures.SecretKey`, the leanXMSS key as `Since .pq fork Bytes32`, and the leaf as `leafIndex : Since .pq fork UInt64`; from PQ they sign with the leanXMSS key.
+  - `XMSSProver` gains the field `proveAggregates`, which `getAggregateStark` calls.
+  - `ValidatorDutyError` gains `transition error`, with code 15, and `proofTooLarge size limit`, with code 16.
+  - From PQ `constructAggregateOfSingleAttestations` builds the aggregate, with no signature, and `getAggregateXmssSignatures` gives the leanXMSS signatures of its attesters in committee order, which `getAggregateStark` proves.
+    `lt_pq_of_constructAggregateOfSingleAttestations` is removed, as the aggregate now exists at PQ.
+    `constructAggregateOfSingleAttestations_spec` ends with `∀ before : fork < .pq` before the BLS signature fact.
+    `exists_constructAggregateOfSingleAttestations_eq_error_iff` gains the fault that no single attestation of the committee has the data, and its signature faults carry that the fork is before PQ.
+    `aggregateAttestation_internal_iff_faults_of_electra` has five faults, and its signature faults carry that the fork is before PQ.
+  - `isValidIndexedAttestation_constructAggregateOfSingleAttestations` and `aggregateAttestation_valid_of_electra` hold at every fork with a conclusion split by fork.
+    They take the proof of the aggregate, `proof : Since .pq fork (AttestationProof preset)`.
+    Before PQ they conclude the BLS check of the indexed form, under the hypotheses `distinct`, `registered`, `sum` and `bounded`, which now take `fork < .pq`.
+    From PQ they conclude that the proof passes the check of the statements of the aggregate, which gossip runs.
+    There they take the leanXMSS key pairs of the signers, `XMSSProver.ProveCompleteOn` for the prover of the aggregator, and that the proof is `getAggregateStark` of `getAggregateXmssSignatures`.
+  - `honestAttestation_spec` keeps its statement, and now also holds from PQ, where the honest attestation is built.
+  - `honestAttestation_exists_ok` no longer takes `fork < .pq`.
+    Its hypothesis `apart` on the BLS signatures takes `fork < .pq`.
+  - `committeeSingles` names the single attestations of a committee that vote for given data, which `constructAggregateOfSingleAttestations` and `getAggregateXmssSignatures` both select.
+    The statements that spelled out that filter now read `committeeSingles`, and `mem_filter_data_committee_of_find?_singleMatchesRequest` is now `mem_committeeSingles_of_find?_singleMatchesRequest`.
+  - `lt_pq_of_constructSingleAttestation` is removed, as a single attestation now exists at PQ, and `constructSingleAttestation_spec` gives the signature of each fork.
+  - `getSignedProposerPreferences_ok` is now `getSignedProposerPreferences_ok_of_lt_pq`, with `getSignedProposerPreferences_ok_of_pq_le` beside it.
+  - `Store.onAttestation_steps` also gives that the attestation passes `validateBlockShuffling`, after `validateOnAttestation`.
+  - The export of a single attestation refuses PQ, where it has no prover.
+
+- In Lean, `getAggregateDueMs` takes the position of the aggregator in its aggregation committee, which counts only from PQ; `getAggregateDueMs_of_lt` takes it too.
+
+- In Lean, `processMessageCall_stateGasUsed_nonneg` takes `Evm.SenderStorageReady` of the message and its state instead of `message.txEnv.frame = none`.
+  `Evm.senderStorageReady_of_plain` gives that condition for a message in no frame transaction, so no caller loses a case.
+  The frames of EIP-8141 run their messages with `FrameGasMeter` and not through `processMessageCall`, so the theorem still says nothing about the state gas of a frame.
+  `Evm.Keyless` and `Evm.SenderStorageReady.of_kept` are now public.
+
+- In Lean, the statements on frame transactions of EIP-8141 say "no nonce keys" one way, `nonceKeys = []`: `Evm.SenderStorageReady` and `Evm.attemptApproval_approved` read it so instead of `nonceKeys.isEmpty = true`.
+
+- In Lean, the bridge from one counter of gas to the state gas meter of EIP-8037 accepts TXPARAM of EIP-8141 right after a PUSH of its parameter, for every parameter but `0x0C`.
+  Parameter `0x0C` pushes the state gas pool, which is zero under one counter and the reservoir under the state gas meter, so a later JUMPI can branch apart.
+  `Evm.Logic.SupportedCode` checks that TXPARAM at an opcode position follows only such a PUSH (`Evm.Logic.FixesParam`) and that the code does not start with it.
+  `Evm.Logic.meterSupported_of_supportedCode` gains the case of TXPARAM.
+  `Evm.Logic.MeterReady` gains `Evm.Logic.PoolUnread`: a running frame at TXPARAM has no `0x0C` on top of its stack.
+  `Reaches.meterCovers`, `Reaches.followsMeter`, `Reaches.followsMeter_revert` and the `ready` hypotheses of `Spec.covered`, `Costs.covered`, `HoareUnder.meterCovers`, `SpecUnder.covered` and `HoareUnder.runsAsMeter` ask for it of the first frame.
+  `At.ready` takes a position whose byte is no TXPARAM: `start_of_supportedCode` gives it at the start of checked code, and `decode_ne_txparam` at a known byte.
+
+- In Python, `transactions.check` and `transactions.intrinsic_gas` take a frame transaction of EIP-8141 from Hegotá: the check passes the chain and the static rules, and returns the sender that the transaction names with its intrinsic gas.
+  `transactions.run` runs a frame transaction as a block runs it, and `Run` gains the field `receipt`, the typed encoding of the receipt.
+  `Run.succeeded` is `None` for a frame transaction, whose frames each have a status.
+- In Lean, the rollback of an atomic batch and of the body after a failed `ASSERT` frame keeps the reads and the created accounts of the frames that unroll (`FrameRun.rollback`), so the block access list holds their accesses.
+- In Lean, `RlpError` gains `scalarOutOfRange value bound`, with code 16, and a frame status of 3 or more fails with it in place of `scalarTooLarge`.
+- In Lean, `WireReceipt` is an inductive with a case for one call and a case for a frame receipt, which from Hegotá crosses eth/69 in the form of EIP-8141.
+  `toConsensus_ofConsensus` states that, from Hegotá, a receipt comes back through eth/69 only when it is a frame receipt exactly when its type is 6.
+- In Python, the blob fee exports take the fork `hegota`.
+
+- In Lean, `Invariant` loses its field `beforePq`, so that the fork boundary can run the upgrade to PQ: each theorem that holds only before PQ takes that bound on its run as a condition.
+  - `fork_lt_pq_of_epoch` states that the steps of a chain from a state before PQ stay before PQ until the PQ fork epoch, from `upgradeNext_epoch_of_pq`, `processUpgrades_epoch_of_pq` and `ChainStep.epoch_of_pq`.
+    `Run.beforePq` takes that the epoch of its last state is before `PQ_FORK_EPOCH`.
+    `Run.fork_lt_pq_of_lt_gloas` gives that the first state of a run is before PQ when its last state is before Gloas.
+  - `RunHolds` and `ChainHolds` gain the field `beforePq`: the upgrades keep it while the run ends before the PQ fork epoch.
+    `RunBounded.of_processEpoch`, `RunBounded.of_processEpoch_of_run` and `processEpoch_exists_ok_of_run` take that the fork is before PQ.
+  - `Run.syncCommittee_activation_bounded`, `Run.syncCommittee_activation_assigned` and `Run.syncCommittee_keys` take that the fork of the last state is from Altair to Heze, in place of from Altair.
+  - `Run.activationExitOrder`, `Run.exit_activation_gap`, `Run.exit_withdrawable_delay`, `Run.withdrawable_eq_exit_delay`, `Run.exit_activated`, `BeaconApi.validatorStatus_unique_of_run` and `BeaconApi.stateValidators_status_unique_of_run` take that the last state is before PQ, since at the upgrade to PQ a validator without a PQ registration exits.
+    Its withdrawal delay is then the delay for unregistered validators, which a configuration may set below the withdrawal delay.
+    `Run.eligibility_le_finalized` no longer takes that the last state is before PQ.
+    `Run.exitWithdrawableOrder` still holds at every fork.
+  - `effectiveRise_le`, `quorumDrift_le_quorumReserve`, `Execution.quorumDriftWithin`, `Execution.callInvariant_of_run` and `Execution.confirmedRoot_covers` take that the fork is before PQ (`PinDrift.Internal.Setting.beforePq` gives it in the setting of the pin).
+  - The theorems of direct safety with signatures take that both runs end before PQ, since from PQ attestations and their slashings carry no BLS signature: `signedConflict_of_accountable`, `accountableKeys_subset_signedConflictKeys`, `accountable_safety_signed` and `accountable_safety_signed_third`.
+    Such runs make no leanXMSS header call, so these four theorems drop their assumption on those calls and conclude for any relation `xmssSigned`.
+    `verifiedConflict_of_accountable` and `Run.attestationCheck_of_accepted` take that the runs end before PQ, in place of that the genesis is before PQ.
+    `xmssVerifyCalls_eq_empty` takes that the run ends before PQ, and `CheckSite.fork_lt_pq` takes it in place of the genesis.
+    `xmssVerifySoundOn_of_genesis` becomes `xmssVerifySoundOn_of_lt_pq`, for two runs that end before PQ.
+    `Run.depositsWitnessed` takes that the run ends before PQ, since from PQ the registry holds keys that the upgrade writes, not deposits.
+    `Run.fork_le_of_contains` bounds the fork of a step of a run by the fork of its last state.
+    `fork_lt_pq_chainStep`, `fork_lt_pq_chainSteps`, `upgradeNext_fork_lt_pq`, `processUpgrades_fork_lt_pq` and `advanceSlotAcross_fork_lt_pq` are removed, since they rest on the upgrade to PQ throwing.
+- In Lean, from PQ a pending deposit names a leanXMSS key and carries no signature, as EIP-8530 specifies.
+  - From PQ the 48-byte key field of a validator holds the request form of its leanXMSS key, 16 zero bytes then the key (`requestPubkey`, `Consensus/DepositPubkey.lean`).
+    The layout of PQ reads that field back from the leanXMSS key, and `Validator.KeysAt` asks for it from PQ, in place of a zero key.
+  - `depositRegistryKey fork pubkey` is the key that a deposit names a validator by: from PQ a legacy BLS key names the leanXMSS key derived from it.
+    `applyPendingDeposit`, `applyDepositElectra` and `depositTargetStatus` find the validator by it.
+  - From PQ a deposit to a new key needs no signature (`depositSignatureAccepted`).
+    Its validator takes the VRF root of the deposit, and the validator of a legacy deposit exits at once and becomes withdrawable after `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` epochs, without churn (`DepositExtras`, `depositExtras`, `checkDepositExtras`, `computeDepositVrfRoot`).
+    `getValidatorFromDeposit`, `addValidatorToRegistryAltair` and `addValidatorToRegistry` take these extras as a last argument, `DepositExtras.none` by default.
+  - From PQ a legacy deposit to a known key tops up its validator, whatever its withdrawal credentials; `SOUNDNESS.md` describes what that allows.
+  - From PQ the excess balance that the chain queues as a deposit carries a zero signature field (`internalDepositSignature`).
+  - `Frame.keysOfFork` now holds at every fork, and `Validator.zeroPubkey` is removed.
+    The law `addValidatorToRegistry` of `EpochFrameBaseLaws` takes any extras, and the freshness of `depositRegistryKey fork pubkey`.
+  - `applyPendingDeposit_cases` states the third case with `depositRegistryKey`, `depositSignatureAccepted` and `depositExtras`.
+  - Some theorems now take that the fork is before PQ, since from PQ a legacy deposit makes its validator exit within the epoch: `depositTargetStatus_applyPendingDeposit`, `processPendingDeposits_postponed`, `processPendingDeposits_postponed_epochs`, `applyPendingDeposit_known`, `applyPendingDeposit_known_balances`, `applyPendingDeposit_exists_ok`, `processPendingDeposits_total`, `processPendingBalances_total`, `processEpoch_exits_of_electra`, `EpochStage.Edge.activationExitOrder`, `EpochStage.Edge.exit_withdrawable_delay`, `ActivationExitOrder.applyPendingDeposit`, `deposit_prefix_facts`, `reservedReplay_processPendingDeposits_frame` and `PinDrift.Internal.processPendingDeposits_exited_balance`.
+    The fields `used`, `appliedFilter`, `movedFilter` and `statusOk` of `PassPendingDepositsFacts` hold before PQ.
+  - `balanceNotRaised_processPendingDeposits` and the inactivity leak theorems that read the pending deposits name each deposit by `depositRegistryKey`.
+
+- In Lean, from PQ a builder deposit names a leanXMSS key, meets the preregistration of its key, and carries no signature, as EIP-8530 and EIP-8205 specify.
+  - `processBuilderDepositRequest` checks the builder prefix, then meets the preregistration (`useBuilderPreregistration`), then applies the deposit (`applyBuilderDeposit`).
+    A request whose credentials differ from those of the preregistration changes nothing, and a matching request removes the preregistration.
+  - `applyBuilderDeposit` finds the builder by `depositRegistryKey`, so the 48-byte key field of a builder holds the request form from PQ.
+    From PQ a new builder needs no signature, and the builder of a legacy deposit starts to exit at once.
+  - From PQ a legacy deposit to a known key tops up its builder, whatever its execution address.
+  - `processBuilderDepositRequest_builders` and `processBuilderDepositRequest_eq` also let the preregistrations of builders change.
+  - `builderBalanceSum_processBuilderDepositRequest_known` and `builderBalanceSum_processBuilderDepositRequest_new` become `builderBalanceSum_applyBuilderDeposit_known` and `builderBalanceSum_applyBuilderDeposit_new`, and `processBuilderDepositRequest_error_of_le` becomes `applyBuilderDeposit_error_of_le`.
+    `processBuilderDepositRequest_of_invalid` takes that the fork is before PQ.
+
+- In Lean, `Invariant` gains the field `keysOfFork`: each validator holds zero in the fields that the layout of its fork omits (`KeysOfFork`).
+  So each state of a run from genesis meets the hypothesis of `BeaconState.ofValue_toValue_of_keys` (`reachable_keysOfFork`).
+  - `Frame` gains the field `keysOfFork`, a law that holds at every fork.
+    `UpgradeFrame` gains a field of the same name, and `processEpoch_keysOfFork` carries it through an epoch transition.
+  - The law `setValidatorAt` of `EpochBaseLaws` takes `Validator.SameKeys fork`, the same 48-byte key and a write that keeps `KeysAt`, in place of the same BLS key.
+    `frame_setValidatorAt_of_whole`, `frame_setValidator_of_whole`, `frame_setValidator`, `EpochBaseLaws.setValidator`, `EpochBaseLaws.setValidator_of_sameBalance` and `EpochBaseLaws.setValidatorAt_of_sameBalance` take that the write keeps `KeysAt` as a last argument, `keysKept`, which a tactic proves by default.
+  - From PQ the block signature check reads only the leanXMSS key of the proposer (`verifyBlockSignature_of_pq_le`), and the header signature check does not read the BLS key (`checkHeaderSignature_of_pq_le`).
+- In Lean, from PQ a block body has no voluntary exits, which become requests of the execution layer.
+  - `BeaconBlockBody.voluntaryExits` is `Until .pq fork (VoluntaryExits preset fork)`, and place 7 of the PQ layout stays empty; `BeaconBlockBody.exits` reads them, and none from PQ.
+  - The operations of a block, the gossip limits and the theorems read `body.exits` in place of `body.voluntaryExits.data`.
+- In Lean, from PQ an attestation carries no signature, and a block carries one STARK proof of the signatures of all its attestations, as EIP-8530 specifies.
+  - `Attestation` holds `signature : Until .pq fork BLSSignature`, with a gap at its third place from PQ (`Attestation.activeFields` takes the fork).
+    `IndexedAttestation` holds `signature : Until .pq fork BLSSignature` and `proof : Since .pq fork (AttestationProof preset)`, at the fourth place of a layout with a gap at the third from PQ.
+  - `BeaconBlockBody` gains `proof : Since .pq fork (AttestationProof preset)` at place 13 (`BeaconBlockBody.fieldPlace_proof_pq`); `BeaconBlockBody.fieldPlace_pq` covers the other fields.
+  - `processStark` checks the proof of a block over the statements of its attestations in order (`getAttestationStatements`), after the attestations; it fails with `TransitionError.invalidStarkProof` (code 91).
+    From PQ `processAttestationAltair` runs no signature check, and `isValidIndexedAttestation` checks the proof of an indexed attestation over one statement, the leanXMSS keys of its validators on the signing root.
+  - `indexedAttestationOf` and `getIndexedAttestation` take the STARK proof as a last argument, as the specification does; `Since.absent` is the value before the fork.
+  - From PQ `Store.onAttestation` checks no signature and records the vote of the attesters of the attestation, which must have one.
+  - `parameters` gives `MAX_ATTESTATIONS_PQ` from PQ, and the operations of a block from Gloas check the attestations against it.
+  - `getAggregateSignature` takes `fork < .pq`, and `computeOnChainAggregate` builds an attestation with no signature from PQ.
+  - Theorems that state the BLS check of an attestation take `fork < .pq`, or derive it from their hypotheses: `isValidIndexedAttestation_signature`, `isValidIndexedAttestation_of_keys`, `processAttesterSlashing_single_eq_slashValidator` and its run form, `fastAggregateVerify_getAggregateSignature`, `isValidIndexedAttestation_of_fastAggregateVerify`, `blockVotes_verified`, `blockStepVotes_verified`, `AttestationCheck.signedIn`, `Run.attestationCheck_of_accepted` and `verifiedConflict_of_accountable` (from a first state before PQ), `DirectSafety.singleAttesterSlashing`; `AttestationSite.attestation` and `aggregateCalls` carry the bound.
+  - `processAttestationAltair_eq_ok_iff`, `_reads`, `_reads_of_lt_gloas`, `processAttestationAltair_targetFlag`, `Store.onAttestation_latestMessages_read_cases`, `computeOnChainAggregate_spec`, `honestAttestation_spec` and `honestSlotAggregate_spec` hold at every fork, with the signature facts under `∀ before : fork < .pq`; `computeOnChainAggregate_eq_ok_none` concludes that the fork is before PQ.
+    `processBlock_attestation_checked` holds at every fork, with the check site and the signature under `∀ before : fork < .pq`.
+    `getIndexedAttestation_of_getAttestingIndices` and `Store.onAttestation_voted` take the proof explicitly.
+    `isValidIndexedAttestation_getValidator` and `Store.onAttestation_steps` are new.
+  - `OperationsGloasRun` checks the attestations against `parameters` and gains `starkOk`; `parameters_of_fusaka` takes `fork < .pq`.
+- In Lean, from PQ an aggregate and proof carries a STARK proof in place of its selection proof, and its signed form a leanXMSS signature, as EIP-8530 specifies.
+  - `AggregateAndProof` holds `selectionProof : Until .pq fork BLSSignature` and `proof : Since .pq fork (AttestationProof preset)`; `SignedAggregateAndProof` holds `signature : Until .pq fork BLSSignature` and `xmssSignature : Since .pq fork XMSSSignature`, under the one SSZ name `signature`.
+  - Gossip runs the checks of the aggregator and of the signatures in `aggregateSignaturesOutcome`: from PQ the aggregation committee of the committee holds the aggregator, its leanXMSS signature signs the message, and `checks.xmss.verifyAggregates` accepts the proof over `attestationStatementsOf`.
+    `attestationStatementsOf` and `getAttestationStatements` give one statement per committee, over `committeesAttesterGroupsOf`.
+  - `getAggregateAndProof` takes the STARK proof, and signs the selection proof only before PQ.
+  - `validateAggregateInCommittee_eq_accessors`, `_eq`, `_eq_accept`, `_ignored`, `validateAggregateInCommittee_constructAggregate_eq_accept` and `validateAggregateInCommittee_constructAggregateOfSingleAttestations_eq_accept` take `fork < .pq`.
+- In Lean, from PQ the single attestation, the payload attestation message and the signed proposer preferences carry a leanXMSS signature in place of the BLS one, as EIP-8530 specifies.
+  - `SingleAttestation fork`, `PayloadAttestationMessage fork` and `SignedProposerPreferences fork` take the fork and hold `signature : Until .pq fork BLSSignature` and `xmssSignature : Since .pq fork XMSSSignature`, under the one SSZ name `signature`; `SingleAttestation` and `PayloadAttestationMessage` no longer derive `Repr`.
+  - Gossip checks the signature of each through `SignatureChecks.verifyAt` with the leanXMSS key of the validator from PQ: `validateSingleAttestation` and `validatePayloadAttestationMessage` through `isValidForkSignatureAtEpoch` and `isValidForkSignatureAtSlot`, and `isValidProposerPreferencesSignature` directly.
+    The theorems `validateSingleAttestation_eq`, `_eq_accept`, `_ignored` and `validatePayloadAttestationMessage_eq`, `_ignored`, `_eq_accept` take the result of that fork check in place of the BLS check.
+  - The fork choice checks a payload attestation message from the wire as an indexed vote before PQ, and with `SignatureChecks.verifyAt` under the leanXMSS key of the validator from PQ, where blocks carry no payload attestations (`Store.validatePtcMessage`).
+  - `honestSlotAggregate_exists_ok`, `validatePtcMessage_getPayloadAttestationMessageSignature` and `isValidProposerPreferencesSignature_of_sign` take `fork < .pq`: their honest signer is BLS.
+
+- In Lean, from PQ the signed beacon block and the signed block header carry a leanXMSS signature in place of the BLS one, as EIP-8530 specifies.
+  - `SignedBeaconBlock` and `SignedBeaconBlockHeader fork` hold `signature : Until .pq fork BLSSignature` and `xmssSignature : Since .pq fork XMSSSignature`, under the one SSZ name `signature`; `SszFields.descs_signed_length` counts their fields.
+    `ProposerSlashing` and `HeaderResponse` take the fork, and `SignedBeaconBlockHeader`, `ProposerSlashing` and `HeaderResponse` no longer derive `Repr`.
+    A blob sidecar holds its header at the layout of Deneb; `Until.congr` and `SignedBeaconBlockHeader.congr` read a field or a header at another fork on the same side of PQ.
+  - `SignatureChecks.verifyAt` checks a signature at a fork: the BLS check of the bytes of the root before PQ, the leanXMSS check of the root from PQ (`verifyAt_of_lt_pq`, `verifyAt_of_pq_le`, `verifyAt_of_rejectAll`, `bls_verifyAt_of_pq_le`).
+    `verifyBlockSignature`, `checkHeaderSignature`, the gossip checks of blocks, sidecar headers and proposer slashings (`isValidForkSignatureAtEpoch`, `isValidForkSignatureAtSlot`, `isValidHeaderSignature`) and the backfill check use it; `checkHeaderSignature` and `isValidHeaderSignature` take the leanXMSS key of the proposer too.
+    `isValidHeaderSignature` moved to `Consensus/Gossip/Seen.lean`, and `signingRootAtEpoch` is the signing root that the BLS and the fork forms of the gossip checks share.
+  - `DirectSafety.HeaderCheck` records the leanXMSS key of the proposer; `verifyCalls` holds the BLS header calls before PQ, and `xmssVerifyCalls run` the leanXMSS header calls from PQ.
+    `HeaderCheck.signedIn` concludes per fork: a BLS signature by the key before PQ, a leanXMSS signature by the leanXMSS key from PQ.
+    `SignedConflict` and `signedConflictKeys` take a relation `xmssSigned` on leanXMSS keys, and their header evidence is two BLS signatures by the key or two leanXMSS signatures by one leanXMSS key.
+    `XMSSChecks.VerifySoundOn` (`Cryptography/Proofs/Xmss/Checks.lean`) states the assumption on those leanXMSS calls, with `xmssSigned`.
+    The checks of the BLS scheme meet it (`XMSSChecks.rejectAll_verifySoundOn`), the checks that accept everything fail it (`XMSSChecks.not_verifySoundOn_acceptAll`), and two runs that end before PQ meet it (`xmssVerifySoundOn_of_lt_pq`).
+    `Run.headerCheck_of_proposerSlashing` states the slashing of the check up to a proof that the two forks are equal.
+  - `verifyBlockSignature_of_getBlockSignature` and `applySignedBlock_of_processBlock` hold before PQ, a hypothesis they now carry: their honest proposer signs with BLS, and from PQ `SignatureChecks.bls` rejects every block signature.
+
+- In Lean, `upgradeToPq` (`Consensus/Transition/UpgradePq.lean`) upgrades a Heze state to PQ, as EIP-8530 specifies; the fork boundary does not run it yet, since EthLib does not yet model the deposits of PQ.
+  - A validator that registered its PQ data at Heze takes its leanXMSS key and its VRF root (`computeValidators`); another takes the legacy keys of its BLS key, exits at the fork and becomes withdrawable `UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY` epochs later, unless sooner or slashed.
+    A registration of a legacy key is ignored (`getValidatorPqRegistrations`, `getBuilderPqRegistrations`).
+  - A pending deposit for a validator names its leanXMSS key after 16 zero bytes (`computePendingDeposits`).
+  - A builder that did not register becomes withdrawable at the fork, its payments that reached the quorum join the builder withdrawals, and the others are cleared (`computeBuilders`, `computeBuilderPendingWithdrawals`, `computeBuilderPendingPayments`).
+    The 48-byte key field of each builder holds the request form of its leanXMSS key: the registered key, or the key derived from its BLS key.
+  - The window of aggregation committees is computed on the new state; the preregistrations start empty.
+  - `carryBid` carries a bid to a later fork, and `upgradeBidToHeze` is now that function at Heze.
+
+- In Lean, from PQ an attestation is included at least `MIN_ATTESTATION_INCLUSION_DELAY_PQ` slots after its slot, as EIP-8530 specifies.
+  `minAttestationInclusionDelay preset fork` is the least delay of the fork, which both this check and the timely head flag read.
+  `processAttestationAltair_eq_ok_iff`, `processAttestationAltair_reads` and `processBlock_attestation_checked` state the check with it; `minAttestationInclusionDelay_of_lt_pq` and `minAttestationInclusionDelay_of_pq_le` reduce it.
+  `Preset.InclusionDelayPositive` gains the field `delayPq`, so `Preset.InclusionDelayPositive.atFork` bounds the least delay of each fork below by one slot.
+
+- In Lean, the beacon state at PQ has the layout of PQ that EIP-8530 and EIP-8205 change: the sync committees and the PQ data of Heze stop before PQ, and three fields start at PQ.
+  - `currentSyncCommittee` and `nextSyncCommittee` are now fields from Altair to Heze, so their accessors take `.altair ≤ fork ∧ fork < .pq`.
+    `validatorPqRegistrations` and `builderPqRegistrations` are now fields of Heze only.
+    `processValidatorPqRegistrationRequest` and `processBuilderPqRegistrationRequest` take `.hegota ≤ fork ∧ fork < .pq`, and the PQ registration requests of a payload change the state only at Heze, since PQ removes their processing.
+  - `validatorPreregistrations` (EIP-8205), `builderPreregistrations` and `aggregationCommitteeWindow` (EIP-8530) are new from PQ, at places 48, 49 and 50, counting from zero, of 51.
+    The containers of the preregistrations have lawful instances (`Consensus/Proofs/Containers/Preregistration.lean`).
+  - The epoch transition updates the sync committees only before PQ, and from PQ moves the window of aggregation committees on, after the window of payload committees (`processAggregationCommitteeWindow`).
+    `getAggregationCommittee` reads a committee of a slot from that window.
+    EthLib does not yet model the expiry of the preregistrations, which the spec processes after the window.
+  - `Invariant` gains the field `beforePq`, and `UpgradeFrame` the field of the same name: every state of a run from genesis is before PQ, since no upgrade reaches PQ yet (`Run.beforePq`, in `Proofs/Transition/Trace.lean`).
+    Both fields go when the fork boundary runs the upgrade to PQ.
+    `fork_lt_pq_chainStep` and `fork_lt_pq_chainSteps` move to `Proofs/Transition/Chain.lean`, out of the namespace `DirectSafety`.
+    `UpgradeFrame.of_carried` takes that the later fork is before PQ.
+  - `EpochBaseLaws` gains the law `aggregationWindow`, from which `EpochBaseLaws.processAggregationCommitteeWindow` follows.
+  - `processEpoch_total_of_electra` takes that the fork is before PQ.
+
+- In Lean, `Validator` gains the PQ fields `xmssPubkey` and `vrfRoot`, and the fork chooses the layout of each validator in the registry, as EIP-8530 specifies.
+  Before PQ the registry encodes the eight fields of Phase 0 with the BLS key; from PQ it encodes the nine fields of the PQ `Validator` of consensus-specs `pq`, with the leanXMSS key in the place of `pubkey` and under its name, and `vrf_root` second.
+  - `Validator.sszPhase0`, `Validator.sszPq` and `Validator.sszAt fork` are the two layouts and the choice; `Validators preset fork` names `Validator.sszAt fork` as its codec.
+    `Validator` no longer has a global `SszType` instance, so every encoding names its layout.
+    `ValidatorResponse.toJson` takes the fork and writes the record in its layout; the validator status export reads its record in the layout of Phase 0, since the status reads no key.
+  - `Validator.KeysAt fork` says that the keys the layout omits are zero: the BLS key from PQ, the leanXMSS key and the VRF root before.
+    A validator that meets it reads back from its value (`Validator.ofValue_toValue_sszAt`).
+  - `LawfulSszType Validator` and `LawfulSszType (BeaconState preset fork)` no longer hold, since a value may hold keys that its layout omits: they are now `LawfulSszProjection`.
+    `BeaconState.ofValue_toValue_of_keys` and `BeaconState.deserialize_serialize_of_keys` read a state back when each validator meets `KeysAt`.
+    Theorems that assumed `LawfulSszType (BeaconState preset fork)` now assume `LawfulSszProjection (BeaconState preset fork)`, which holds at every fork; they used only its root and admissibility laws.
+  - `ForkList.ofValue_toValue_of` and `RootedForkList.ofValue_toValue_of` read a list back when each element does, and `carryRooted` rebuilds the tree with the codec of the later fork.
+  - A `Validator` literal must give the two PQ fields; `getValidatorFromDeposit` gives them zero, since EthLib does not yet model the deposits of EIP-8530.
+  - `setOrAppendRooted` and its three theorems take the element codec as an implicit argument, and `carryRooted` and `zeroPerValidator` take a `RootedForkListWith`.
+    `ofElements_map_of_mem`, `SszFields.ofValues_toValues_prod`, `ofValues_toValues_presentFieldsProd` and `SszType.forkContainer_ofValue_toValue` are the read-back lemmas the lawful instances now share.
+
+- In Lean and Python, Heze gains EIP-8483, the registration of post-quantum (PQ) data.
+  - A validator PQ registration request registers 64 bytes of PQ data for a validator that has not started to exit, has credentials that name an execution address (prefix `0x01` or `0x02`) and sends it from that address, unless the first 32 bytes are already registered by another validator.
+    A builder PQ registration request registers 32 bytes for a builder that has not started to exit and sends it from its execution address, unless the data is already registered.
+    A new request of the same owner replaces its data (`processValidatorPqRegistrationRequest`, `processBuilderPqRegistrationRequest`, `Consensus/Transition/PqRegistrations.lean`).
+    [EIP-8483 at 430e1563](https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#validators-without-compounding-withdrawal-credentials) still accepts only `0x02`; EthLib follows the later consensus rule, and `SOUNDNESS.md` records the difference.
+    The vectors in `tests/consensus/heze_pq_registration/` come from consensus-specs master at bfc0d92d6.
+  - From Heze, `initiateValidatorExit` and a consolidation remove the registration of the validator, and `initiateBuilderExit` removes the registration of the builder key (`removeValidatorPqRegistration`, `removeBuilderPqRegistration`).
+  - The parent payload runs the two lists after the builder exits, checks their counts against the presets, and counts them in `ExecutionRequests.isEmpty` and `ExecutionRequests.count`.
+    A full parent of a slot before the Heze fork epoch commits to Gloas requests: its requests must hold no PQ registration, which fails with the new error `preForkParentPqRegistrations` (code 90), and their root is that of their Gloas form (`parentRequestsRoot`, `ExecutionRequests.toGloas`).
+  - The gossip limits of a payload's requests check the two counts from Heze, and the operation exports gain `validator_pq_registration_request` and `builder_pq_registration_request` from Heze.
+  - Statements that change: `initiateValidatorExit_ok` runs the exit queue on the state without the registration, `initiateBuilderExit_eq_ok_iff` and `processBuilderExitRequest_builders` allow the registrations of builders to change, `processBuilderExitRequest_eq`, a copy of `processBuilderExitRequest_builders`, is removed, `applyParentExecutionPayload_ok` and `processParentExecutionPayload_ok` give the run of the registrations and the two lists of registrations of the final state, `processParentExecutionPayload_counts` and `checkExecutionRequestsLimits_eq_accept` gain the two counts, `ConsolidationRun.result` removes the registration of the source, and `RegistryWrites` gains the registrations of validators.
+  - New facts: the two requests write only their list of registrations.
+    `PqRegistrationsDistinct` says that the registered keys and the owners are distinct, and the requests of a payload keep it (`processParentPqRegistrations_distinct`), as do the two removals (`removeValidatorPqRegistration_nodup`, `removeBuilderPqRegistration_nodup`).
+    `parentRequestsRoot_of_before` and `parentRequestsRoot_of_not_before` state the root of the requests for a full parent before and after the fork.
+  - The containers `ValidatorPQRegistrationRequest`, `ValidatorPQRegistration`, `BuilderPQRegistrationRequest` and `BuilderPQRegistration` are new from Heze, with their progressive lists.
+  - `ExecutionRequests` gains `validator_pq_registrations` and `builder_pq_registrations` from Heze, so it has seven fields there, and `BeaconState` gains the two lists of registrations at places 46 and 47, counting from zero, of 48.
+    `upgradeToHeze` starts both lists empty.
+  - The constants `VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE` (`0x05`) and `BUILDER_PQ_REGISTRATION_REQUEST_TYPE` (`0x06`) and the presets `MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD` and `MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD` (both 1024) are new.
+  - `getExecutionRequests` and `getExecutionRequestsList` read and write the two new request types from Heze.
+  - `BeaconState.fieldPlace_hegota` and `BeaconState.getGeneralizedIndex_hegota` now range over the fields of Gloas that Heze keeps, and `getGeneralizedIndex_hegota` takes the hypothesis that the field is a field of Gloas.
+  - The vendored Heze `ssz_static` cases of `ExecutionRequests`, `NewPayloadRequest`, `ExecutionPayloadEnvelope` and `SignedExecutionPayloadEnvelope` are removed, since they lack the two new lists.
+
+- In Lean, a rooted fork-chosen list can encode its elements by a codec that its type names, not only by the codec of their type.
+  The structure is now `RootedForkListWith switch fork α codec limit`, and `RootedForkList switch fork α limit` is the abbreviation that takes the codec of `α`.
+  Its operations and lemmas take the codec as an implicit argument, so a list keeps the codec of its type.
+  A caller that matched on `RootedForkList.mk` now matches on `RootedForkListWith.mk`.
+  - `LawfulSszProjection` (`Serialization/Proofs/Ssz/Typed/Class.lean`) holds every law of `LawfulSszType` but one.
+    A value need not read back from its untyped value, since that value may omit a part of it.
+    Every lawful type is one, and `LawfulSszType.ofProjection` adds the missing law.
+    `LawfulSszFieldsProjection` does the same for the fields of a container.
+  - The root, byte and decoding lemmas that need no read back (`serialize_eq`, `hashTreeRoot_eq`, `hashTreeRoot_total`, `serialize_deserialize` and others) now take `LawfulSszProjection`.
+    `deserialize_serialize_of` reads back the bytes of a value that reads back from its untyped value.
+    `LawfulSszType.decode_cases` is now `LawfulSszProjection.decode_cases`, and `LawfulSszFields.roots_total` is now `LawfulSszFieldsProjection.roots_total`.
+  - Containers, progressive and fork-chosen containers, fork-chosen lists and rooted fork-chosen lists are lawful projections when their parts are (`LawfulSszProjection.container`, `LawfulSszProjection.progressiveContainer`, `LawfulSszProjection.forkContainer`, and instances for the lists).
+
+- In Lean and Python, the fork Hegotá no longer has the fork-choice enforced inclusion lists of EIP-7805.
+  consensus-specs moved EIP-7805 out of Heze into an optional feature on 2026-12-04 ([consensus-specs#5927](https://github.com/ethereum/consensus-specs/pull/5927)), and EthLib specifies forks only, so both layers drop it.
+  Heze now has the bid, the topics and the req/resp protocols of Gloas.
+  - In Python, `consensus.inclusion_list_satisfaction` and `engine.get_inclusion_list` are removed.
+    `consensus.get_execution_payload_bid` and `consensus.get_self_built_execution_payload_bid` lose the argument `inclusion_list_bits`, and `consensus.reqresp_is_valid_response` loses the argument `committee`.
+  - The containers `InclusionList`, `SignedInclusionList`, `InclusionListBits` and `InclusionListCommittee` are removed, with the store of inclusion lists, the committee and its domain `DOMAIN_INCLUSION_LIST_COMMITTEE`.
+    The presets `INCLUSION_LIST_COMMITTEE_SIZE`, `MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE` and `MAX_SIGNED_INCLUSION_LIST_SIZE` are removed.
+    The configurations `INCLUSION_LIST_DUE_BPS`, `MAX_REQUEST_INCLUSION_LIST`, `MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS` and `MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST` are removed.
+  - `ExecutionPayloadBid` loses the field `inclusion_list_bits`, so it has the same twelve fields at Gloas and Heze, and `upgradeBidToHeze` copies the Gloas bid field by field.
+    `Parameters.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE` is removed: the gossip limit of a bid is `preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE` at every fork from Gloas.
+    The gossip check of a bid no longer ignores a bid for its inclusion bits.
+  - The `inclusion_list` gossip topic and the `inclusion_lists_by_indices` protocol are removed.
+  - The fork choice store loses `inclusionLists` and `payloadInclusionListSatisfaction`.
+    `onInclusionList`, `checkInclusionList`, `recordEnvelope`, `recordPayloadInclusionListSatisfaction`, `isPayloadInclusionListSatisfied`, `recordValidatedInclusionListSatisfaction`, `OptimisticStore.onValidatedPayload` and `BlockSources.inclusionListSatisfied` are removed, with the `inclusionList` steps of the reachable store and of the network model.
+  - `onExecutionPayloadEnvelope` no longer returns early at Heze for a payload that the store holds, so it acts as at Gloas.
+    Its theorems `Store.onExecutionPayloadEnvelope_ok`, `_of_ok`, `_of_unknown`, `_of_data_error`, `_of_invalid`, `_changes`, `_verified` and `_isPayloadVerified_iff` lose the hypothesis `fresh`, and `_changes` now says that only the map of payload envelopes changes.
+    The theorems of `shouldExtendPayload` lose the hypothesis `satisfied`.
+  - `Execution.blocks_of_partiallySynchronous_of_anchorSlot` is renamed back to `Execution.blocks_of_partiallySynchronous`.
+    It, `Execution.payloadVerified_of_partiallySynchronous` and `VoteAt.validatePayloadVote_or_collision` lose the hypothesis `anchorSlot`, which only the inclusion lists needed.
+    `Store.Reachable.payloadInclusionListSatisfaction_isSome` and `getForkchoiceStore_heze` are removed.
+  - `ForkChoiceError` loses its nine inclusion list errors and `payloadNotOptimistic`, which only the inclusion lists raised.
+    Their codes 43 to 52 are retired and not reused, and code 53 keeps its meaning.
+  - `getSignedInclusionList`, `getPayloadInclusionListTransactions`, `getBidInclusionListBits` and `isBidInclusionListInclusive` are removed.
+    `getExecutionPayloadBid` and `getSelfBuiltExecutionPayloadBid` lose the argument of the inclusion list bits.
+    The payload attributes of a Heze proposer carry no inclusion list, and `prepareExecutionPayloadGloas_eq_ok` loses that conjunct.
+  - In the Engine API, `engine_newPayloadV6`, `engine_forkchoiceUpdatedV5`, `PayloadAttributesV5`, `PayloadStatusV2` and `engine_getInclusionListV1` are removed, since the Bogotá document of execution-apis defines only these methods of EIP-7805.
+    EthLib defines versions 1 to 5 of `engine_newPayload` and versions 1 to 4 of `engine_forkchoiceUpdated`.
+    `exists_acceptsFork_iff` and `exists_attributesTakeFork_iff` now end before Hegotá: some version takes a fork exactly when the fork is from Paris to Glamsterdam.
+    No version takes a payload or attributes of Hegotá yet, so Heze calls no version of `engine_newPayload` (`newPayloadVersion .hegota = 0`).
+    `PayloadAttributes` loses `inclusionListTransactions`, `attributesForkAt` maps Hegotá to the structure of Glamsterdam, and the input of a payload ID loses its inclusion list part.
+  - The Heze vectors of consensus-specs v1.7.0-beta.5 encode the bid of EIP-7805.
+    So the vendored Heze cases that hold a state, a block, a body or a bid are removed, with the `ssz_static` Heze cases of those containers and of `InclusionList` and `SignedInclusionList`.
+    Heze vector coverage returns with the next release of consensus-specs.
+  - Migration: drop the inclusion list arguments and calls, and any handling of the codes 43 to 52 of `ForkChoiceError`.
+
+- In Lean and Python, the fork timeline ends at PQ, after Hegotá: the post-quantum upgrade of the consensus layer, whose signatures EIP-8530 specifies.
+  - `Fork.pq` is the last case of `Fork`, with the name `pq`, and `Fork.last` is now `pq`.
+  - The configuration holds `PQ_FORK_VERSION` and `PQ_FORK_EPOCH`: `0xe0000000` on mainnet, `0xe0000001` on minimal, both at the far future epoch.
+  - The fork at an epoch, the fork digest, the spec map and the fork schedule of the Beacon API read them, and Heze now has PQ as its next fork.
+  - The upgrade to PQ is not yet specified, so a state of Heze fails at the first slot of PQ.
+  - The exports of the rules of a fork reject `pq` as not yet specified.
+  - The fork at an epoch is Heze only before the first epoch of PQ, and a configuration has its forks in order only when Heze starts at or before PQ.
+  - `BeaconApi.forksBeforeHeze` is renamed `forksBeforePq`, and it now holds Hegotá.
+  - The fork at an epoch is Gloas only before the first epochs of Heze and PQ (`forkAtEpoch_eq_glamsterdam_iff`).
+  - The digest epochs hold the first epoch of PQ: `forkEpochs_mem_digestEpochs` gains a conjunct, `length_digestEpochs_le` bounds them by ten plus the blob schedule, and `forkAtEpoch_nextDigestEpoch` and `nextForkVersion_of_nextDigestEpoch` also exclude that epoch.
+  - The light client theorems that read the schedule (`forkAtEpoch_started`, `stateForkAtSlot_gindices` and the bootstrap theorems) also assume that Heze starts at or before PQ.
+  - `RunConditions` gains `beforePq`: a run ends before the first epoch of PQ, whose upgrade is not yet specified.
+
 - In Lean, the batch checks of KZG openings and of cells read the Miller lines of their two fixed G2 points instead of computing them on each call ([#2479](https://github.com/ethereum/EthLib/issues/2479)).
   Every check returns the same value, and every theorem keeps its statement.
   - `Kzg.TrustedSetup` has three new fields of lines: `negSLines`, `cellSLines` and `negOneLines`.
@@ -5210,7 +7206,8 @@ Not yet released.
   `processSyncCommitteeContributions` gives the sync aggregate with no bit set and the point at infinity as its signature.
   In Python, `get_aggregate_signature` and `compute_on_chain_aggregate` return `None` at that point.
   In Lean, `fastAggregateVerify_getAggregateSignature`, `honestAttestation_exists_ok` and `honestSlotAggregate_exists_ok` assume that the honest signatures do not aggregate to that point, with the new `Signatures.Apart` (`Cryptography/Proofs/Bls/SignaturesCorrect.lean`).
-  The fields `committeeKeys` and `slotKeys` of `ProposalConditions` (`Consensus/Proofs/LivenessBlock.lean`) assume the same of the honest signatures of each vote, at every fork for a committee; `sum_ne_zero_of_apart` derives the former sums of keys from them.
+  The fields `committeeKeys` and `slotKeys` of `ProposalConditions` (`Consensus/Proofs/LivenessBlock.lean`) assume the same for the honest signatures of each vote: `committeeKeys` before PQ and `slotKeys` from Electra until PQ.
+  `sum_ne_zero_of_apart` derives the former sums of keys from these conditions.
   `constructAggregate_spec`, `computeOnChainAggregate_spec`, `committeeBits_computeOnChainAggregate`, `processSyncCommitteeContributions_spec`, `exists_constructAggregate_eq_error_iff` and `exists_constructAggregateOfSingleAttestations_eq_error_iff` take or give the new forms; `computeOnChainAggregate_eq_ok_none` is new.
   `aggregateAttestation_internal_iff_faults_of_lt_electra`, `aggregateAttestation_internal_iff_faults_of_electra` and `produceSyncCommitteeContribution_internal_iff` gain the fault at infinity.
 

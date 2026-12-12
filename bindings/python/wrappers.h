@@ -360,6 +360,7 @@ PyObject* py_secp256k1_ecdh                               (PyObject* self, PyObj
 PyObject* py_secp256k1_address                            (PyObject* self, PyObject* args);
 
 PyObject* py_secp256r1_verify                             (PyObject* self, PyObject* args);
+PyObject* py_leansphincs_verify                           (PyObject* self, PyObject* args);
 
 
 PyObject* py_enr_from_text                                (PyObject* self, PyObject* args);
@@ -528,7 +529,6 @@ PyObject* py_consensus_get_eth1_vote (PyObject* self, PyObject* args);
 PyObject* py_consensus_is_execution_block (PyObject* self, PyObject* args);
 PyObject* py_consensus_is_optimistic_candidate_block (PyObject* self, PyObject* args);
 PyObject* py_consensus_is_optimistic_node (PyObject* self, PyObject* args);
-PyObject* py_consensus_inclusion_list_satisfaction (PyObject* self, PyObject* args);
 PyObject* py_consensus_latest_verified_ancestor (PyObject* self, PyObject* args);
 PyObject* py_consensus_on_valid_payload (PyObject* self, PyObject* args);
 PyObject* py_consensus_on_invalidated_payload (PyObject* self, PyObject* args);
@@ -796,7 +796,6 @@ PyObject* py_engine_read_get_blobs_result                (PyObject* self, PyObje
 PyObject* py_engine_exchange_transition_configuration     (PyObject* self, PyObject* args);
 PyObject* py_engine_exchange_capabilities                (PyObject* self, PyObject* args);
 PyObject* py_engine_get_client_version                   (PyObject* self, PyObject* args);
-PyObject* py_engine_get_inclusion_list                   (PyObject* self, PyObject* args);
 PyObject* py_engine_run_node                             (PyObject* self, PyObject* args);
 PyObject* py_engine_error_object                         (PyObject* self, PyObject* args);
 PyObject* py_engine_rewrite_params                       (PyObject* self, PyObject* args);
@@ -873,5 +872,14 @@ PyObject* py_quic_tls_client_start(PyObject* self, PyObject* args);
 PyObject* py_quic_tls_server_start(PyObject* self, PyObject* args);
 PyObject* py_quic_tls_client_step(PyObject* self, PyObject* args);
 PyObject* py_quic_tls_server_step(PyObject* self, PyObject* args);
+
+#ifdef ETHLIB_TEST_EXPORTS
+/* The module that only the tests use, in `test_exports.c`.
+ * The first runs the Lean initializers of its exports, before the end of initialization.
+ * The second adds the module to `sys.modules`, once the extension module exists.
+ * Each returns -1 with a Python exception set when it fails. */
+int test_exports_initialize(void);
+int test_exports_register(void);
+#endif
 
 #endif /* ETHCS_WRAPPERS_H */

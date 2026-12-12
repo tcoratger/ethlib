@@ -252,7 +252,7 @@ ACCOUNT_ANSWER = {
             EthWireError,
             2,
             "message data is not RLP of the expected shape",
-            lambda: network.check_pooled(69, b"\x80", b"\x80"),
+            lambda: network.check_pooled(69, "hegota", b"\x80", b"\x80"),
             id="eth-pooled",
         ),
         # No snap message has ID 99.
@@ -551,6 +551,48 @@ ACCOUNT_ANSWER = {
             lambda: chain.active_fork({**CONFIG, "depositContractAddress": "0x" + "zz" * 20}, 0, 0),
             id="chain-deposit-hex",
         ),
+        # The accounts of EIP-8253 are a list, not a number.
+        pytest.param(
+            ChainError,
+            0,
+            "config: zeroNonceStorageAccounts is not an array",
+            lambda: chain.active_fork({**CONFIG, "zeroNonceStorageAccounts": 5}, 0, 0),
+            id="chain-zero-nonce-type",
+        ),
+        # An account of EIP-8253 is an address, not a number.
+        pytest.param(
+            ChainError,
+            0,
+            "config: an address of zeroNonceStorageAccounts is not text",
+            lambda: chain.active_fork({**CONFIG, "zeroNonceStorageAccounts": [5]}, 0, 0),
+            id="chain-zero-nonce-text",
+        ),
+        # The address 00 has no 0x in front.
+        pytest.param(
+            ChainError,
+            0,
+            "config: an address of zeroNonceStorageAccounts does not start with 0x",
+            lambda: chain.active_fork({**CONFIG, "zeroNonceStorageAccounts": ["00"]}, 0, 0),
+            id="chain-zero-nonce-prefix",
+        ),
+        # The address 0x00 has 2 hex digits, not 40.
+        pytest.param(
+            ChainError,
+            0,
+            "config: an address of zeroNonceStorageAccounts is not forty hex digits",
+            lambda: chain.active_fork({**CONFIG, "zeroNonceStorageAccounts": ["0x00"]}, 0, 0),
+            id="chain-zero-nonce-digits",
+        ),
+        # The digit z is not hex.
+        pytest.param(
+            ChainError,
+            0,
+            "config: an address of zeroNonceStorageAccounts is not hex",
+            lambda: chain.active_fork(
+                {**CONFIG, "zeroNonceStorageAccounts": ["0x" + "zz" * 20]}, 0, 0
+            ),
+            id="chain-zero-nonce-hex",
+        ),
         # A chain ID of 2^64 does not fit in 64 bits.
         pytest.param(
             ChainError,
@@ -613,7 +655,9 @@ ACCOUNT_ANSWER = {
             EthWireError,
             303,
             "response is not PooledTransactions with the request ID of the request",
-            lambda: network.check_pooled(69, rlp.encode([b"\x01", []]), rlp.encode([b"\x02", []])),
+            lambda: network.check_pooled(
+                69, "hegota", rlp.encode([b"\x01", []]), rlp.encode([b"\x02", []])
+            ),
             id="eth-pool",
         ),
         # One receipt comes for a block with no transaction.
@@ -1799,22 +1843,6 @@ ACCOUNT_ANSWER = {
                 "EL", "n", "v", bytes(4), "engine_getClientVersionV1", []
             ),
             id="engine-client-params",
-        ),
-        # Only engine_getInclusionListV1 is accepted.
-        pytest.param(
-            EngineError,
-            0,
-            "no method engine_nope",
-            lambda: engine.get_inclusion_list([], "engine_nope", []),
-            id="engine-inclusion-method",
-        ),
-        # engine_getInclusionListV1 takes no parameter, not two.
-        pytest.param(
-            EngineError,
-            32602,
-            'engine error: EthLib.Engine.EngineError.invalidParams "params: got 2, expected 0"',
-            lambda: engine.get_inclusion_list([], "engine_getInclusionListV1", [1, 2]),
-            id="engine-inclusion-params",
         ),
         # A terminal total difficulty is below 2^256.
         pytest.param(

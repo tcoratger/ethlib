@@ -299,6 +299,9 @@
 #define DOC_secp256r1_verify \
   "Whether `(r, s)` is a valid signature on the hash integer `e` under the public key `q`."
 
+#define DOC_leansphincs_verify \
+  "leanSPHINCS verification of a signature of a message under a public key, as EIP-8141 sizes it."
+
 #define DOC_enr_from_text \
   "The record of a text form."
 
@@ -639,7 +642,7 @@
   "None when a proposer accepts a signed bid, or the name of the rule that refuses it."
 
 #define DOC_consensus_is_eligible_for_bid_gloas \
-  "From Gloas: whether a builder serves a request for a bid."
+  "From Gloas to Heze: whether a builder serves a request for a bid."
 
 #define DOC_consensus_validate_bid \
   "From Gloas: None when a proposer accepts a fetched bid, or the name of the rule that refuses it."
@@ -654,13 +657,13 @@
   "The status of a request that submits a full signed beacon block: 202 when valid, else 400."
 
 #define DOC_consensus_verify_builder_request_auth_signature \
-  "Whether a proposer key signed a Gloas request authentication given in SSZ."
+  "From Gloas to Heze: whether a proposer key signed a request authentication given in SSZ."
 
 #define DOC_consensus_builder_request_auth_failures \
-  "From Gloas: the failed checks of a request for a bid, by name, in order."
+  "From Gloas to Heze: the failed checks of a request for a bid, by name, in order."
 
 #define DOC_consensus_builder_preferences_failures \
-  "From Gloas: the failed checks of a request that submits preferences, by name, in order."
+  "From Gloas to Heze: the failed checks of a request that submits preferences, in order."
 
 #define DOC_consensus_default_auth_data \
   "The default data that a proposer and a builder agree, from the builder's URL."
@@ -714,7 +717,7 @@
   "The state after a block operation of a handler of the vectors, as SSZ bytes."
 
 #define DOC_consensus_process_epoch \
-  "The state after one step of the epoch transition of a handler of the vectors, as SSZ bytes."
+  "The state after the epoch transition, or one step of it named by a handler, as SSZ bytes."
 
 #define DOC_consensus_rewards_deltas \
   "The rewards and the penalties of each validator for one kind of vote, as SSZ bytes."
@@ -872,9 +875,6 @@
 #define DOC_consensus_is_optimistic_node \
   "From Bellatrix: whether a node is optimistic, after a run of fork choice steps."
 
-#define DOC_consensus_inclusion_list_satisfaction \
-  "From Heze: the answers on the inclusion lists after a run of fork choice steps."
-
 #define DOC_consensus_is_optimistic_restricted_domain \
   "Whether an optimistic validator may not sign under a domain type of 4 bytes."
 
@@ -936,7 +936,7 @@
   "Whether a new update, given as bytes, ranks above an old one for a forced update."
 
 #define DOC_consensus_genesis_block \
-  "The genesis block of a state, given as bytes, with a signature of zero bytes."
+  "The genesis block of a state, given as bytes, with a signature of all zero bytes."
 
 #define DOC_consensus_create_light_client_bootstrap \
   "The bootstrap that a full node serves for a block, from the block and its post state."
@@ -1044,7 +1044,7 @@
   "The payload of a gossip message at the fork of its topic's digest, with that fork and the topic."
 
 #define DOC_consensus_compute_subnet_for_attestation \
-  "The subnet of an attestation, from the committees per slot, its slot and its committee index."
+  "The subnet of an attestation at a fork, from the committees per slot, its slot and its index."
 
 #define DOC_consensus_compute_subnet_for_blob_sidecar \
   "From Deneb to Electra: the subnet of a blob sidecar, its blob index modulo the number of subnets."
@@ -1557,10 +1557,10 @@
   "The trace of one transaction in the lines of EIP-3155: one per step, then the summary."
 
 #define DOC_tx_network_check \
-  "Check the network form of a blob transaction at the named fork."
+  "Check the network form of a transaction with blobs at the named fork."
 
 #define DOC_tx_elided_check \
-  "Check the network form of a blob transaction with its blobs elided, as eth/72 sends it."
+  "Check the network form of a transaction with blobs, its blobs elided, as eth/72 sends it."
 
 #define DOC_rlpx_make_auth \
   "The packet `auth` from the initiator to the recipient's public key."
@@ -1685,9 +1685,6 @@
 #define DOC_engine_run_node \
   "The responses to a script of Engine API requests, from a node that knows one block."
 
-#define DOC_engine_get_inclusion_list \
-  "The answer to an `engine_getInclusionListV1` request, from the candidates of the node."
-
 #define DOC_engine_exchange_capabilities \
   "The answer to an `engine_exchangeCapabilities` request: the methods that EthLib defines."
 
@@ -1704,7 +1701,7 @@
   "From Bellatrix to Fulu: the forkchoice update of a proposer, as the value of its JSON."
 
 #define DOC_engine_prepare_execution_payload_gloas \
-  "From Gloas: the forkchoice update of a proposer, as the value of its JSON."
+  "From Gloas to PQ: the forkchoice update of a proposer, as the value of its JSON."
 
 #define DOC_engine_payload_attributes_event \
   "From Bellatrix to Fulu: the event of the payload attributes of a proposer."
@@ -1713,7 +1710,7 @@
   "Gloas: the event of the payload attributes of a proposer."
 
 #define DOC_engine_finalized_execution_block_hash \
-  "From Bellatrix: the 32 bytes of the finalized block hash of a store."
+  "From Bellatrix to PQ: the 32 bytes of the finalized block hash of a store."
 
 #define DOC_rpc_read_param \
   "Read a parameter of the execution JSON-RPC API under the schema of the given name."
