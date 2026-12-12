@@ -17,7 +17,7 @@ from .test_data_column import replacements
 FILES = Path(__file__).resolve().parents[4] / "tests" / "consensus" / "epoch_processing"
 
 # The forks at which EthLib runs each handler.
-HANDLERS = {
+HANDLERS: dict[str, tuple[str, ...]] = {
     "justification_and_finalization": (
         "phase0",
         "altair",
@@ -72,6 +72,7 @@ HANDLERS = {
         "gloas",
         "heze",
     ),
+    # Heze removes the reset of the deposit votes.
     "eth1_data_reset": (
         "phase0",
         "altair",
@@ -151,8 +152,8 @@ MINIMAL_ONLY = {"sync_committee_updates"}
 
 # The release archives that hold the cases.
 ARCHIVES = {
-    "minimal": "consensus-specs/v1.7.0-beta.5/minimal",
-    "mainnet": "consensus-specs/v1.7.0-beta.5/mainnet",
+    "minimal": "consensus-specs/v1.7.0-beta.6/minimal",
+    "mainnet": "consensus-specs/v1.7.0-beta.6/mainnet",
 }
 
 

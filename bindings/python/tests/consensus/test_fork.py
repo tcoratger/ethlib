@@ -21,8 +21,8 @@ UPGRADES = ("altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas
 
 # The release archives that hold the cases.
 ARCHIVES = {
-    "minimal": "consensus-specs/v1.7.0-beta.5/minimal",
-    "mainnet": "consensus-specs/v1.7.0-beta.5/mainnet",
+    "minimal": "consensus-specs/v1.7.0-beta.6/minimal",
+    "mainnet": "consensus-specs/v1.7.0-beta.6/mainnet",
 }
 
 
@@ -122,8 +122,9 @@ def test_undecodable_state():
 
 
 def test_heze_upgrades_with_an_unset_start_index():
-    case = FILES / "minimal/heze/fork/fork/pyspec_tests/fork_base_state"
-    pre = snappy.decompress((case / "pre.ssz_snappy").read_bytes())
+    # The Gloas state after the upgrade case of Gloas, since the release has no Heze case to read.
+    case = FILES / "minimal/gloas/fork/fork/pyspec_tests/fork_base_state"
+    pre = snappy.decompress((case / "post.ssz_snappy").read_bytes())
     preset = consensus.preset("minimal")
     # The fixed fields and offsets of the Gloas state that come before eth1_deposit_index.
     roots = preset["SLOTS_PER_HISTORICAL_ROOT"]

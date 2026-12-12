@@ -71,7 +71,7 @@ def test_every_group_has_a_runner_or_a_plan() -> None:
 # A mainnet fork choice or optimistic sync case holds an anchor state of that size too.
 # The mainnet archive has no reorg, withholding or deposit reorg case.
 # It has merge blocks only at Bellatrix.
-# At Gloas and Heze it has no proposer head, filtered tree or proposer boost case either.
+# At Gloas it has no proposer head, filtered tree or proposer boost case either.
 # A mainnet gossip case holds an anchor state of a few hundred kilobytes too.
 # The custody cases of Gloas and Heze repeat those of Fulu.
 # Only the fork name in their manifest differs, so only the Fulu cases are vendored.

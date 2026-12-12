@@ -54,18 +54,6 @@ REPLACED = (
     "MAX_ATTESTATIONS",
 )
 
-# The size bounds of gossip messages that the pinned release still lists.
-# Later the list types of those messages took their limits, and the bounds were removed.
-# EthLib follows the later rule, so it holds none of them.
-REMOVED_AFTER_PIN = frozenset(
-    {
-        "MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE",
-        "MAX_ATTESTER_SLASHING_SIZE",
-        "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE",
-        "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE",
-    }
-)
-
 # A suffixed preset value that is a new value, not a replacement.
 # From Electra, it is the largest effective balance of a compounding validator.
 # MIN_ACTIVATION_BALANCE takes the other role of MAX_EFFECTIVE_BALANCE.
@@ -73,7 +61,7 @@ NEW_WITH_SUFFIX = {"MAX_EFFECTIVE_BALANCE_ELECTRA"}
 
 # Configuration values that EthLib does not hold in the configuration.
 # The gossip message ID defines the two message domains as constants.
-# The rest belong to the feature forks of EIP-8198 and EIP-8321, which no fork schedules.
+# The rest belong to the feature forks of EIP-8198 and EIP-7805, which no fork schedules.
 NOT_IN_CONFIG = {
     "MESSAGE_DOMAIN_INVALID_SNAPPY",
     "MESSAGE_DOMAIN_VALID_SNAPPY",
@@ -81,8 +69,58 @@ NOT_IN_CONFIG = {
     "EIP8198_FORK_EPOCH",
     "SLOT_DURATION_MS_EIP8198",
     "MIN_BLOB_DATA_RETENTION_MS",
-    "EIP8321_FORK_VERSION",
-    "EIP8321_FORK_EPOCH",
+    "EIP7805_FORK_VERSION",
+    "EIP7805_FORK_EPOCH",
+    "INCLUSION_LIST_DUE_BPS",
+    "MAX_REQUEST_INCLUSION_LIST",
+    "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS",
+    "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST",
+}
+
+# Configuration values of PQ, which the files of the pinned release do not hold yet.
+# The epoch is the far future epoch, so PQ is not scheduled.
+# Mainnet and minimal share these values; they differ in the fork version and the committee cap.
+_PQ_CONFIG_SHARED: dict[str, JsonValue] = {
+    "PQ_FORK_EPOCH": "18446744073709551615",
+    "UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY": "16384",
+    "AGGREGATION_CUTOFF_BPS": "4000",
+    "AGGREGATE_DUE_BPS_PQ": "6000",
+    "AGGREGATOR_DELAY_BPS": "500",
+    "X_COMMITTEE_COUNTS": [],
+    "ATTESTATION_SUBNET_COUNT_PQ": "16",
+    "SUBNETS_PER_NODE_PQ": "1",
+}
+PQ_CONFIG: dict[str, dict[str, JsonValue]] = {
+    "mainnet": _PQ_CONFIG_SHARED
+    | {"PQ_FORK_VERSION": "0xe0000000", "X_MAX_COMMITTEE_COUNT_PER_SLOT": "16"},
+    "minimal": _PQ_CONFIG_SHARED
+    | {"PQ_FORK_VERSION": "0xe0000001", "X_MAX_COMMITTEE_COUNT_PER_SLOT": "4"},
+}
+
+# Preset values of PQ, which the pinned release does not hold yet either.
+_PQ_PRESET_SHARED: dict[str, JsonValue] = {
+    "MIN_ATTESTATION_INCLUSION_DELAY_PQ": "2",
+    "MAX_STARK_PROOF_SIZE": "1048576",
+    "MAX_ATTESTATIONS_PQ": "16",
+    "MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD": "64",
+    "MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD": "4",
+    "MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD": "16",
+}
+PQ_PRESET: dict[str, dict[str, JsonValue]] = {
+    "mainnet": _PQ_PRESET_SHARED
+    | {
+        "MAX_COMMITTEES_PER_SLOT_PQ": "16",
+        "PTC_SIZE_PQ": "32",
+        "PREREGISTRATIONS_LIMIT": "524288",
+        "PREREGISTRATION_EXPIRY_EPOCHS": "8192",
+    },
+    "minimal": _PQ_PRESET_SHARED
+    | {
+        "MAX_COMMITTEES_PER_SLOT_PQ": "4",
+        "PTC_SIZE_PQ": "8",
+        "PREREGISTRATIONS_LIMIT": "64",
+        "PREREGISTRATION_EXPIRY_EPOCHS": "8",
+    },
 }
 
 
@@ -105,18 +143,7 @@ def _canonical(value):
 
 
 def _preset_files(name: str) -> dict[str, dict[str, JsonValue]]:
-    files = {fork: _load(f"presets/{name}/{fork}.yaml") for fork in FORKS}
-    return {
-        fork: {key: value for key, value in values.items() if key not in REMOVED_AFTER_PIN}
-        for fork, values in files.items()
-    }
-
-
-def test_removed_values_are_in_the_pinned_files() -> None:
-    """Each value dropped after the pin is in a pinned preset, so the list names no stale key."""
-    for name in PRESETS:
-        pinned = {key for fork in FORKS for key in _load(f"presets/{name}/{fork}.yaml")}
-        assert pinned >= REMOVED_AFTER_PIN
+    return {fork: _load(f"presets/{name}/{fork}.yaml") for fork in FORKS}
 
 
 def test_files_match_their_digests() -> None:
@@ -137,7 +164,15 @@ def test_preset(name: str) -> None:
     expected = {}
     for values in _preset_files(name).values():
         expected.update(values)
+    expected.update(PQ_PRESET[name])
     assert consensus.preset(name) == _canonical(expected)
+
+
+@pytest.mark.parametrize("name", PRESETS)
+def test_ptc_size_pq_fits_the_heze_committee(name: str) -> None:
+    # The upgrade to PQ keeps a prefix of each fixed-width Heze committee, so it needs this bound.
+    preset = consensus.preset(name)
+    assert preset["PTC_SIZE_PQ"] <= preset["PTC_SIZE"]
 
 
 @pytest.mark.parametrize("name", PRESETS)
@@ -161,7 +196,8 @@ def test_parameters(name: str, fork: str) -> None:
         # Before the fork that adds a value, the value of that fork stands in.
         first = next(name for name in FORKS if key in files[name])
         expected[key] = files[first][key]
-        for earlier in FORKS[FORKS.index(first) + 1 : FORKS.index(TIMELINE[fork]) + 1]:
+        later = FORKS[FORKS.index(first) + 1 :]
+        for earlier in (f for f in later if FORKS.index(f) <= FORKS.index(TIMELINE[fork])):
             replacement = f"{key}_{earlier.upper()}"
             if replacement in files[earlier]:
                 expected[key] = files[earlier][replacement]
@@ -173,6 +209,7 @@ def test_config(name: str) -> None:
     source = _load(f"configs/{name}.yaml")
     assert NOT_IN_CONFIG <= set(source)
     expected = {key: value for key, value in source.items() if key not in NOT_IN_CONFIG}
+    expected.update(PQ_CONFIG[name])
     assert consensus.config(name) == _canonical(expected)
 
 
@@ -318,4 +355,40 @@ def test_gas_limit_schedule_invalid(replacements: dict[str, object]) -> None:
     """A gas limit schedule that breaks a rule of Gloas fails with code 0."""
     with raises(SszError, GAS_RULES) as error:
         consensus.compute_fork_digest("mainnet", bytes(32), FULU, replacements)
+    assert error.value.code == 0
+
+
+# PQ: an enabled rotation needs X_MAX_COMMITTEE_COUNT_PER_SLOT of at least 1.
+# Each listed count is from 1 up to that most, which implies it; with no counts, 0 passes.
+
+COMMITTEE_RULES = (
+    "configuration: committee counts need distinct powers of two, each at most "
+    "X_MAX_COMMITTEE_COUNT_PER_SLOT, itself at most MAX_COMMITTEES_PER_SLOT_PQ"
+)
+
+
+def test_committee_counts_empty_with_no_most() -> None:
+    """With no committee counts, a most of 0 committees in a slot is read."""
+    replacements = {"X_MAX_COMMITTEE_COUNT_PER_SLOT": 0, "X_COMMITTEE_COUNTS": []}
+    expected = consensus.compute_fork_digest("mainnet", bytes(32), 0)
+    assert consensus.compute_fork_digest("mainnet", bytes(32), 0, replacements) == expected
+
+
+@pytest.mark.parametrize(
+    ("most", "counts"),
+    [
+        pytest.param(0, [1], id="no-most-one-count"),
+        pytest.param(0, [2, 1], id="no-most-two-counts"),
+        pytest.param(2, [4], id="count-above-most"),
+        pytest.param(17, [], id="most-above-committee-bits"),
+        pytest.param(16, [3], id="not-power-of-two"),
+        pytest.param(16, [2, 2], id="repeated-count"),
+        pytest.param(16, [0], id="zero-count"),
+    ],
+)
+def test_committee_counts_invalid(most: int, counts: list[int]) -> None:
+    """Committee counts that break a rule of PQ fail with code 0."""
+    replacements = {"X_MAX_COMMITTEE_COUNT_PER_SLOT": most, "X_COMMITTEE_COUNTS": counts}
+    with raises(SszError, COMMITTEE_RULES) as error:
+        consensus.compute_fork_digest("mainnet", bytes(32), 0, replacements)
     assert error.value.code == 0

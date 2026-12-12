@@ -13,6 +13,9 @@ FORKS = {
     "heze": "hegota",
 }
 
+# The forks of the vectors, by their names in the source, with PQ from the pq branch of the source.
+CASE_FORKS = {**FORKS, "pq": "pq"}
+
 # Each container that EthLib defines, with the first fork at which EthLib holds it.
 # It also gives the first fork at which EthLib does not hold it.
 # At that fork, the fork drops it, or EthLib does not hold its form yet.
@@ -85,6 +88,10 @@ CONTAINERS = {
     "BuilderPendingWithdrawal": ("gloas", None),
     "BuilderDepositRequest": ("gloas", None),
     "BuilderExitRequest": ("gloas", None),
+    "ValidatorPQRegistrationRequest": ("heze", None),
+    "ValidatorPQRegistration": ("heze", None),
+    "BuilderPQRegistrationRequest": ("heze", None),
+    "BuilderPQRegistration": ("heze", None),
     "PayloadAttestationData": ("gloas", None),
     "PayloadAttestationMessage": ("gloas", None),
     "PayloadAttestation": ("gloas", None),
@@ -96,6 +103,11 @@ CONTAINERS = {
     "SignedExecutionPayloadEnvelope": ("gloas", None),
     "ProposerPreferences": ("gloas", None),
     "SignedProposerPreferences": ("gloas", None),
-    "InclusionList": ("heze", None),
-    "SignedInclusionList": ("heze", None),
 }
+
+
+def case_forks(container: str) -> tuple[str, ...]:
+    """The forks, as consensus-specs names them, whose cases of a container EthLib runs."""
+    first, dropped = CONTAINERS[container]
+    forks = tuple(FORKS)
+    return forks[forks.index(first) : len(forks) if dropped is None else forks.index(dropped)]

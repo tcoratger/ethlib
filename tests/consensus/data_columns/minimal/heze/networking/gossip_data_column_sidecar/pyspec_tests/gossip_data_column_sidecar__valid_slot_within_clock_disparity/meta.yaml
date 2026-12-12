@@ -1,10 +1,10 @@
 topic: data_column_sidecar
 blocks:
 - {block: 
-    block_0xa571ebd8a51f50fcb998488a43db9fecd4c5b65d7b09ed1e3df653db2b61df2a}
+    block_0xc4e41ef2cdc3ed7ab4f31f2d53e0c0aa1357ef1a278d29cba9d387a2333ea6d7}
 - {block: 
-    block_0x671eedae9562ec6f6d5a6b00c3197c2a6d01ba6c430a5a34f48abaf3b8cd5a51}
+    block_0x43a7075eb12ffcc1904266d9f54774c48e5e84bae2e7913839c995988bfd0bdb}
 messages:
 - {subnet_id: 0, current_time_ms: 5500, message: 
-    data_column_sidecar_0x8a08b7f7479b204811f723925ff9513754725b4b4ab1809fa72c5a4f4d232de8,
+    data_column_sidecar_0xf1318a2244d3f10325530f7f26dc011e4917a6e79a20b4370267a8685bf03f6f,
   expected: valid}

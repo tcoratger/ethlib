@@ -17,7 +17,7 @@ A pinned directory without its `SHA256SUMS` is an error, so deleting the file ca
 Each upstream repository has one pinned commit, recorded in [`tests/sources.toml`](../sources.toml).
 A `SHA256SUMS` starts with one `# Source:` line for each source of its cases, and `sha256sum -c` skips these lines.
 
-The `kzg/` cases and the `eth_*` cases of `bls/` come from the general test archive of consensus-specs `v1.7.0-alpha.12`.
+The `kzg/` cases and 20 of the 21 `eth_*` cases of `bls/` come from the general test archive of consensus-specs `v1.7.0-alpha.12`.
 They match the cases in its `general.tar.gz` byte for byte, and that archive has sha256 `329f3cf58927df2614ecafbce78eb3c5258a13e8731d2f410bb31d8e4a5b9eaf`.
 That release came out before consensus-specs#5398, which removed the KZG specification and its generators from consensus-specs and pointed to this repository.
 At that release, the reference tests replace ten public KZG functions of the specification with an external KZG library.
@@ -31,8 +31,9 @@ Its `tests/` directory holds the same 344 cases, byte for byte.
 They are its copies of the cases of consensus-specs runs from `v1.5.0-alpha.9` to `v1.6.0-beta.0`.
 Those runs used the specification's own KZG functions, with an external library only for the elliptic-curve arithmetic.
 That library is pinned in [`setup.py`](https://github.com/ethereum/consensus-specs/blob/v1.5.0-alpha.9/setup.py#L579) at `v1.5.0-alpha.9` and in [`pyproject.toml`](https://github.com/ethereum/consensus-specs/blob/v1.6.0-beta.0/pyproject.toml#L24) at `v1.6.0-beta.0`.
-The `eth_*` cases of `bls/` are pinned to consensus-specs `v1.7.0-beta.5`, at commit `36888ee87b0faa6ad7804b017a0184e8e6e6a1c6`.
-Its `general.tar.gz` holds the same 20 cases, byte for byte, and has sha256 `c4f395f71f606c28093500e32067990e430cc73a2277be6f3bf5090adcce3f67`.
+The `eth_*` cases of `bls/` are pinned to consensus-specs `v1.7.0-beta.6`, at commit `dbc6c68e3607c217009fcec8ef56db3461978ff7`.
+Its `general.tar.gz` holds all 21 cases byte for byte, and has sha256 `3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02`.
+One of them, `eth_fast_aggregate_verify_infinity_aggregate_pubkey`, is not in `v1.7.0-alpha.12`.
 Only the path of a case differs from upstream:
 
 ```text
@@ -71,6 +72,21 @@ Each operation's `format.md` says which set its cases come from.
 
 The `secp256r1/` cases come from the Wycheproof set `ecdsa_secp256r1_sha256_p1363_test.json`, at the same commit.
 Their outputs are Wycheproof's, and they keep its licence in `secp256r1/LICENSE`.
+
+## leanSPHINCS
+
+The `verify/` cases of `leansphincs/` come from `leanEthereum/leanVM`, at commit `7784c66c30b7dd8e06423058190a7cb4f73511ef`, the commit of leanVM that `lakefile.lean` pins.
+They are the 26 verification cases under `crates/lean_sphincs/tests/lean_sphincs/ethlib/verify/` there, byte for byte, and their digests match leanVM's `SHA256SUMS`.
+Three verify, nineteen are rejected signatures, and four have an input of the wrong length.
+An earlier EthLib computed them, before leanSPHINCS moved to leanVM, and the file `COMMIT` next to them in leanVM names that EthLib commit.
+Their verdicts are EthLib's, but the bytes of `verify_valid_known_answer`, and of the `zeroed` cases built from it, come from an independent implementation, as `verify/format.md` says.
+EIP-8141 names leanVM's `lean_sphincs` crate as the definition of leanSPHINCS, and `crates/lean_sphincs` is the same at the leanVM commit that it names and at this one.
+leanVM checks them against its own implementation.
+`bindings/python/tests/leansphincs/test_verify.py` reads them through the bindings, which run leanVM's verification.
+
+The case under `sign/` is no copy.
+leanVM's Python bindings, built from that commit, signed the signature hash of a frame transaction, as `sign/format.md` says.
+`bindings/python/tests/rpc/test_proof_frames.py` runs it as a proof in a block.
 
 ## SHA-256
 

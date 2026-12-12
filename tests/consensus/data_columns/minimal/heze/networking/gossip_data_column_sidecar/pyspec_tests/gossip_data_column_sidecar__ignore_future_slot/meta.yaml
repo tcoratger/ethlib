@@ -1,8 +1,8 @@
 topic: data_column_sidecar
 blocks:
 - {block: 
-    block_0xa571ebd8a51f50fcb998488a43db9fecd4c5b65d7b09ed1e3df653db2b61df2a}
+    block_0xc4e41ef2cdc3ed7ab4f31f2d53e0c0aa1357ef1a278d29cba9d387a2333ea6d7}
 messages:
 - {subnet_id: 0, current_time_ms: 5499, message: 
-    data_column_sidecar_0xec520cd11adc8dd036eb625115a5d09b2921193efa5ec8561bfaca23e3f94fab,
+    data_column_sidecar_0xc89dfb92a8f26e3ab92566743f53f958c6fa09c9da9185e009268014c77b0d7b,
   expected: ignore, reason: sidecar is from a future slot}
