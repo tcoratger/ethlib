@@ -26,7 +26,7 @@ public section
 
 namespace EthLib.Execution.State.Exports
 
-open EthLib.Exports (ExportError Result UnreadArgument forkUpTo rejectArgument toResult)
+open EthLib.Exports (ExportError Result UnreadArgument executionForkOfName rejectArgument toResult)
 
 open EthLib.Base
 open EthLib.Execution.State
@@ -90,10 +90,14 @@ def ofInput (input : ByteArray) : Except StateInputError State := do
   let entries ← (items.mapM ofEntryItem).mapError .badAccount
   ofEntries entries
 
+/-- The state root of a state, with Keccak-256, or the code and message of its error. -/
+def rootHashOf (state : State) : Result Hash32 :=
+  toResult none ((stateRoot Cryptography.Hash.Keccak.keccak256 state).mapError
+    StateInputError.noRoot)
+
 /-- The 32-byte state root of a state, with Keccak-256, or the code and message of its error. -/
 def rootOf (state : State) : Result ByteArray := do
-  return ⟨(← toResult none ((stateRoot Cryptography.Hash.Keccak.keccak256 state).mapError
-    StateInputError.noRoot)).toArray⟩
+  return ⟨(← rootHashOf state).toArray⟩
 
 /-- The 32-byte state root, with Keccak-256, of the state that `input` encodes. -/
 @[export eth_state_root]
@@ -107,8 +111,8 @@ The block is decoded at the fork, which must be Shapella or later. -/
 def withdrawalsRootExport (fork input block : ByteArray) : Result ByteArray := do
   -- An unknown fork has code 0.
   --
-  -- So does Hegotá, which is not yet specified.
-  let fork ← forkUpTo .glamsterdam fork
+  -- So does PQ, which is not yet specified.
+  let fork ← executionForkOfName fork
   let pre ← toResult none (ofInput input)
   -- A block that does not decode has code 0.
   let b : Blocks.Block fork Item ← toResult none
@@ -140,7 +144,7 @@ From Paris on, a block pays no reward. -/
 def rewardsRootExport (forks input block : ByteArray) : Result ByteArray := do
   -- Forks of a chain that do not decode, or that break the order of the timeline, have code 0.
   --
-  -- So do an unknown fork and Hegotá.
+  -- So does an unknown fork.
   let config ← toResult none
     ((Blocks.Exports.chainOfForks forks).mapError fun (_, m) => UnreadArgument.mk m)
   let pre ← toResult none (ofInput input)

@@ -5,6 +5,8 @@ public import EthLib.Execution.Blocks.Ommers
 public import EthLib.Execution.Blocks.Rewards
 public import EthLib.Execution.Blocks.Roots
 public import EthLib.Execution.Blocks.SystemCall
+public import EthLib.Execution.Transactions.FrameInclusion
+public import EthLib.Execution.Transactions.FrameProcess
 
 /-!
 # `Blocks.Transition`
@@ -58,7 +60,9 @@ open EthLib.Cryptography.Hash.Keccak (keccak256)
 
 /-! ## The chain -/
 
-/-- The chain before a block: its configuration, its state and its recent blocks. -/
+/-- The chain before a block: its configuration, its state and its recent blocks.
+
+It also holds the checks of the protocol verifiers that the node runs on its blocks. -/
 structure BlockChain where
   /-- The configuration of the chain. -/
   config : ChainConfig
@@ -66,6 +70,8 @@ structure BlockChain where
   state : State
   /-- The recent blocks, oldest first, the last block last. -/
   recent : List RecentBlock
+  /-- The checks of the protocol verifiers, which by default reject every leanSPHINCS proof. -/
+  verifiers : ProofVerifiers := .rejectAll
 
 /-- The chain after a block that passes its transition.
 
@@ -82,6 +88,10 @@ def BlockChain.addBlock (chain : BlockChain) {fork : Fork} (block : Block fork T
   -- Only the last 255 recent blocks stay.
   { chain with state := post, recent := recent.drop (recent.length - 255) }
 
+/-- The fork of the last block of the chain, or none for a chain with no recent block. -/
+def BlockChain.parentFork (chain : BlockChain) : Option Fork :=
+  chain.recent.getLast?.map (·.fork)
+
 /-- The hashes of the blocks before a block, oldest first, from the recent blocks of its chain.
 
 They are the parent hash of each of the last 255 blocks, then the hash of the last block. -/
@@ -93,13 +103,36 @@ def recentHashes (recent : List RecentBlock) : Except BlockError (List Hash32) :
     let hash ← parent.header.hash.mapError .encoding
     return last.map (·.header.parentHash) ++ [hash]
 
+/-- The accounts whose nonce a block at `fork` sets to 1, after a parent at `parentFork`.
+
+At the first block of the provisional fork, they are the accounts that the chain `config` lists.
+
+At any other block, and at a block with no parent, there are none.
+
+[EIP-8253][eip-8253] sets this rule.
+
+[eip-8253]: https://github.com/ethereum/EIPs/blob/0cc66cb8a489925c5a56ff2df112cbcd1293c148/EIPS/eip-8253.md#state-transition
+-/
+def zeroNonceAccountsAt (config : ChainConfig) (fork : Fork) (parentFork : Option Fork) :
+    List Address :=
+  -- The fork block: the block is at the provisional fork or later, and its parent is before it.
+  if .provisional ≤ fork ∧ parentFork.any (· < .provisional) then config.zeroNonceStorageAccounts
+  else []
+
 /-- The block environment of a block at `fork`, on the chain with configuration `config`.
 
 `hashes` are the hashes of the blocks before it, oldest first.
 
-A simulation can set the base fee per blob gas. -/
+`parentFork` is the fork of its parent, or none for a block with no parent.
+
+A simulation can set the base fee per blob gas.
+
+`verifiers` are the checks of the protocol verifiers that the caller supplies.
+
+By default they reject every leanSPHINCS proof. -/
 def blockEnvironment {fork : Fork} (config : ChainConfig) (hashes : List Hash32)
-    (header : Header fork) (blobGasPrice : Option Nat := none) : BlockEnvironment fork where
+    (header : Header fork) (parentFork : Option Fork) (blobGasPrice : Option Nat := none)
+    (verifiers : ProofVerifiers := .rejectAll) : BlockEnvironment fork where
   chainId := config.chainId
   coinbase := header.coinbase
   number := header.number
@@ -116,6 +149,8 @@ def blockEnvironment {fork : Fork} (config : ChainConfig) (hashes : List Hash32)
   blobSchedule :=
     Fees.BlobBaseFee.chainBlobSchedule config fork header.number header.timestamp.toNat
   blobGasPrice
+  zeroNonceAccounts := zeroNonceAccountsAt config fork parentFork
+  verifiers
 
 /-! ## The body -/
 
@@ -211,6 +246,72 @@ def applyTransaction {fork : Fork} (env : BlockEnvironment fork) (index : Nat)
     Except BlockError (BodyOutput fork) :=
   applyTransactionWith .none env index before tx overrides
 
+/-- Run the frame transaction `tx`, the `index`-th of its block, after the transactions before it.
+
+It fails when the transaction cannot enter the block, or when it is invalid once its frames run.
+
+No observer sees it: the observers of a body watch transactions with one call. -/
+def applyFrameTransaction {fork : Fork} {N : Type → Type} [Monad N] [MonadExceptOf BlockError N]
+    (env : BlockEnvironment fork) (index : Nat) (before : BodyOutput fork)
+    (tx : FrameTransactions.FrameTransaction) (overrides : BodyOverrides := {}) :
+    N (BodyOutput fork) := do
+  -- The transaction must be able to enter the block.
+  let included ← liftExcept ((checkFrameInclusion env.chainId env before.gas
+    (.ofBlock before.block) tx).mapError (BlockError.invalidTransaction index))
+  -- Its frames run, then it settles its gas and pays its fees.
+  --
+  -- A failed `VERIFY` frame, a `SENDER` frame before approval, or no payer makes it invalid.
+  let out ← liftExcept ((processFrameTransaction fork env included.validation (included.env tx)
+    included.fees (baseFeeOf env) (blobGasPriceOf env) included.state
+    overrides.precompiles).mapError
+    fun
+      | .invalid reason =>
+        BlockError.invalidTransaction index (.transaction (.frameExecution reason))
+      | .aborted e => BlockError.aborted e)
+  -- The transaction runs at position `index + 1` of the block access list.
+  let body ←
+    liftExcept (((before.body.beginIndex (index + 1)).join out.state).mapError BlockError.state)
+  -- EIP-8141: the block counts the execution gas and the state gas of the settlement.
+  --
+  -- It counts the blob gas of the transaction too.
+  let gas := before.gas.add ⟨out.settlement.executionGas, out.settlement.stateGas,
+    Fees.BlobBaseFee.calculateTotalBlobGas (.frame tx)⟩
+  -- The receipts add up the gas that the payer paid.
+  let cumulativeGasUsed := before.cumulativeGasUsed + out.settlement.gasUsed
+  return { body, gas, cumulativeGasUsed
+           receipts := before.receipts ++ [(FrameTransactions.FRAME_TX_TYPE,
+             .frame included.since cumulativeGasUsed out.payer out.receipts)]
+           logs := before.logs ++ out.logs
+           -- The result has no output and no error of its own, since each frame has its status.
+           --
+           -- Its gas before the refund is its execution gas held to the floor, plus its state gas.
+           --
+           -- A simulation reports the logs of its frames.
+           results := before.results ++
+             [⟨.empty, out.settlement.executionGas + out.settlement.stateGas, none, out.logs⟩] }
+
+/-- Run the transaction `tx`, the `index`-th of its block, after the transactions before it.
+
+A frame transaction runs by the rules of EIP-8141, and any other by the rules of one call.
+
+It runs in the monad `N`, with the runs of the observer, which sees only the latter. -/
+def applyBodyTransactionWith {fork : Fork} {M N : Type → Type} [Monad N]
+    [MonadExceptOf BlockError N] (obs : BodyObserver M N fork) (env : BlockEnvironment fork)
+    (index : Nat) (before : BodyOutput fork) (tx : Transaction) (overrides : BodyOverrides := {}) :
+    N (BodyOutput fork) :=
+  match tx with
+  -- EIP-8141: a frame transaction has its own flow from its checks on.
+  | .frame tx => applyFrameTransaction env index before tx overrides
+  | tx => applyTransactionWith obs env index before tx overrides
+
+/-- Run the transaction `tx`, the `index`-th of its block, after the transactions before it.
+
+It is the run with no observer, in the monad of errors. -/
+def applyBodyTransaction {fork : Fork} (env : BlockEnvironment fork) (index : Nat)
+    (before : BodyOutput fork) (tx : Transaction) (overrides : BodyOverrides := {}) :
+    Except BlockError (BodyOutput fork) :=
+  applyBodyTransactionWith .none env index before tx overrides
+
 /-- Run the transactions of a block in order, from the body so far.
 
 It runs in the monad `N`, with the runs of the observer, which then sees each output. -/
@@ -218,7 +319,7 @@ def applyTransactionsWith {fork : Fork} {M N : Type → Type} [Monad N] [MonadEx
     (obs : BodyObserver M N fork) (env : BlockEnvironment fork) (body : BodyState)
     (transactions : List Transaction) (overrides : BodyOverrides := {}) : N (BodyOutput fork) :=
   transactions.zipIdx.foldlM
-    (fun before (tx, index) => applyTransactionWith obs env index before tx overrides)
+    (fun before (tx, index) => applyBodyTransactionWith obs env index before tx overrides)
     ⟨body, .zero, 0, [], [], []⟩
 
 /-- Run the transactions of a block in order, from the body so far.
@@ -521,16 +622,22 @@ The body reads none of the header fields that it gives: the roots, the gas count
 
 Nor does it read the requests hash and the block access list hash.
 
-So a builder can run it before it fills those fields. -/
+So a builder can run it before it fills those fields.
+
+The caller supplies the checks of the protocol verifiers, by default those of the chain. -/
 def runBodyWith {fork : Fork} {M N : Type → Type} [Monad M] [MonadExceptOf EvmError M]
     [Monad N] [MonadExceptOf BlockError N] (obs : BodyObserver M N fork) (chain : BlockChain)
     (block : Block fork Transaction) (overrides : BodyOverrides := {})
     (blobGasPrice : Option Nat := none)
-    (stateRootOf : BlockState → N Hash32 := wholeStateRoot) : N (BodyResult fork) := do
+    (stateRootOf : BlockState → N Hash32 := wholeStateRoot)
+    (verifiers : ProofVerifiers := chain.verifiers) : N (BodyResult fork) := do
   -- The body runs in the environment of its header and of the recent hashes of the chain.
   let hashes ← liftExcept (recentHashes chain.recent)
   -- A simulation sets its base fee per blob gas here.
-  let env := blockEnvironment chain.config hashes block.header blobGasPrice
+  --
+  -- The caller supplies the checks of the protocol verifiers.
+  let env := blockEnvironment chain.config hashes block.header chain.parentFork blobGasPrice
+    verifiers
   -- A simulation runs the body with its overrides.
   let output ← applyBodyWith obs chain.config env block ⟨chain.state, ∅, ∅, ∅, ∅⟩ overrides
   -- By default the state root commits to the whole state after the block.
@@ -550,7 +657,9 @@ The body reads none of the header fields that it gives: the roots, the gas count
 
 Nor does it read the requests hash and the block access list hash.
 
-So a builder can run it before it fills those fields. -/
+So a builder can run it before it fills those fields.
+
+The protocol verifiers are those of the chain. -/
 def runBody (chain : BlockChain) {fork : Fork} (block : Block fork Transaction)
     (overrides : BodyOverrides := {}) (blobGasPrice : Option Nat := none) :
     Except BlockError (BodyResult fork) :=
@@ -584,13 +693,12 @@ The header must match the state root that `stateRootOf` gives, by default that o
 
 A caller that gives another function must show that it gives the root of the whole state.
 
-From Hegotá it fails, since the rules of that fork are not yet specified here. -/
+The caller supplies the checks of the protocol verifiers, by default those of the chain. -/
 def stateTransitionWith {fork : Fork} {M N : Type → Type} [Monad M] [MonadExceptOf EvmError M]
     [Monad N] [MonadExceptOf BlockError N] (obs : BodyObserver M N fork) (chain : BlockChain)
     (block : Block fork Transaction) (checkSeal : Bool := true)
-    (stateRootOf : BlockState → N Hash32 := wholeStateRoot) : N (BodyResult fork) := do
-  -- No EIP fixes the rules of Hegotá yet.
-  if .hegota ≤ fork then throw (.aborted (.forkNotYetSpecified fork))
+    (stateRootOf : BlockState → N Hash32 := wholeStateRoot)
+    (verifiers : ProofVerifiers := chain.verifiers) : N (BodyResult fork) := do
   -- The fork of the block is the one that the chain activates at it.
   let active := chain.config.activeFork block.header.number block.header.timestamp.toNat
   unless active = some fork do throw (.wrongFork active fork)
@@ -601,7 +709,7 @@ def stateTransitionWith {fork : Fork} {M N : Type → Type} [Monad M] [MonadExce
   -- Then its body runs on the state after the parent, and gives the roots.
   --
   -- The state root comes from the given function, by default from the whole state.
-  let result ← runBodyWith obs chain block (stateRootOf := stateRootOf)
+  let result ← runBodyWith obs chain block (stateRootOf := stateRootOf) (verifiers := verifiers)
   -- Last, the block must agree with what the body gave.
   --
   -- The checks of the header against the output, in order.
@@ -616,7 +724,7 @@ The fork of the block must be the active fork of the chain at its number and its
 
 With `checkSeal` off, the proof of work is left out, as for chains that run without one.
 
-From Hegotá it fails, since the rules of that fork are not yet specified here. -/
+The protocol verifiers are those of the chain. -/
 def stateTransition (chain : BlockChain) {fork : Fork} (block : Block fork Transaction)
     (checkSeal : Bool := true) : Except BlockError State :=
   -- The changes of the block apply to the state of the chain.

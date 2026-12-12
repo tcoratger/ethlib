@@ -42,6 +42,8 @@ def stackWords (op : Op) (immediate : UInt8) : Option (Nat × Nat) :=
   | .selfbalance | .basefee | .blobbasefee | .slotnum | .pc | .msize | .gas | .push _ =>
     some (0, 1)
   | .pop | .jump | .selfdestruct => some (1, 0)
+  -- EIP-7851 gives SETSELFDELEGATE one word in, the delegate, and none out: it ends the frame.
+  | .setselfdelegate => some (1, 0)
   | .mstore | .mstore8 | .sstore | .jumpi | .tstore | .«return» | .revert => some (2, 0)
   | .calldatacopy | .codecopy | .returndatacopy | .mcopy => some (3, 0)
   | .extcodecopy => some (4, 0)
@@ -64,6 +66,18 @@ def stackWords (op : Op) (immediate : UInt8) : Option (Nat × Nat) :=
   | .swapn => (decodeSingle immediate).map fun n => (n + 1, n + 1)
   -- EIP-8024: EXCHANGE exchanges the items `n` and `m` below the top, with `n < m`.
   | .exchange => (decodePair immediate).map fun (_, m) => (m + 1, m + 1)
+  -- EIP-8141: APPROVE takes a range of memory and a scope, as RETURN takes a range.
+  | .approve => some (3, 0)
+  | .txparam => some (1, 1)
+  -- FRAMEDATALOAD takes an offset and a frame index, FRAMEPARAM an index and a key.
+  | .framedataload | .frameparam => some (2, 1)
+  -- HASCLAIM takes a verifier, a key and a message.
+  | .hasclaim => some (3, 1)
+  -- EIP-7906: TXTRACE takes a key and an index, EVENTDATACOPY an index and three copy words.
+  | .txtrace => some (2, 1)
+  | .eventdatacopy => some (4, 0)
+  -- FRAMEDATACOPY takes the three words of CALLDATACOPY and an index.
+  | .framedatacopy => some (4, 0)
 
 /-- A price that each run of the opcode pays at the fork, whatever its operands, accesses and state.
 
@@ -116,6 +130,8 @@ def constantGas (fork : Fork) (op : Op) : Nat :=
   | .codecopy => OPCODE_CODECOPY_BASE
   | .gasprice => OPCODE_GASPRICE
   | .extcodesize | .extcodecopy => externalBaseCost fork false
+  -- EIP-7851: `SETSELFDELEGATE_ACCESS_GAS` for each attempt, and the write on top.
+  | .setselfdelegate => SETSELFDELEGATE_ACCESS_GAS
   | .returndatasize => OPCODE_RETURNDATASIZE
   | .returndatacopy => OPCODE_RETURNDATACOPY_BASE
   | .extcodehash => extcodehashCost fork false
@@ -166,6 +182,17 @@ def constantGas (fork : Fork) (op : Op) : Nat :=
   | .call | .callcode | .delegatecall | .staticcall => callBaseCost fork false
   -- A cold or a new beneficiary is dynamic.
   | .selfdestruct => (gasSchedule fork).OPCODE_SELFDESTRUCT_BASE
+  -- EIP-8141: APPROVE pays only for the growth of memory, as RETURN does.
+  | .approve => 0
+  | .txparam => OPCODE_TXPARAM
+  | .framedataload => OPCODE_FRAMEDATALOAD
+  | .frameparam => OPCODE_FRAMEPARAM
+  | .hasclaim => OPCODE_HASCLAIM
+  -- A copy pays its words and the growth of memory on top.
+  | .framedatacopy => OPCODE_FRAMEDATACOPY_BASE
+  -- EIP-7906.
+  | .txtrace => OPCODE_TXTRACE
+  | .eventdatacopy => OPCODE_EVENTDATACOPY_BASE
 
 end Op
 

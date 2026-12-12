@@ -94,7 +94,9 @@ def incorporateChild (fork : Fork) (caller child : Evm fork Meter) : Evm fork Me
         --
         -- The child started from the caller's sets, so its sets hold both.
         accessedAddresses := child.substate.accessedAddresses
-        accessedStorageKeys := child.substate.accessedStorageKeys } }
+        accessedStorageKeys := child.substate.accessedStorageKeys
+        -- EIP-8141: the approval context and the records of the child stand once it succeeds.
+        frame := child.substate.frame } }
   else
     { caller with
       gas
@@ -116,7 +118,8 @@ theorem incorporateChild_eq (caller child : Evm fork Meter) :
               touchedAccounts := touchedOnSuccess fork caller child
               refundCounter := caller.substate.refundCounter + child.substate.refundCounter
               accessedAddresses := child.substate.accessedAddresses
-              accessedStorageKeys := child.substate.accessedStorageKeys }
+              accessedStorageKeys := child.substate.accessedStorageKeys
+              frame := child.substate.frame }
           else { caller.substate with touchedAccounts := touchedOnError fork caller child } } := by
   unfold incorporateChild
   split <;> simp_all

@@ -2,6 +2,7 @@ module
 
 public import EthLib.Base.Hash32
 public import EthLib.Cryptography.Hash.Keccak
+public import EthLib.Execution.FrameTransactions.Codec
 public import EthLib.Execution.Transactions.Types
 public import EthLib.Serialization.Rlp.Codec
 
@@ -225,6 +226,8 @@ def encodeTransaction : Transaction → Except RlpError ByteArray
   | .feeMarket tx => typedBytes 2 <$> Codec.encode tx
   | .blob tx => typedBytes 3 <$> Codec.encode tx
   | .setCode tx => typedBytes 4 <$> Codec.encode tx
+  -- EIP-8141: `0x06 · RLP(payload)` for a frame transaction.
+  | .frame tx => typedBytes FrameTransactions.FRAME_TX_TYPE <$> tx.encode
 
 /-- The item of a transaction in the body of a block.
 
@@ -235,15 +238,38 @@ def bodyItem : Transaction → Except RlpError Item
   -- And `(T_x) · RLP(L_T(T))` otherwise, as one byte string.
   | tx => .bytes <$> encodeTransaction tx
 
-/-- The typed transaction of type `type` that `payload` encodes.
+/-- Check that a frame transaction has a form that `fork` has.
+
+Before the provisional fork, `ASSERT` frames do not decode.
+
+Nonce keys decode at every fork, and the static rules reject them before the provisional fork. -/
+def checkFrameForm (fork : Fork) (tx : FrameTransactions.FrameTransaction) :
+    Except FrameTransactions.FrameDecodeError Unit := do
+  if fork < .provisional then
+    -- EIP-8141, Mode: modes 0 to 3, so the mode 4 of EIP-7906 does not decode.
+    if tx.frames.any (·.mode == .assert) then
+      throw (.unknownMode FrameTransactions.FrameMode.assert.code)
+
+/-- The frame transaction that `payload` encodes, in a form that `fork` has. -/
+def decodeFramePayload (fork : Fork) (payload : ByteArray) :
+    Except FrameTransactions.FrameDecodeError FrameTransactions.FrameTransaction := do
+  let tx ← FrameTransactions.FrameTransaction.decode payload
+  checkFrameForm fork tx
+  return tx
+
+/-- The typed transaction of type `type` that `payload` encodes, in a form that `fork` has.
 
 A type that no fork has holds no transaction. -/
-def decodePayload (type : UInt8) (payload : ByteArray) : Except TransactionError Transaction :=
+def decodePayload (fork : Fork) (type : UInt8) (payload : ByteArray) :
+    Except TransactionError Transaction :=
   -- The payload of type 1, 2, 3 or 4 is `RLP(L_T(T))` of EIP-2930, 1559, 4844 or 7702.
   if type = 1 then (.accessList <$> Codec.decode payload).mapError .decoding
   else if type = 2 then (.feeMarket <$> Codec.decode payload).mapError .decoding
   else if type = 3 then (.blob <$> Codec.decode payload).mapError .decoding
   else if type = 4 then (.setCode <$> Codec.decode payload).mapError .decoding
+  -- The payload of type 6 is the frame transaction of EIP-8141.
+  else if type = FrameTransactions.FRAME_TX_TYPE then
+    (.frame <$> decodeFramePayload fork payload).mapError .frameDecoding
   else .error (.unsupportedType type)
 
 /-- The transaction that `bytes` encodes at `fork`.
@@ -265,7 +291,7 @@ def decodeTransaction (fork : Fork) (bytes : ByteArray) : Except TransactionErro
       -- Else the first byte is the type, which the fork must have, and the rest is the payload.
       match typeFork first with
       | some since =>
-        if since ≤ fork then decodePayload first (bytes.extract 1 bytes.size)
+        if since ≤ fork then decodePayload fork first (bytes.extract 1 bytes.size)
         else .error (.unsupportedType first)
       | none => .error (.unsupportedType first)
   else .error .emptyTransaction
@@ -288,11 +314,61 @@ def decodeBodyTransaction (fork : Fork) : Item → Except TransactionError Trans
       else .error (.unsupportedType bytes[0])
     else .error .emptyTransaction
 
-/-- The hash of a transaction: the Keccak-256 hash of its bytes. -/
-def transactionHash (tx : Transaction) : Except RlpError Hash32 := do
+/-! ## The hashes of a frame transaction -/
+
+section FrameHashes
+
+open FrameTransactions
+
+/-- The item of a frame as the signature hash covers it.
+
+The proof of a proof frame gives way to its length. -/
+def elidedFrameItem (f : Frame) : Item :=
+  if f.mode = .proof then
+    -- EIP-8141, Signature Hash: the claim, then the length of the proof as an RLP integer.
+    let proof := f.data.extract PROOF_CLAIM_LENGTH f.data.size
+    let claim : Item := Codec.toItem (f.data.extract 0 PROOF_CLAIM_LENGTH)
+    f.itemWith (.list [claim, .scalar proof.size])
+  else f.toItem
+
+/-- The canonical signature hash of a frame transaction, with the proofs elided.
+
+It fails only when the transaction has no RLP encoding. -/
+def frameSignatureHash (tx : FrameTransaction) : Except RlpError Hash32 := do
+  -- EIP-8141, Signature Hash: `keccak256(0x06 || RLP(tx))`, each proof frame elided.
+  let payload ← EthLib.Serialization.Rlp.encode (tx.itemWith elidedFrameItem)
+  return Cryptography.Hash.Keccak.keccak256 (typedBytes FRAME_TX_TYPE payload)
+
+/-- The witness hash of a frame transaction: the hash of the digests of its proofs, in order. -/
+def frameWitnessHash (tx : FrameTransaction) : Hash32 :=
+  -- EIP-8141, Transaction Hash: one Keccak-256 digest per proof frame, duplicates included.
+  let digests := (tx.frames.filter (·.mode = .proof)).map fun f =>
+    Cryptography.Hash.Keccak.keccak256 (f.data.extract PROOF_CLAIM_LENGTH f.data.size)
+  Cryptography.Hash.Keccak.keccak256 (digests.foldl (fun acc d => acc ++ ⟨d.toArray⟩) .empty)
+
+/-- The identifying hash of a frame transaction: its signature hash bound to its witnesses.
+
+It fails only when the transaction has no RLP encoding. -/
+def frameTransactionHash (tx : FrameTransaction) : Except RlpError Hash32 := do
+  -- EIP-8141, Transaction Hash: Keccak-256 of the byte 0x06 followed by the RLP list of two hashes.
+  --
+  -- The list holds the signature hash, then the witness hash.
+  let item : Item := .list [Codec.toItem (← frameSignatureHash tx),
+    Codec.toItem (frameWitnessHash tx)]
+  return Cryptography.Hash.Keccak.keccak256
+    (typedBytes FRAME_TX_TYPE (← EthLib.Serialization.Rlp.encode item))
+
+end FrameHashes
+
+/-- The hash of a transaction: the Keccak-256 hash of its bytes.
+
+A frame transaction hashes its signature hash and the digests of its proofs instead. -/
+def transactionHash : Transaction → Except RlpError Hash32
+  -- EIP-8141, Transaction Hash: a frame transaction binds its signature hash to its proofs.
+  | .frame tx => frameTransactionHash tx
   -- The Keccak-256 hash of the bytes above, type byte included.
   --
   -- Neither EIP-2718 nor the Yellow Paper defines this hash.
-  return Cryptography.Hash.Keccak.keccak256 (← encodeTransaction tx)
+  | tx => Cryptography.Hash.Keccak.keccak256 <$> encodeTransaction tx
 
 end EthLib.Execution.Transactions
