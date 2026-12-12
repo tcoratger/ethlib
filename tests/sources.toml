@@ -42,6 +42,20 @@ directories = [
   "tests/cryptography/bls",
 ]
 
+# The pq branch of consensus-specs, which no release holds yet, beside the pinned release.
+# Its vectors are generated at its pinned commit.
+# tests/consensus/pq/README.md records the command.
+[repositories."ethereum/consensus-specs, branch pq"]
+commit = "901d0903e7f59fba1243f9ad3bd8e2d490560360"
+directories = ["tests/consensus/pq"]
+
+# The master branch of consensus-specs at the merge of pull request 5975, which no release holds.
+# Its Heze vectors of the validator PQ registration request were generated at that commit.
+# tests/consensus/heze_pq_registration/README.md records the command.
+[repositories."ethereum/consensus-specs, branch master"]
+commit = "bfc0d92d6f4e025a8c0e46269cee16bdf3ddd977"
+directories = ["tests/consensus/heze_pq_registration"]
+
 [repositories."ethereum/beacon-APIs"]
 commit = "64763d44e4ed09eef432c5b94d9688a444064b13"
 directories = ["tests/consensus/beacon_api"]
@@ -114,12 +128,19 @@ commit = "e1fd7a77bb0ca87fb4726fb1fd4f424f30a04db9"
 directories = ["bindings/python/tests/secp256k1/tiny_secp256k1"]
 
 [repositories."ethereum/EIPs"]
-commit = "edba685d7f9a99910c0b5bb5d8c99ffd58e9f56d"
+commit = "d44d2fd4d748a6b5620529e377349d865e9fc7f0"
 directories = [
+  "bindings/python/tests/chain/eip8253",
   "bindings/python/tests/consensus/deposit_tree",
+  "bindings/python/tests/eth/frame_hashes",
   "bindings/python/tests/precompile/eips",
   "bindings/python/tests/state/dao",
 ]
+
+# The EIP texts of the Hegotá execution rules that bindings/python/tests/transactions checks.
+# The commit holds EIP-7851, EIP-8141 and EIP-8151 as the Lean specification cites them.
+[repositories."ethereum/EIPs, Hegota rules"]
+commit = "4ac9c0fd0002975c199cfdecc49f9c025d036bd6"
 
 [repositories."ethereum/ERCs"]
 commit = "d2a890e9f118f2faf784d842fb9b8cc0c9645836"
@@ -196,6 +217,12 @@ commit = "9a1fbe8edadebea223f47102f1913b8026c23a1c"
 [repositories."libp2p/specs"]
 commit = "5f432e114507f910297e3c1093c0b9e0eed9a1f6"
 
+# The leanSPHINCS verification cases, byte for byte, at the commit of leanVM that the lakefile pins.
+# The leanSPHINCS signing case is a signature by its Python bindings, built at that commit.
+[repositories."leanEthereum/leanVM"]
+commit = "7784c66c30b7dd8e06423058190a7cb4f73511ef"
+directories = ["tests/cryptography/leansphincs"]
+
 # The gossip RPC tests build their frames from the protobuf encoding guide at this commit.
 [repositories."protocolbuffers/protocolbuffers.github.io"]
 commit = "7712b0c36f911534ef07b755900aa142efc39b9f"
@@ -246,6 +273,9 @@ url = "https://github.com/ethereum/execution-specs/releases/download/tests-heze-
 size = 1362887469
 sha256 = "dec34d67d34a0b51bfb0a2b82305aec9935188263d9b87fe386fa2f5dca91386"
 
+# Its frame transactions are superseded: they carry the signature list that EIP-8141 dropped before
+# its payload reserved the nonce keys, and EthLib decodes only the seven fields of EIPs d44d2fd4.
+# The hash vectors of the EIPs in bindings/python/tests/eth/frame_hashes cover that payload instead.
 [archives."execution-specs/tests-bogota-devnet@v2.0.0/fixtures"]
 repository = "ethereum/execution-specs"
 release = "tests-bogota-devnet@v2.0.0"
@@ -307,6 +337,7 @@ sha256 = "f8e44a31ebf0a6d0734dcb301b0716e2c77f3ae18ed0cab0870fbcc2ca55616f"
 
 # The pinned vector directories whose cases come from no repository, with their source.
 [other]
+"tests/consensus/deposit_pubkey" = "Locally chosen 48-byte deposit keys and their domain-tagged Keccak-256 digests"
 "tests/execution/sepolia" = "The Sepolia header with the TERMINAL_BLOCK_HASH of config.yaml, read from the chain"
 "tests/cryptography/keystore" = "Unicode Character Database 16.0.0, UnicodeData.txt and NormalizationTest.txt"
 "tests/cryptography/hash_to_curve" = "RFC 9380, Appendices J.10.1, K.1 and K.2"

@@ -12,7 +12,7 @@ from ethlib.errors import SszError
 from ethlib.networking import snappy
 from raising import raises
 
-from .containers import CONTAINERS, FORKS
+from .containers import CONTAINERS, FORKS, case_forks
 
 FILES = Path(__file__).resolve().parents[4] / "tests" / "consensus" / "ssz_static"
 
@@ -37,8 +37,18 @@ def test_digests():
         assert hashlib.sha256((FILES / name).read_bytes()).hexdigest() == digest, name
 
 
+# The containers of EIP-8483, which no release of consensus-specs has cases of yet.
+NEW_WITHOUT_CASES = {
+    "ValidatorPQRegistrationRequest",
+    "ValidatorPQRegistration",
+    "BuilderPQRegistrationRequest",
+    "BuilderPQRegistration",
+}
+
+
 def test_every_case_is_a_known_container():
-    assert {container for _, _, container, _ in _cases()} == set(CONTAINERS)
+    found = {container for _, _, container, _ in _cases()}
+    assert found == set(CONTAINERS) - NEW_WITHOUT_CASES
 
 
 @pytest.mark.parametrize(
@@ -71,10 +81,8 @@ def test_no_container_outside_its_forks(container):
 
 def test_every_fork_of_a_container_has_cases():
     found = {(fork, container) for _, fork, container, _ in _cases()}
-    forks = list(FORKS)
-    for container, (first, dropped) in CONTAINERS.items():
-        end = len(forks) if dropped is None else forks.index(dropped)
-        for fork in forks[forks.index(first) : end]:
+    for container in CONTAINERS:
+        for fork in case_forks(container):
             assert (fork, container) in found, (fork, container)
 
 
@@ -125,6 +133,25 @@ def test_unknown_container():
         consensus.ssz_static("minimal", "fusaka", "NoSuchContainer", b"")
 
 
+@pytest.mark.parametrize(
+    "container, size",
+    [("ValidatorPQRegistrationRequest", 132), ("BuilderPQRegistrationRequest", 100)],
+)
+def test_pq_registration_request_size(container, size):
+    # EIP-8483 gives each request the fixed size of the record of its predeploy contract.
+    _, encoded = consensus.ssz_static("minimal", "hegota", container, bytes(size))
+    assert encoded == bytes(size)
+    with raises(SszError, f"input rejected: EthLib.Serialization.Ssz.Err.scope {size} {size - 1}"):
+        consensus.ssz_static("minimal", "hegota", container, bytes(size - 1))
+
+
+@pytest.mark.parametrize("container", ["InclusionList", "SignedInclusionList"])
+def test_no_inclusion_list_at_hegota(container):
+    # Heze does not hold the inclusion lists of EIP-7805.
+    with raises(SszError, f"no container {container} at hegota"):
+        consensus.ssz_static("minimal", "hegota", container, b"")
+
+
 # The release archives that hold every case, one for each preset.
 ARCHIVES = {
     "minimal": "consensus-specs/v1.7.0-beta.5/minimal",
@@ -133,13 +160,8 @@ ARCHIVES = {
 
 
 def _within(container: str, fork: str) -> bool:
-    """Whether a container that EthLib defines exists at a fork."""
-    if container not in CONTAINERS:
-        return False
-    first, dropped = CONTAINERS[container]
-    forks = list(FORKS)
-    end = len(forks) if dropped is None else forks.index(dropped)
-    return forks.index(first) <= forks.index(fork) < end
+    """Whether EthLib runs the cases of a container at a fork."""
+    return container in CONTAINERS and fork in case_forks(container)
 
 
 def _archive_cases() -> list[pytest.ParameterSet]:

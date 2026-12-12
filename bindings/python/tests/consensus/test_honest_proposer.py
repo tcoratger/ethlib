@@ -528,7 +528,6 @@ VALID_CASES = [
     ("capella", "activate_and_partial_withdrawal_max_effective_balance"),
     ("deneb", "activate_and_partial_withdrawal_max_effective_balance"),
     ("gloas", "missed_payload_next_block_with_withdrawals_satisfying_payload"),
-    ("heze", "empty_block_transition"),
 ]
 
 
@@ -568,6 +567,32 @@ def test_execution_requests_of_builders():
     entries = [b"\x02" + CONSOLIDATION, b"\x03" + BUILDER_DEPOSIT, b"\x04" + BUILDER_EXIT]
     got = consensus.get_execution_requests("mainnet", "glamsterdam", entries)
     assert got == requests_bytes([b"", b"", CONSOLIDATION, BUILDER_DEPOSIT, BUILDER_EXIT])
+
+
+# From Heze a validator and a builder PQ registration follow, with their types 5 and 6.
+VALIDATOR_PQ_REGISTRATION = bytes([6]) * 20 + bytes([7]) * 48 + bytes([8]) * 64
+BUILDER_PQ_REGISTRATION = bytes([9]) * 20 + bytes([10]) * 48 + bytes([11]) * 32
+
+
+def test_execution_requests_of_pq_registrations():
+    entries = [
+        b"\x04" + BUILDER_EXIT,
+        b"\x05" + VALIDATOR_PQ_REGISTRATION,
+        b"\x06" + BUILDER_PQ_REGISTRATION * 2,
+    ]
+    got = consensus.get_execution_requests("mainnet", "hegota", entries)
+    lists = [b"", b"", b"", b"", BUILDER_EXIT, VALIDATOR_PQ_REGISTRATION]
+    assert got == requests_bytes([*lists, BUILDER_PQ_REGISTRATION * 2])
+
+
+@pytest.mark.parametrize(
+    "entry", [b"\x05" + VALIDATOR_PQ_REGISTRATION, b"\x06" + BUILDER_PQ_REGISTRATION]
+)
+def test_no_pq_registrations_before_heze(entry: bytes):
+    # Before Heze, types 5 and 6 name no request.
+    message = f"a request of {len(entry)} bytes has no type byte that names a request"
+    with raises(ProposerError, message):
+        consensus.get_execution_requests("mainnet", "glamsterdam", [entry])
 
 
 def test_no_builder_requests_before_gloas():

@@ -30,7 +30,6 @@ GLOAS = [
     "payload_attestation_message",
     "proposer_preferences",
 ]
-HEZE = ["inclusion_list"]
 
 
 def _blobs(count: int) -> list[str]:
@@ -47,7 +46,17 @@ EXPECTED = {
     "fusaka": PHASE0 + ALTAIR + CAPELLA + [f"data_column_sidecar_{i}" for i in range(128)],
 }
 EXPECTED["glamsterdam"] = EXPECTED["fusaka"] + GLOAS
-EXPECTED["hegota"] = EXPECTED["glamsterdam"] + HEZE
+EXPECTED["hegota"] = EXPECTED["glamsterdam"]
+# PQ has 16 attestation subnets, and removes exits, sync committees and changes of credentials.
+EXPECTED["pq"] = [
+    "beacon_block",
+    "beacon_aggregate_and_proof",
+    *[f"beacon_attestation_{i}" for i in range(16)],
+    "proposer_slashing",
+    "attester_slashing",
+    *[f"data_column_sidecar_{i}" for i in range(128)],
+    *GLOAS,
+]
 
 
 @pytest.mark.parametrize("name", ["mainnet", "minimal"])

@@ -76,6 +76,8 @@ ACCESSOR: dict[str, Kind] = {
     "invalidPubkeys": AssertionError,
     "wrongSource": AssertionError,
     "sameSlotIndexNotZero": AssertionError,
+    "aggregationSlotOutOfRange": AssertionError,
+    "aggregationIndexOutOfRange": IndexError,
 }
 
 TRANSITION: dict[str, Kind] = {
@@ -175,6 +177,9 @@ TRANSITION: dict[str, Kind] = {
     "wrongPayloadBlockHash": AssertionError,
     "wrongPayloadRequestsRoot": AssertionError,
     "wrongPayloadSlot": AssertionError,
+    "preForkParentPqRegistrations": AssertionError,
+    "invalidStarkProof": AssertionError,
+    "preForkParentPqRequests": AssertionError,
 }
 
 # The constructor of each code of a fork choice error, and its exception.
@@ -234,20 +239,18 @@ FORK_CHOICE: dict[int, tuple[str, Kind]] = {
     40: ("notInPtc", AssertionError),
     41: ("ptcVoteNotCurrent", AssertionError),
     42: ("invalidPayloadAttestation", AssertionError),
-    43: ("unknownInclusionListSatisfaction", AssertionError),
-    44: ("futureInclusionList", AssertionError),
-    45: ("inclusionListTooOld", AssertionError),
-    46: ("invalidInclusionListSize", AssertionError),
-    47: ("emptyInclusionListTransaction", AssertionError),
-    48: ("dependentBlockTooLate", AssertionError),
-    49: ("notPossibleDependentBlock", AssertionError),
-    50: ("notInInclusionListCommittee", AssertionError),
-    51: ("invalidInclusionListSignature", AssertionError),
-    # The source has no check that a payload is optimistic.
-    52: ("payloadNotOptimistic", None),
     # The source never fails there: it returns 0 when the discount reaches its bound.
     # That bound is in phase0/fast-confirmation.md line 599.
     53: ("supportDiscountAboveMaximum", None),
+    54: ("shufflingMismatch", AssertionError),
+    # A list index past the votes of the block.
+    # In a store that the handlers build, each vote has one entry per committee position.
+    55: ("ptcPositionOutOfRange", IndexError),
+    # EthLib's handlers keep the blocks and states of one fork per store.
+    # So no case of the source reaches these errors.
+    56: ("blockOfOtherFork", None),
+    57: ("blockStateOfOtherFork", None),
+    # Codes 58 to 60 are retired: checkpoint states, payloads and votes are read at their own fork.
 }
 
 # The table of each error type whose constructors a message names.

@@ -54,6 +54,9 @@ CHACHAPOLY_KEY_SIZE: Final[int]
 CHACHAPOLY_NONCE_SIZE: Final[int]
 CHACHAPOLY_TAG_SIZE: Final[int]
 CHACHA20_BLOCK_SIZE: Final[int]
+LEANSPHINCS_PUBLIC_KEY_LEN: Final[int]
+LEANSPHINCS_MESSAGE_LEN: Final[int]
+LEANSPHINCS_SIGNATURE_LEN: Final[int]
 
 
 def eth_aggregate_pubkeys(pubkeys: Sequence[bytes], /) -> bytes:
@@ -446,6 +449,10 @@ def secp256k1_address(private_key: bytes, /) -> bytes:
 
 def secp256r1_verify(public_key: bytes, msg_hash: bytes, signature: bytes, /) -> bool:
     """Whether `(r, s)` is a valid signature on the hash integer `e` under the public key `q`."""
+    ...
+
+def leansphincs_verify(public_key: bytes, message: bytes, signature: bytes, /) -> bool:
+    """leanSPHINCS verification of a signature of a message under a public key, by leanVM."""
     ...
 
 def enr_from_text(text: str, /) -> bytes:
@@ -901,7 +908,7 @@ def consensus_process_bid(name: str, fork: str, config: dict[str, Any] | None, s
     ...
 
 def consensus_is_eligible_for_bid_gloas(name: str, fork: str, anchor_state: bytes, anchor_block: bytes, steps: list[ForkChoiceStep] | tuple[ForkChoiceStep, ...], verify: bool, state: bytes, preferences: list[bytes] | tuple[bytes, ...], slot: int, parent_hash: bytes, parent_root: bytes, pubkey: bytes, /) -> bool:
-    """From Gloas: whether a builder serves a request for a bid."""
+    """From Gloas to Heze: whether a builder serves a request for a bid."""
     ...
 
 def consensus_validate_bid(name: str, fork: str, anchor_state: bytes, anchor_block: bytes, steps: list[ForkChoiceStep] | tuple[ForkChoiceStep, ...], verify: bool, config: dict[str, Any] | None, state: bytes, parent_hash: bytes, preferences: list[bytes] | tuple[bytes, ...], parent_gas_limit: int, parent_requests: bytes, signed: bytes, /) -> str | None:
@@ -921,15 +928,15 @@ def consensus_submit_signed_block_status(name: str, fork: str, state: bytes, sig
     ...
 
 def consensus_verify_builder_request_auth_signature(name: str, fork: str, config: dict[str, Any] | None, pubkey: bytes, data: bytes, /) -> bool:
-    """Whether a proposer key signed a Gloas request authentication given in SSZ."""
+    """From Gloas to Heze: whether a proposer key signed a request authentication given in SSZ."""
     ...
 
 def consensus_builder_request_auth_failures(name: str, fork: str, config: dict[str, Any] | None, agreed: bytes, path_slot: int, pubkey: bytes, version_header: str | None, data: bytes, /) -> list[str]:
-    """From Gloas: the failed checks of a request for a bid, by name, in order."""
+    """From Gloas to Heze: the failed checks of a request for a bid, by name, in order."""
     ...
 
 def consensus_builder_preferences_failures(name: str, fork: str, config: dict[str, Any] | None, agreed: bytes, current_slot: int, state: bytes | None, pubkey: bytes, version_header: str | None, data: bytes, /) -> list[str]:
-    """From Gloas: the failed checks of a request that submits preferences, by name, in order."""
+    """From Gloas to Heze: the failed checks of a request that submits preferences, in order."""
     ...
 
 def consensus_default_auth_data(url: str, /) -> bytes:
@@ -1001,7 +1008,7 @@ def consensus_process_operation(name: str, fork: str, handler: str, pre: bytes, 
     ...
 
 def consensus_process_epoch(name: str, fork: str, handler: str, pre: bytes, config: dict[str, Any] | None, /) -> bytes:
-    """The state after one step of the epoch transition of a handler of the vectors, as SSZ bytes."""
+    """The state after the epoch transition, or one step of it named by a handler, as SSZ bytes."""
     ...
 
 def consensus_rewards_deltas(name: str, fork: str, component: str, pre: bytes, config: dict[str, Any] | None, /) -> bytes:
@@ -1212,10 +1219,6 @@ def consensus_is_optimistic_node(name: str, fork: str, anchor_state: bytes, anch
     """From Bellatrix: whether a node is optimistic, after a run of fork choice steps."""
     ...
 
-def consensus_inclusion_list_satisfaction(name: str, fork: str, anchor_state: bytes, anchor_block: bytes, steps: list[ForkChoiceStep] | tuple[ForkChoiceStep, ...], verify: bool, config: dict[str, Any] | None, validation_status: int, satisfied: bool, validated_root: bytes | None, roots: list[bytes] | tuple[bytes, ...], /) -> list[bool | None]:
-    """From Heze: the answers on the inclusion lists after a run of fork choice steps."""
-    ...
-
 def consensus_is_optimistic_restricted_domain(domain_type: bytes, /) -> bool:
     """Whether an optimistic validator may not sign under a domain type of 4 bytes."""
     ...
@@ -1244,11 +1247,11 @@ def consensus_get_execution_requests(name: str, fork: str, requests: Sequence[by
     """From Electra: the requests of an execution block, as SSZ bytes."""
     ...
 
-def consensus_get_execution_payload_bid(name: str, fork: str, state: bytes, payload: bytes, requests: bytes, commitments: bytes, fee_recipient: bytes, inclusion_list_bits: bytes, slot: int, builder_index: int, value: int, /) -> bytes:
+def consensus_get_execution_payload_bid(name: str, fork: str, state: bytes, payload: bytes, requests: bytes, commitments: bytes, fee_recipient: bytes, slot: int, builder_index: int, value: int, /) -> bytes:
     """From Gloas: the bid of a builder for a payload that it built on a state, as SSZ bytes."""
     ...
 
-def consensus_get_self_built_execution_payload_bid(name: str, fork: str, state: bytes, payload: bytes, requests: bytes, commitments: bytes, fee_recipient: bytes, inclusion_list_bits: bytes, /) -> bytes:
+def consensus_get_self_built_execution_payload_bid(name: str, fork: str, state: bytes, payload: bytes, requests: bytes, commitments: bytes, fee_recipient: bytes, /) -> bytes:
     """From Gloas: the signed bid of a proposer that builds its own payload, as SSZ bytes."""
     ...
 
@@ -1297,7 +1300,7 @@ def consensus_is_better_update(name: str, fork: str, old_fork: str, config: dict
     ...
 
 def consensus_genesis_block(name: str, fork: str, state: bytes, /) -> bytes:
-    """The genesis block of a state, given as bytes, with a signature of zero bytes."""
+    """The genesis block of a state, given as bytes, with a signature of all zero bytes."""
     ...
 
 def consensus_create_light_client_bootstrap(name: str, fork: str, config: dict[str, Any] | None, state: bytes, block: bytes, /) -> bytes:
@@ -1428,7 +1431,7 @@ def consensus_reqresp_decode_chunk(name: str, config: dict[str, Any] | None, gen
     """One response chunk at the bounds of its fork, with that fork, the code, context and payload."""
     ...
 
-def consensus_reqresp_response_valid(name: str, config: dict[str, Any] | None, fork: str, protocol: str, request: bytes, items: list[tuple[int | bytes, ...]] | tuple[tuple[int | bytes, ...], ...], committee: list[int] | tuple[int, ...], genesis_validators_root: bytes | None, /) -> bool:
+def consensus_reqresp_response_valid(name: str, config: dict[str, Any] | None, fork: str, protocol: str, request: bytes, items: list[tuple[int | bytes, ...]] | tuple[tuple[int | bytes, ...], ...], genesis_validators_root: bytes | None, /) -> bool:
     """Whether a response is valid for its request, as a Boolean."""
     ...
 
@@ -1441,7 +1444,7 @@ def consensus_gossip_decode_at_topic(name: str, config: dict[str, Any] | None, g
     ...
 
 def consensus_compute_subnet_for_attestation(name: str, committees_per_slot: int, slot: int, committee_index: int, /) -> int:
-    """The subnet of an attestation, from the committees per slot, its slot and its committee index."""
+    """The subnet of an attestation at a fork, from the committees per slot, its slot and its index."""
     ...
 
 def consensus_compute_subnet_for_blob_sidecar(name: str, fork: str, blob_index: int, /) -> int:
@@ -1732,7 +1735,7 @@ def eth_check_headers(version: int, request: bytes, response: bytes, /) -> bool:
     """Whether `response` is BlockHeaders that answers the GetBlockHeaders `request`."""
     ...
 
-def eth_check_pooled(version: int, request: bytes, response: bytes, /) -> bool:
+def eth_check_pooled(version: int, fork: str, request: bytes, response: bytes, /) -> bool:
     """Whether `response` is PooledTransactions that answers the GetPooledTransactions `request`."""
     ...
 
@@ -1740,7 +1743,7 @@ def eth_session(version: int, schedule: bytes, number: int, timestamp: int, even
     """The outcomes of the eth messages that a session sends and receives in turn."""
     ...
 
-def eth_wire_hash(tx: bytes, /) -> bytes:
+def eth_wire_hash(fork: str, tx: bytes, /) -> bytes:
     """The hash of a transaction as it crosses the wire, from its item and the bytes it was read from."""
     ...
 
@@ -2116,7 +2119,7 @@ def tx_settle(fork: str, tx: bytes, base_fee: int, gas_left: int, refund_counter
     """Settle the gas of a transaction that passes the gas, nonce and fee rules."""
     ...
 
-def tx_run(fork: str, chain_id: int, tx: bytes, state: bytes, env: bytes, /) -> tuple[bytes, bytes, int, bool, list[tuple[bytes, int, int, bytes, list[tuple[bytes, int]]]]]:
+def tx_run(fork: str, chain_id: int, tx: bytes, state: bytes, env: bytes, /) -> tuple[bytes, bytes, int, bool | None, bytes, list[tuple[bytes, int, int, bytes, list[tuple[bytes, int]]]]]:
     """Run one transaction on a state, in a block with no transaction before."""
     ...
 
@@ -2125,11 +2128,11 @@ def tx_trace_eip3155(fork: str, chain_id: int, tx: bytes, state: bytes, env: byt
     ...
 
 def tx_network_check(fork: str, network: bytes, /) -> bytes:
-    """Check the network form of a blob transaction at the named fork."""
+    """Check the network form of a transaction with blobs at the named fork."""
     ...
 
 def tx_elided_check(fork: str, network: bytes, /) -> bytes:
-    """Check the network form of a blob transaction with its blobs elided, as eth/72 sends it."""
+    """Check the network form of a transaction with blobs, its blobs elided, as eth/72 sends it."""
     ...
 
 def rlpx_make_auth(static_key: bytes, ephemeral_key: bytes, nonce: bytes, recipient: bytes, r: bytes, iv: bytes, padding: bytes, /) -> bytes:
@@ -2296,10 +2299,6 @@ def engine_run_node(config: dict[str, Any], state: bytes, anchor: tuple[str, byt
     """The responses to a script of Engine API requests, from a node that knows one block."""
     ...
 
-def engine_get_inclusion_list(candidates: list[bytes] | tuple[bytes, ...], request: dict[str, Any], /) -> list[str]:
-    """The answer to an `engine_getInclusionListV1` request, from the candidates of the node."""
-    ...
-
 def engine_exchange_capabilities(request: dict[str, Any], /) -> list[str]:
     """The answer to an `engine_exchangeCapabilities` request: the methods that EthLib defines."""
     ...
@@ -2321,7 +2320,7 @@ def engine_prepare_execution_payload(name: str, fork: str, state: bytes, config:
     ...
 
 def engine_prepare_execution_payload_gloas(name: str, fork: str, anchor_state: bytes, anchor_block: bytes, steps: list[ForkChoiceStep] | tuple[ForkChoiceStep, ...], head_root: bytes, head_status: int, state: bytes, safe_block_hash: bytes, suggested_fee_recipient: bytes, target_gas_limit: int, custody_columns: bytes | None, verify: bool, config: dict[str, Any] | None, /) -> dict[str, Any]:
-    """From Gloas: the forkchoice update of a proposer, as the value of its JSON."""
+    """From Gloas to PQ: the forkchoice update of a proposer, as the value of its JSON."""
     ...
 
 def engine_payload_attributes_event(name: str, fork: str, state: bytes, config: dict[str, Any] | None, safe_block_hash: bytes, finalized_block_hash: bytes, suggested_fee_recipient: bytes, pow_chain: list[bytes] | tuple[bytes, ...], terminal_number: int, /) -> tuple[str, str] | None:
@@ -2333,7 +2332,7 @@ def engine_payload_attributes_event_gloas(name: str, fork: str, anchor_state: by
     ...
 
 def engine_finalized_execution_block_hash(name: str, fork: str, anchor_state: bytes, anchor_block: bytes, steps: list[ForkChoiceStep] | tuple[ForkChoiceStep, ...], verify: bool, config: dict[str, Any] | None, /) -> bytes:
-    """From Bellatrix: the 32 bytes of the finalized block hash of a store."""
+    """From Bellatrix to PQ: the 32 bytes of the finalized block hash of a store."""
     ...
 
 def rpc_read_param(schema: str, value: object, /) -> int | bytes | BlockParam:

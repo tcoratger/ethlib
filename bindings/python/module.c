@@ -195,6 +195,21 @@ eth_secp256r1_const_signature_len(
 );
 
 extern uint64_t
+eth_leansphincs_const_public_key_len(
+  lean_object* unit
+);
+
+extern uint64_t
+eth_leansphincs_const_message_len(
+  lean_object* unit
+);
+
+extern uint64_t
+eth_leansphincs_const_signature_len(
+  lean_object* unit
+);
+
+extern uint64_t
 eth_enr_const_max_record_size(
   lean_object* unit
 );
@@ -221,6 +236,12 @@ lean_initialize_runtime_module(void);
  * Conversion-law proofs enter only at compile time and need no native object here. */
 extern lean_object*
 runtime_initialize_EthLib_EthLib_Exports(
+  uint8_t builtin
+);
+
+/* The exports that import leanVM have a root of their own, outside the export root. */
+extern lean_object*
+runtime_initialize_EthLib_EthLib_Engine_Exports_LeanVM(
   uint8_t builtin
 );
 
@@ -579,6 +600,7 @@ static PyMethodDef methods[] = {
   {"secp256k1_ecdh", py_secp256k1_ecdh, METH_VARARGS, DOC_secp256k1_ecdh},
   {"secp256k1_address", py_secp256k1_address, METH_VARARGS, DOC_secp256k1_address},
   {"secp256r1_verify", py_secp256r1_verify, METH_VARARGS, DOC_secp256r1_verify},
+  {"leansphincs_verify", py_leansphincs_verify, METH_VARARGS, DOC_leansphincs_verify},
   {"enr_from_text", py_enr_from_text, METH_VARARGS, DOC_enr_from_text},
   {"noise_initialize", py_noise_initialize, METH_VARARGS, DOC_noise_initialize},
   {"noise_write_message", py_noise_write_message, METH_VARARGS, DOC_noise_write_message},
@@ -958,8 +980,6 @@ static PyMethodDef methods[] = {
    DOC_consensus_on_invalidated_payload},
   {"consensus_is_optimistic_node", py_consensus_is_optimistic_node, METH_VARARGS,
    DOC_consensus_is_optimistic_node},
-  {"consensus_inclusion_list_satisfaction", py_consensus_inclusion_list_satisfaction,
-   METH_VARARGS, DOC_consensus_inclusion_list_satisfaction},
   {"consensus_is_optimistic_restricted_domain", py_consensus_is_optimistic_restricted_domain,
    METH_VARARGS, DOC_consensus_is_optimistic_restricted_domain},
   {"consensus_get_eth1_vote", py_consensus_get_eth1_vote, METH_VARARGS,
@@ -1271,8 +1291,6 @@ static PyMethodDef methods[] = {
    DOC_engine_exchange_capabilities},
   {"engine_get_client_version", py_engine_get_client_version, METH_VARARGS,
    DOC_engine_get_client_version},
-  {"engine_get_inclusion_list", py_engine_get_inclusion_list, METH_VARARGS,
-   DOC_engine_get_inclusion_list},
   {"engine_run_node", py_engine_run_node, METH_VARARGS, DOC_engine_run_node},
   {"engine_error_object", py_engine_error_object, METH_VARARGS, DOC_engine_error_object},
   {"engine_rewrite_params", py_engine_rewrite_params, METH_VARARGS,
@@ -1404,6 +1422,19 @@ PyInit__native(void) {
                       "failed to initialize Lean runtime");
       return NULL;
     }
+    res = runtime_initialize_EthLib_EthLib_Engine_Exports_LeanVM(1);
+    if (lean_io_result_is_ok(res)) {
+      lean_dec_ref(res);
+    } else {
+      lean_io_result_show_error(res);
+      lean_dec(res);
+      PyErr_SetString(PyExc_RuntimeError,
+                      "failed to initialize the exports that import leanVM");
+      return NULL;
+    }
+#ifdef ETHLIB_TEST_EXPORTS
+    if (test_exports_initialize() < 0) return NULL;
+#endif
     lean_io_mark_end_initialization();
 
     /* Start the worker threads that run Lean tasks.
@@ -1479,5 +1510,14 @@ PyInit__native(void) {
   PyModule_AddIntConstant(m, "CHACHAPOLY_NONCE_SIZE", (long) eth_chachapoly_const_nonce_size(lean_box(0)));
   PyModule_AddIntConstant(m, "CHACHAPOLY_TAG_SIZE", (long) eth_chachapoly_const_tag_size(lean_box(0)));
   PyModule_AddIntConstant(m, "CHACHA20_BLOCK_SIZE", (long) eth_chacha20_const_block_size(lean_box(0)));
+  PyModule_AddIntConstant(m, "LEANSPHINCS_PUBLIC_KEY_LEN", (long) eth_leansphincs_const_public_key_len(lean_box(0)));
+  PyModule_AddIntConstant(m, "LEANSPHINCS_MESSAGE_LEN", (long) eth_leansphincs_const_message_len(lean_box(0)));
+  PyModule_AddIntConstant(m, "LEANSPHINCS_SIGNATURE_LEN", (long) eth_leansphincs_const_signature_len(lean_box(0)));
+#ifdef ETHLIB_TEST_EXPORTS
+  if (test_exports_register() < 0) {
+    Py_DECREF(m);
+    return NULL;
+  }
+#endif
   return m;
 }

@@ -470,14 +470,6 @@ def test_custody_columns_whatever_the_status() -> None:
     assert wrong_attributes["custodyColumns"] == _hex(OTHER_COLUMNS)
 
 
-def test_update_v5_adopts_custody_columns() -> None:
-    """An update of version 5 adopts custody columns, as version 4 does."""
-    # The head is unknown, so the update is syncing and needs no inclusion list verdict.
-    (update,) = _run(_update_v4(B1.hash, COLUMNS, version=5))
-    status = {**_status("SYNCING", None), "inclusionListSatisfied": None}
-    assert update["response"]["result"]["payloadStatus"] == status
-    assert update["custodyColumns"] == _hex(COLUMNS)
-
 
 @pytest.mark.parametrize("custody", [_hex(bytes(15)), _hex(bytes(17)), "0x"])
 def test_custody_columns_of_a_wrong_length(custody: str) -> None:
