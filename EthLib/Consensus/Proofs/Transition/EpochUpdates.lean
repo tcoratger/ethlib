@@ -113,6 +113,22 @@ theorem toNat_rounded {balance : Gwei} :
       balance.toNat - balance.toNat % preset.EFFECTIVE_BALANCE_INCREMENT.toNat :=
   Base.Uint64.toNat_sub_mod _ _
 
+/-- Two largest values give the same update when the balance is at most both. -/
+theorem updatedEffectiveBalance_of_le {first second balance effectiveBalance : Gwei}
+    (belowFirst : balance ≤ first) (belowSecond : balance ≤ second) :
+    updatedEffectiveBalance preset first balance effectiveBalance =
+      updatedEffectiveBalance preset second balance effectiveBalance := by
+  -- The balance rounded down to an increment is at most the balance, so neither value caps it.
+  have floor {largest : Gwei} (below : balance ≤ largest) :
+      min (balance - balance % preset.EFFECTIVE_BALANCE_INCREMENT) largest =
+        balance - balance % preset.EFFECTIVE_BALANCE_INCREMENT := by
+    have low : balance - balance % preset.EFFECTIVE_BALANCE_INCREMENT ≤ largest := by
+      refine UInt64.le_trans (UInt64.le_iff_toNat_le.mpr ?_) below
+      rw [toNat_rounded]
+      exact Nat.sub_le _ _
+    rw [UInt64.min_def, ite_eq_left low]
+  simp only [updatedEffectiveBalance, floor belowFirst, floor belowSecond]
+
 /-- The rounded balance capped at the largest is either the rounded balance or the largest. -/
 private theorem toNat_min_rounded {balance largest : Gwei} :
     (min (balance - balance % preset.EFFECTIVE_BALANCE_INCREMENT) largest).toNat =
@@ -269,7 +285,7 @@ theorem updateEffectiveBalance_aligned {index : Nat}
   simp only [updateEffectiveBalance, bind_ok_iff, liftAccessor_ok] at computed
   obtain ⟨validator, found, _, _, effectiveBalance, updated, set⟩ := computed
   refine effectiveBalancesAligned_setValidatorAt holds ?_ set
-  apply updatedEffectiveBalance_aligned (withdrawalMaxEffectiveBalance_aligned maxAligned validator)
+  apply updatedEffectiveBalance_aligned (maxEffectiveBalanceAtFork_aligned maxAligned validator)
     _ updated
   exact holds _ (mem_of_getValidatorAt found)
 
@@ -310,6 +326,29 @@ theorem processEffectiveBalanceUpdates_induction (P : BeaconState preset fork �
   exact foldlM_ok_invariant P step holds computed
 
 /-! ## Registry updates and slashings -/
+
+/-- Joining the activation queue changes at most the activation eligibility epoch. -/
+theorem queueForActivation_ok {validator queued : Validator}
+    (computed : queueForActivation state validator = .ok queued) :
+    ∃ epoch, queued = { validator with activationEligibilityEpoch := epoch } ∧
+      -- An eligible validator gets the epoch after the current one.
+      (isEligibleForActivationQueue preset fork validator = true →
+        epoch.toNat = (getCurrentEpoch state).toNat + 1) ∧
+      -- Any other validator keeps its own epoch.
+      (isEligibleForActivationQueue preset fork validator = false →
+        epoch = validator.activationEligibilityEpoch) := by
+  unfold queueForActivation at computed
+  split at computed
+  · rename_i eligible
+    simp only [bind_ok_iff, liftAccessor_ok, liftArith, mapError_ok_iff, pure, Except.pure,
+      Except.ok.injEq] at computed
+    obtain ⟨epoch, epochOk, rfl⟩ := computed
+    exact ⟨epoch, rfl, fun _ => (addChecked_ok_iff.mp epochOk).2,
+      fun ineligible => absurd eligible (by simp [ineligible])⟩
+  · rename_i ineligible
+    simp only [pure, Except.pure, Except.ok.injEq] at computed
+    exact ⟨validator.activationEligibilityEpoch, computed ▸ rfl,
+      fun eligible => absurd eligible (by simpa using ineligible), fun _ => rfl⟩
 
 theorem sameSizes_updateRegistryEntry {config : Config} {index : Nat}
     (computed : updateRegistryEntry config state index = .ok after) : SameSizes state after := by
@@ -395,7 +434,7 @@ theorem initiateValidatorExit_activationEpochs {config : Config} {index : Valida
   · exact ⟨rfl, fun _ => rfl⟩
   -- The exit queue changes neither the registry nor the slot, before Electra or from it.
   have same : queued.validators = state.validators ∧ queued.slot = state.slot := by
-    unfold exitQueue at queue
+    unfold exitEpochAndUpdateChurnAtFork at queue
     split at queue
     · -- The result is a pair, so the equation is taken apart by its components.
       obtain ⟨_, ⟨⟩⟩ := computeExitEpochAndUpdateChurn_steps queue
@@ -423,13 +462,8 @@ theorem updateRegistryEntry_activationEpochs {config : Config} {index : Nat}
   obtain ⟨validator, found, queued, joined, middle, set, rest⟩ := computed
   -- Joining the queue changes eligibility, not the activation epoch.
   have kept : queued.activationEpoch = validator.activationEpoch := by
-    unfold queueForActivation at joined
-    split at joined
-    · simp only [bind_ok_iff, pure, Except.pure, Except.ok.injEq] at joined
-      obtain ⟨_, _, rfl⟩ := joined
-      rfl
-    · cases joined
-      rfl
+    obtain ⟨_, rfl, -⟩ := queueForActivation_ok joined
+    rfl
   have first : ∀ other, activationEpochAt middle other = activationEpochAt state other := by
     intro other
     rw [activationEpochAt_setValidatorAt set]
@@ -1669,7 +1703,7 @@ structure Hysteresis (state : BeaconState preset fork) : Prop where
   up : ∀ (position : Nat) (validator : Validator) (balance : Gwei),
     state.validators.data[position]? = some validator →
     state.balances.data[position]? = some balance →
-    validator.effectiveBalance < withdrawalMaxEffectiveBalance preset fork validator →
+    validator.effectiveBalance < maxEffectiveBalanceAtFork preset fork validator →
     balance.toNat ≤ validator.effectiveBalance.toNat + preset.upwardBand
   down : ∀ (position : Nat) (validator : Validator) (balance : Gwei),
     state.validators.data[position]? = some validator →
@@ -1682,8 +1716,8 @@ The largest effective balance of each validator must be the same at both forks. 
 theorem Hysteresis.of_data {other : Fork} {next : BeaconState preset other}
     (holds : Hysteresis state) (validators : next.validators.data = state.validators.data)
     (balances : next.balances.data = state.balances.data)
-    (largest : ∀ validator, withdrawalMaxEffectiveBalance preset other validator =
-      withdrawalMaxEffectiveBalance preset fork validator) :
+    (largest : ∀ validator, maxEffectiveBalanceAtFork preset other validator =
+      maxEffectiveBalanceAtFork preset fork validator) :
     Hysteresis next where
   up position validator balance found read below := by
     rw [validators] at found
@@ -1700,7 +1734,7 @@ private def HysteresisAt (state : BeaconState preset fork) (position : Nat) : Pr
   ∀ (validator : Validator) (balance : Gwei),
     state.validators.data[position]? = some validator →
     state.balances.data[position]? = some balance →
-    (validator.effectiveBalance < withdrawalMaxEffectiveBalance preset fork validator →
+    (validator.effectiveBalance < maxEffectiveBalanceAtFork preset fork validator →
       balance.toNat ≤ validator.effectiveBalance.toNat + preset.upwardBand) ∧
     validator.effectiveBalance.toNat ≤ balance.toNat + preset.downwardBand
 

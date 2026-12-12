@@ -108,7 +108,7 @@ private theorem allCodes_prepareFirstFrame {chainId : Nat} {message : Message fo
     AllCodes first.state := by
   cases htarget : message.target with
   | none =>
-    obtain ⟨-, -, -, rfl⟩ := prepareFirstFrame_create_eq_ok htarget h
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
     exact available.recordAccountRead _
   | some target =>
     obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htarget h
@@ -163,7 +163,7 @@ private theorem pendingCodesValid_prepareFirstFrame {chainId : Nat} {message : M
       PendingCodesValid (s.recordAccountRead address) := fun _ v => v
   cases htarget : message.target with
   | none =>
-    obtain ⟨-, -, -, rfl⟩ := prepareFirstFrame_create_eq_ok htarget h
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
     exact read _ valid
   | some target =>
     obtain ⟨done, hdone, s1, _, _, hs1, -, -, hframe⟩ := prepareFirstFrame_call_eq_ok htarget h
@@ -178,7 +178,7 @@ private theorem pendingCodesValid_prepareFirstFrame {chainId : Nat} {message : M
     · exact read _ (read _ v1)
 
 /-- A frame passes on its state, or that state with its pending code hashes written. -/
-private theorem state_ofFrame {evm : Evm fork Meter} {refund : Nat}
+private theorem state_ofFrame_cases {evm : Evm fork Meter} {refund : Nat}
     {touched : Std.ExtTreeSet Address} :
     (CallOutput.ofFrame evm refund touched).state = evm.state ∨
       (CallOutput.ofFrame evm refund touched).state = evm.state.writePendingCode fork := by
@@ -227,7 +227,7 @@ private theorem allCodes_processMessageCall [LawfulGasMeter Meter] {chainId : Na
         AllCodes evm.state → (.hegota ≤ fork → PendingCodesValid evm.state) →
         AllCodes (CallOutput.ofFrame evm r t).state := by
       intro evm r t hall hvalid
-      rcases state_ofFrame (evm := evm) (refund := r) (touched := t) with hs | hs <;> rw [hs]
+      rcases state_ofFrame_cases (evm := evm) (refund := r) (touched := t) with hs | hs <;> rw [hs]
       · exact hall
       · exact allCodes_writePendingCode hall hvalid
     split at h
@@ -265,7 +265,7 @@ theorem pendingCodesValid_processMessageCall [LawfulGasMeter Meter] {chainId : N
     have ends : ∀ {evm : Evm fork Meter} {r : Nat} {t : Std.ExtTreeSet Address},
         PendingCodesValid evm.state → PendingCodesValid (CallOutput.ofFrame evm r t).state := by
       intro evm r t hvalid
-      rcases state_ofFrame (evm := evm) (refund := r) (touched := t) with hs | hs <;> rw [hs]
+      rcases state_ofFrame_cases (evm := evm) (refund := r) (touched := t) with hs | hs <;> rw [hs]
       · exact hvalid
       · exact pendingCodesValid_writePendingCode hvalid
     split at h
@@ -614,8 +614,8 @@ private theorem noMiss_runTransaction [LawfulGasMeter Meter] {env : BlockEnviron
   have vb := allCodes_buyGas (allCodes_ofBlock available) (Base.mapError_ok_iff.mp hBought)
   dsimp only at h
   rcases Base.bind_eq_error h with h | ⟨message, -, h⟩
-  · unfold transactionMessage at h
-    split at h <;> cases h
+  · rw [transactionMessage_eq] at h
+    cases h
   rcases Base.bind_eq_error h with h | ⟨output, hOutput, h⟩
   · exact noMiss_processMessageCall vb (fun _ => pendingCodesValid_buyGas
       (pendingCodesValid_ofBlock block) (Base.mapError_ok_iff.mp hBought)) _ h c rfl

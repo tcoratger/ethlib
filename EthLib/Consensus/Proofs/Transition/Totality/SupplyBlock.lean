@@ -259,7 +259,7 @@ private theorem fixed_exit {s t : BeaconState preset fork} {i : ValidatorIndex}
     (ok : initiateValidatorExit config s i = .ok t) : Fixed s t := by
   obtain ⟨_, _, ⟨_, rfl⟩ | ⟨_, _, _, _, queue, _, set⟩⟩ := initiateValidatorExit_ok ok
   · exact Fixed.refl _
-  · obtain ⟨_, _, rfl⟩ := exitQueue_eq queue
+  · obtain ⟨_, _, rfl⟩ := exitEpochAndUpdateChurnAtFork_eq queue
     have set := fixed_setValidator set
     exact Fixed.trans ⟨rfl, rfl, rfl, rfl, rfl⟩ set
 
@@ -608,33 +608,9 @@ private theorem add_facts {s t : BeaconState preset fork} {key : Cryptography.Bl
     (ok : addValidatorToRegistry s key credentials amount extras = .ok t) :
     t.slashings = s.slashings ∧ t.pendingDeposits = s.pendingDeposits ∧
       balanceSum t ≤ balanceSum s + amount.toNat := by
-  unfold addValidatorToRegistry at ok
-  split at ok
-  · simp only [addValidatorToRegistryAltair, liftAccessor_ok, bind_ok_iff, pure, Except.pure,
-      Except.ok.injEq] at ok
-    obtain ⟨index, _, _, _, balances, balancesOk, _, _, _, _, _, _, rfl⟩ := ok
-    refine ⟨rfl, rfl, ?_⟩
-    unfold setOrAppendList at balancesOk
-    split at balancesOk
-    · simp only [appendWithinLimit] at balancesOk
-      split at balancesOk
-      · cases balancesOk
-        simp [balanceSum]
-      · cases balancesOk
-    · split at balancesOk
-      · rename_i inside
-        cases balancesOk
-        -- Overwriting one balance raises the sum by at most the amount.
-        unfold balanceSum
-        simp only [Array.toList_set, List.map_set]
-        have := sum_set_add (l := s.balances.data.toList.map (·.toNat))
-          (i := index.toNat) (by simpa using inside) amount.toNat
-        omega
-      · cases balancesOk
-  · split at ok
-    · cases ok
-      exact ⟨rfl, rfl, by simp [balanceSum]⟩
-    · cases ok
+  have sum := balanceSum_addValidatorToRegistry_le ok
+  obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok ok
+  exact ⟨rfl, rfl, sum⟩
 
 /-- A deposit of a block raises the supply by at most its amount. -/
 private theorem rise_deposit {s t : BeaconState preset fork} {before : fork < .hegota}
@@ -896,16 +872,10 @@ theorem flagsBelow_add {s t : BeaconState preset fork} {key : Cryptography.Bls.B
     (ok : addValidatorToRegistry s key credentials amount extras = .ok t) :
     ParticipationKeptBelow s t := by
   intro altair j inside
-  unfold addValidatorToRegistry at ok
-  split at ok
-  · simp only [addValidatorToRegistryAltair, liftAccessor_ok, bind_ok_iff, pure, Except.pure,
-      Except.ok.injEq] at ok
-    obtain ⟨index, indexOk, _, _, _, _, previous, previousOk, current, currentOk, _, _, rfl⟩ := ok
-    have atEnd := (getIndexForNewValidator_ok_iff.mp indexOk).2
-    have apart : j ≠ index.toNat := by omega
-    exact ⟨by simpa [apart] using setOrAppendList_getElem? previousOk j,
-      by simpa [apart] using setOrAppendList_getElem? currentOk j⟩
-  · exact absurd altair ‹_›
+  obtain ⟨run, rfl⟩ := addValidatorToRegistry_ok ok
+  have apart : j ≠ s.validators.data.size := by omega
+  exact ⟨by simpa [apart] using run.previousOk altair j,
+    by simpa [apart] using run.currentOk altair j⟩
 
 /-- A deposit of a block keeps the flags below the size of the registry. -/
 theorem flagsBelow_deposit {s t : BeaconState preset fork} {before : fork < .hegota}
@@ -1305,8 +1275,8 @@ private theorem rise_attestation (altair : .altair ≤ fork) {first s t : Beacon
       (attestation.data.target.epoch == getCurrentEpoch s) run.updated) = supply s ∧
       (setEpochParticipation s (attestation.data.target.epoch == getCurrentEpoch s)
         run.updated).slashings = s.slashings := by
-    unfold setEpochParticipation
-    split <;> exact ⟨rfl, rfl⟩
+    rw [setEpochParticipation_eq]
+    exact ⟨rfl, rfl⟩
   have moved : run.numerator.toNat + potential altair first perIncrement s ≤
       potential altair first perIncrement run.result := by
     simp only [potential_eq]
@@ -1431,10 +1401,9 @@ private theorem rise_operationsInput {engine : ExecutionEngine preset fork}
 /-- The changes of credentials do not raise the supply. -/
 private theorem rise_blsToExecutionChanges {s t : BeaconState preset fork}
     {body : BeaconBlockBody preset fork}
-    (computed : processBlsToExecutionChanges config checks s body = .ok t) : Rise 0 s t := by
-  unfold processBlsToExecutionChanges at computed
-  rw [← Array.foldlM_toList] at computed
-  exact Rise.foldlM_zero (fun _ _ _ ok => (fixed_blsChange ok).rise) computed
+    (computed : processBlsToExecutionChanges config checks s body = .ok t) : Rise 0 s t :=
+  processBlsToExecutionChanges_step_of (Rise 0) Rise.refl (fun one two => one.trans two)
+    (fun ok => (fixed_blsChange ok).rise) computed
 
 /-- From Electra to Fulu, the requests of a block raise the supply by at most their deposits. -/
 private theorem rise_executionRequests {s t : BeaconState preset fork}
@@ -1524,10 +1493,8 @@ private theorem rise_operations {input last : BeaconState preset fork}
   -- The deposits add validators at the end, and the other steps keep the registry.
   have depositsTail := Tail.foldlM (fun _ _ _ ok => ⟨(frame_processDeposit ok).registryGrows,
     effectiveKept_processDeposit ok, flagsBelow_deposit ok⟩) depositedOk
-  have changesTail : Tail exited changed := by
-    unfold processBlsToExecutionChanges at changesOk
-    rw [← Array.foldlM_toList] at changesOk
-    exact Tail.foldlM (fun _ _ _ ok => changeTail ok) changesOk
+  have changesTail : Tail exited changed :=
+    processBlsToExecutionChanges_step_of Tail Tail.refl Tail.trans changeTail changesOk
   have requestsTail : Tail changed last := by
     split at requestsOk
     · simp only [processExecutionRequests, bind_ok_iff, ← Array.foldlM_toList] at requestsOk
@@ -1809,17 +1776,6 @@ theorem flagRewardWeight_le (perIncrement : Nat) (state : BeaconState preset for
     exact potential_le altair state perIncrement state
   · simp [flagRewardWeight, altair]
 
-/-- The steps before the operations of a block reach one input. -/
-private theorem operationsInput_unique {engine : ExecutionEngine preset fork}
-    {state one two : BeaconState preset fork} {block : BeaconBlock preset fork}
-    (first : OperationsInput config checks engine state block one)
-    (second : OperationsInput config checks engine state block two) : one = two := by
-  obtain ⟨oneRun, rfl⟩ := first.exists_run
-  obtain ⟨twoRun, rfl⟩ := second.exists_run
-  -- The steps are a function of the state and the block, so both runs give one result.
-  exact Except.ok.inj ((stateBeforeOperations_eq_result oneRun).symm.trans
-    (stateBeforeOperations_eq_result twoRun))
-
 /-- From Altair, the attestations keep the registry and raise the flag sums over it.
 
 The flag sums at their start are the weight before the block.
@@ -1875,8 +1831,7 @@ private theorem attestation_slashings {s t : BeaconState preset fork} {parentSlo
       rw [run.result_writes]
     rw [last, (increase_facts run.raisedOk).1]
     -- Writing the flags keeps the slashings.
-    unfold setEpochParticipation
-    split <;> rfl
+    rw [setEpochParticipation_eq]
   · obtain ⟨_, _, _, _, _, recorded, _⟩ := processAttestation_records (Nat.lt_of_not_le altair) ok
     have kept := recordPendingAttestation_ok recorded
     split at kept
@@ -1948,7 +1903,7 @@ theorem attestations_supply_le {engine : ExecutionEngine preset fork}
   obtain ⟨run, processed⟩ := processBlock_ok computed
   -- The attestations keep the slashed balances.
   have slashed := slashedBalanceSum_eq_of_slashings (attestations_slashings attestedOk)
-  cases operationsInput_unique (.of_run run.input) started
+  cases OperationsInput.unique (.of_run run.input) started
   obtain ⟨proposersDone', first', attested', proposersOk', slashingsOk', attestedOk', -, -,
     tailKept⟩ := rise_operations run.operatedOk
   cases proposersOk'.symm.trans proposersOk
@@ -2297,7 +2252,7 @@ theorem processBlock_supply_le_cap_of_requestsStart {engine : ExecutionEngine pr
           (parameters preset fork).WHISTLEBLOWER_REWARD_QUOTIENT.toNat +
         blockRewardCap preset state := by
   obtain ⟨run, processed⟩ := processBlock_ok computed
-  cases operationsInput_unique (.of_run run.input) started
+  cases OperationsInput.unique (.of_run run.input) started
   obtain ⟨proposersDone, first, attested, proposersOk, slashingsOk, attestedOk, slashed, -,
     -⟩ := rise_operations run.operatedOk
   have changedLe := slashed_requestsStart run.operatedOk reached

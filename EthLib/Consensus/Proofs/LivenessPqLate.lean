@@ -46,7 +46,8 @@ theorem upgradeDue_of_pq {forked : ForkedBeaconState preset} (pq : .pq ≤ forke
     upgradeDue config forked = false := by
   obtain ⟨fork, state⟩ := forked
   have atLeast : Fork.pq ≤ fork := pq
-  cases fork <;> first | exact absurd atLeast (by decide) | simp [upgradeDue, Config.nextFork]
+  cases fork <;>
+    first | exact absurd atLeast (by decide) | simp [upgradeDue, Config.nextConsensusFork]
 
 /-- From PQ a step of a chain stays in its fork. -/
 theorem ChainStep.fork_eq_of_pq {forked after : ForkedBeaconState preset}
@@ -134,7 +135,8 @@ theorem advanceSlotAcross_rotatesTargetFlags {fork : Fork} {z : BeaconState pres
   obtain ⟨writes, cachedEq⟩ := processSlot_ok run.cachedOk
   have epochedOk := run.epochedOk
   have altair : .altair ≤ fork := Nat.le_trans (by decide) pq
-  rw [epochIfLast_of_boundary boundary, cachedEq, processEpoch_of_altair altair] at epochedOk
+  rw [processEpochIfLastSlot_of_boundary boundary, cachedEq, processEpoch_of_altair altair]
+    at epochedOk
   obtain ⟨justified, rooted, justifiedOk, head, tail⟩ :=
     flagsForwardLaws.processEpochAltair_rotationSplit (fun _ paid => by
       rw [processBuilderPendingPayments_eq paid]
@@ -705,7 +707,7 @@ theorem advanceSlotAcross_justificationPq {fork : Fork} {z after : BeaconState p
   have altair : .altair ≤ fork := Nat.le_trans (by decide) pq
   obtain ⟨writes, cachedEq⟩ := processSlot_ok run.cachedOk
   have epochedOk := run.epochedOk
-  rw [epochIfLast_of_boundary boundary, cachedEq] at epochedOk
+  rw [processEpochIfLastSlot_of_boundary boundary, cachedEq] at epochedOk
   obtain ⟨justified, justifiedOk, frame⟩ := processEpoch_frame epochedOk
   -- From Altair the target votes are flags, which caching the roots keeps.
   have targets : targetIndices config (writes.apply z) = targetIndices config z := by

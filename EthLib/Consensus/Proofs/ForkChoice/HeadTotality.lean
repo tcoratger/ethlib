@@ -304,7 +304,7 @@ private theorem ReachableAt.boostHeld {anchorState : BeaconState preset fork}
     rfl
   | tick _ ticked ih =>
     obtain ⟨tickSlot, caught, -, caughtUp, last⟩ := onTick_ok ticked
-    have caughtHolds := catchUp_preserves (P := fun s : Store preset =>
+    have caughtHolds := tickToSlot_preserves (P := fun s : Store preset =>
         s.proposerBoostRoot = Vector.replicate 32 0 ∨ ∃ block parent,
           s.blocks[s.proposerBoostRoot]? = some block ∧ s.blocks[block.parentRoot]? = some parent)
       (fun holds tick => by

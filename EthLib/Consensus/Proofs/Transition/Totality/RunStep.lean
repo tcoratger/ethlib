@@ -227,7 +227,7 @@ private theorem Shaped.le_largest (shaped : Shaped state) :
     ∀ validator ∈ state.validators.data,
       validator.effectiveBalance.toNat ≤ preset.largestEffectiveBalance := fun validator member =>
   (UInt64.le_iff_toNat_le.mp (shaped.capped validator member)).trans
-    (withdrawalMaxEffectiveBalance_le_largestEffectiveBalance preset fork validator)
+    (maxEffectiveBalanceAtFork_le_largestEffectiveBalance preset fork validator)
 
 /-- Before Electra, each effective balance of a shaped state is at most the cap of the draw. -/
 private theorem Shaped.le_drawCap_of_lt_electra (shaped : Shaped state) (before : fork < .pectra) :
@@ -236,7 +236,7 @@ private theorem Shaped.le_drawCap_of_lt_electra (shaped : Shaped state) (before 
   intro validator member
   have := UInt64.le_iff_toNat_le.mp (shaped.capped validator member)
   have electra : ¬ Fork.pectra ≤ fork := Nat.not_le_of_lt before
-  simpa only [withdrawalMaxEffectiveBalance, drawCap, electra, ↓reduceIte] using this
+  simpa only [maxEffectiveBalanceAtFork, drawCap, electra, ↓reduceIte] using this
 
 /-- Before Electra, each effective balance in increments, times their sum, fits in 64 bits. -/
 private theorem RunBounded.product (holds : RunBounded config start budget elapsed state)
@@ -315,7 +315,7 @@ private theorem Shaped.le_drawCap_of_electra (shaped : Shaped state) (electra : 
   intro validator member
   have := UInt64.le_iff_toNat_le.mp (shaped.capped validator member)
   have ordered := UInt64.le_iff_toNat_le.mp compounding
-  simp only [withdrawalMaxEffectiveBalance, getMaxEffectiveBalance, electra, ↓reduceIte] at this
+  simp only [maxEffectiveBalanceAtFork, getMaxEffectiveBalance, electra, ↓reduceIte] at this
   simp only [drawCap, electra, ↓reduceIte]
   split at this <;> omega
 
@@ -605,7 +605,8 @@ theorem ForkedPaymentsInside.of_lt_pq {forked : ForkedBeaconState preset}
   obtain ⟨fork, pre⟩ := forked
   cases fork
   case hegota =>
-    simp only [upgradeDue, Config.nextFork, Bool.and_eq_true, Option.any_some, beq_iff_eq] at due
+    simp only [upgradeDue, Config.nextConsensusFork, Bool.and_eq_true, Option.any_some,
+      beq_iff_eq] at due
     have epoch : getCurrentEpoch pre = config.PQ_FORK_EPOCH := due.2
     dsimp only at before
     rw [epoch] at before
@@ -733,7 +734,7 @@ theorem UpgradeReady.of_run {start : RunStart} {budget epochs lastEpoch elapsed 
     have delayRoom := conditions.unregisteredRoom
     -- The upgrade is due at the fork epoch of PQ, which is then within the run.
     have atFork : (getCurrentEpoch pre).toNat = config.PQ_FORK_EPOCH.toNat := by
-      simp only [upgradeDue, Config.nextFork, Option.any_some, Bool.and_eq_true,
+      simp only [upgradeDue, Config.nextConsensusFork, Option.any_some, Bool.and_eq_true,
         beq_iff_eq] at due
       exact congrArg UInt64.toNat due.2
     have ptcCut := conditions.ptcCut (by omega)
@@ -755,7 +756,7 @@ theorem UpgradeReady.of_run {start : RunStart} {budget epochs lastEpoch elapsed 
       paid := paid
       ends := draws.ends (capEq ▸ shaped.le_drawCap_of_electra (by decide)
         conditions.caps.compounding) few }
-  | _ => simp [upgradeDue, Config.nextFork] at due
+  | _ => simp [upgradeDue, Config.nextConsensusFork] at due
 
 /-- A payload committee at PQ is no larger than before, for the mainnet and minimal presets. -/
 theorem ptcSizePq_le_presets :

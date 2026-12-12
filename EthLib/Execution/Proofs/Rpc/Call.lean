@@ -233,6 +233,53 @@ theorem type_of_toTransaction_eq_ok {tx : GenericTransaction} {chainId : UInt64}
     t.type = tx.kind :=
   (toTransaction_fields h).1
 
+/-- A request with no type has a kind active at a fork exactly when each field it supplies is.
+
+The fields are those that can set the kind.
+
+A field counts even when it is zero or an empty list. -/
+theorem getD_typeFork_kind_le_iff {tx : GenericTransaction} {fork : Fork} (h : tx.type = none) :
+    (typeFork tx.kind).getD .frontier ≤ fork ↔
+      (tx.accessList.isSome → Fork.berlin ≤ fork) ∧
+      ((tx.maxFeePerGas.isSome || tx.maxPriorityFeePerGas.isSome) → Fork.london ≤ fork) ∧
+      ((tx.blobVersionedHashes.isSome || tx.maxFeePerBlobGas.isSome) → Fork.dencun ≤ fork) ∧
+      (tx.authorizationList.isSome → Fork.pectra ≤ fork) := by
+  -- Each fork bound implies the bounds of the earlier forks.
+  have earlier {a b : Fork} (hab : a ≤ b) : b ≤ fork → a ≤ fork := Nat.le_trans hab
+  have hBerlin := earlier (by decide : Fork.berlin ≤ .london)
+  have hLondon := earlier (by decide : Fork.london ≤ .dencun)
+  have hDencun := earlier (by decide : Fork.dencun ≤ .pectra)
+  -- The field of the latest fork sets the kind, one branch per kind.
+  simp only [GenericTransaction.kind, h]
+  repeat' split
+  -- The bounds above close each branch.
+  all_goals simp [typeFork, FrameTransactions.FRAME_TX_TYPE, Fork.frontier_le, *] <;> grind only
+
+/-- The transaction of a request is active at a fork exactly when each field it supplies is.
+
+The fields are those that can set the kind.
+
+The conversion reads the request without its type, as the call does.
+
+A field counts even when it is zero or an empty list. -/
+theorem typeAddedAt_le_iff_of_toTransaction_eq_ok {tx : GenericTransaction} {chainId : UInt64}
+    {nonce gas maxFee : Nat} {t : Transaction} {fork : Fork}
+    (h : { tx with type := none }.toTransaction chainId nonce gas maxFee = .ok t) :
+    t.typeAddedAt ≤ fork ↔
+      (tx.accessList.isSome → Fork.berlin ≤ fork) ∧
+      ((tx.maxFeePerGas.isSome || tx.maxPriorityFeePerGas.isSome) → Fork.london ≤ fork) ∧
+      ((tx.blobVersionedHashes.isSome || tx.maxFeePerBlobGas.isSome) → Fork.dencun ≤ fork) ∧
+      (tx.authorizationList.isSome → Fork.pectra ≤ fork) := by
+  rw [Transaction.typeAddedAt, type_of_toTransaction_eq_ok h]
+  · exact getD_typeFork_kind_le_iff (tx := { tx with type := none }) rfl
+  · -- A request without a type gives a kind up to 4, never the type of a frame transaction.
+    rintro f rfl
+    have ht := type_of_toTransaction_eq_ok h
+    simp only [Transaction.type, GenericTransaction.kind] at ht
+    revert ht
+    repeat' split
+    all_goals simp [FrameTransactions.FRAME_TX_TYPE]
+
 /-- The transaction of a request has the nonce that the call gives. -/
 theorem nonce_of_toTransaction_eq_ok {tx : GenericTransaction} {chainId : UInt64}
     {nonce gas maxFee : Nat} {t : Transaction}
@@ -429,22 +476,6 @@ private theorem getAccount_ofBlock {r : BlockRecord} {a : Address} :
   simp [TransactionState.getAccount, TransactionState.getAccountOptional,
     TransactionState.ofBlock, BlockRecord.account]
 
-/-- The message of a transaction comes from the sender at depth 0, to the recipient.
-
-It carries the value of the transaction, and the data of a call to a recipient. -/
-private theorem transactionMessage_ok {fork : Fork} {env : BlockEnvironment fork}
-    {txEnv : TransactionEnvironment fork} {sender target : Address} {gas : Nat}
-    {t : Transaction} {m : Message fork}
-    (h : transactionMessage env txEnv sender target gas t = .ok m) :
-    m.caller = sender ∧ m.target = t.to ∧ m.depth = 0 ∧ m.value = t.value ∧
-      (t.to.isSome → m.data = t.data) := by
-  unfold transactionMessage at h
-  split at h
-  · cases h
-    simp_all
-  · cases h
-    simp_all
-
 /-- The first message of a transaction comes from the sender at depth 0, to the recipient.
 
 It carries the value of the transaction, and the data of a call to a recipient. -/
@@ -455,12 +486,9 @@ private theorem transactionStart_ok {fork : Fork} {env : BlockEnvironment fork}
     ms.1.caller = sender ∧ ms.1.target = t.to ∧ ms.1.depth = 0 ∧ ms.1.value = t.value ∧
       (t.to.isSome → ms.1.data = t.data) := by
   unfold transactionStart at h
-  simp only [bind, Except.bind] at h
-  split at h
-  · cases h
-  · cases h
-    obtain ⟨h1, h2, h3, h4, h5⟩ := transactionMessage_ok ‹_›
-    exact ⟨h1, h2, h3, h4, h5⟩
+  simp only [transactionMessage_eq] at h
+  cases h
+  exact ⟨rfl, rfl, rfl, rfl, fun call => by simp [call]⟩
 
 /-- A transaction runs the message that `transactionStart` builds, once it has bought its gas.
 

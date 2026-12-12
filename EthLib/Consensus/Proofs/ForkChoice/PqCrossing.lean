@@ -91,7 +91,7 @@ It is then of the fork of that epoch, when the forks start in order.
 The state of the block must be on the schedule and before the start of the epoch.
 
 That fork may be earlier than the fork of a vote for the checkpoint. -/
-theorem computeCheckpointState_forkAtEpoch {store : Store preset} {checks : SignatureChecks}
+theorem computeCheckpointState_consensusForkAtEpoch {store : Store preset} {checks : SignatureChecks}
     {target : Checkpoint} {base advanced : ForkedBeaconState preset} {start : Slot}
     (ordered : config.ForkEpochsOrdered)
     (found : store.blockStates[target.root]? = some base) (on : OnSchedule config base)
@@ -99,7 +99,7 @@ theorem computeCheckpointState_forkAtEpoch {store : Store preset} {checks : Sign
     (earlier : base.state.slot < start)
     (slots : processSlotsAcross config checks base start = .ok advanced) :
     store.computeCheckpointState config checks target = .ok advanced ∧
-      advanced.fork = config.forkAtEpoch target.epoch := by
+      advanced.fork = config.consensusForkAtEpoch target.epoch := by
   refine ⟨forkedBlockStateAtEpoch_ok_iff.mpr ⟨base, start, found, startOk, .inr ⟨earlier, slots⟩⟩,
     ?_⟩
   -- The slots keep the state on the schedule, and they end at the start of the epoch.
@@ -118,13 +118,13 @@ theorem computeCheckpointState_forkAtEpoch {store : Store preset} {checks : Sign
 /-- A block state at the first slot of the epoch of a checkpoint is its state as is.
 
 On the schedule, that state is of the fork of the epoch too. -/
-theorem computeCheckpointState_forkAtEpoch_of_start {store : Store preset}
+theorem computeCheckpointState_consensusForkAtEpoch_of_start {store : Store preset}
     {checks : SignatureChecks} {target : Checkpoint} {base : ForkedBeaconState preset}
     (positive : 0 < preset.SLOTS_PER_EPOCH)
     (found : store.blockStates[target.root]? = some base) (on : OnSchedule config base)
     (startOk : computeStartSlotAtEpoch preset target.epoch = .ok base.state.slot) :
     store.computeCheckpointState config checks target = .ok base ∧
-      base.fork = config.forkAtEpoch target.epoch := by
+      base.fork = config.consensusForkAtEpoch target.epoch := by
   refine ⟨forkedBlockStateAtEpoch_ok_iff.mpr
     ⟨base, _, found, startOk, .inl ⟨UInt64.le_refl _, rfl⟩⟩, ?_⟩
   unfold OnSchedule at on

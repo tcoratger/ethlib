@@ -148,7 +148,7 @@ theorem EligibilityGranted.updateRegistryEntryElectra {ready a b : BeaconState p
       initiateValidatorExit_ok exited
     · rw [unchanged.2]
       exact held
-    · have same := (exitQueue_validators_removed queue).1
+    · have same := (exitEpochAndUpdateChurnAtFork_validators_removed queue).1
       rw [setValidator_eq_setValidatorAt] at set
       have queuedFound : getValidatorAt queued position.toNat = .ok validator := by
         rw [← getValidator_eq_getValidatorAt, getValidator_of_validators_eq same]
@@ -207,7 +207,7 @@ theorem advanceSlot_eligible_reserve {s t : BeaconState preset fork} (electra : 
   have foundCached : slotRun.cached.validators.data[i]? = some v := by
     rw [cacheEq]
     exact found
-  rcases epochIfLast_cases slotRun.epochedOk with ⟨_, epochOk⟩ | ⟨_, same⟩
+  rcases processEpochIfLastSlot_cases slotRun.epochedOk with ⟨_, epochOk⟩ | ⟨_, same⟩
   · exact processEpoch_eligible_reserve electra epochOk foundCached later unassigned eligible
   · have foundEpoched : slotRun.epoched.validators.data[i]? = some v := by
       rw [same]

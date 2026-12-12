@@ -7,6 +7,8 @@ from typing import Any, Final
 from ethlib.networking.noise._types import CipherState, Completion, HandshakeState, Identity, Libp2pState, Remote
 from ethlib.consensus._types import ApiAnswer, ApiQuery, ApiRead, CheckpointRead, DepositSubtree, DepositTree, DepositTreeSnapshot, Eth1Data, FastConfirmationRead, ForkChoiceStep, GossipOutcome, HeadRead, KnownUpdate, LeafRead, StepRead, StoreRead, SyncHeader, UpdateType
 from ethlib.networking.discv5._types import Challenge, FindnodeMessage, HandshakePacket, LocalNode, Message, MessagePacket, NodeState, NodesMessage, OpenedHandshake, Packet, PendingRequest, PingMessage, PongMessage, Randoms, RegconfirmationMessage, RegtopicMessage, SentChallenge, Session, TalkreqMessage, TalkrespMessage, TopicnodesMessage, TopicqueryMessage, WhoareyouPacket
+from ethlib.networking.dnsdisc._types import BranchEntry, EnrEntry, Entry, LinkEntry, RootEntry
+from ethlib.networking.libp2p._types import MplexFrameValue
 from ethlib.execution.rpc._types import BlockParam, BlockTag, SignedCode
 from ethlib.serialization.rlp._types import Item
 from ethlib._types import JsonValue
@@ -845,7 +847,7 @@ def consensus_api_bid_accepted(bid: dict[str, Any], /) -> bool:
     """Whether the terms of a bid accept it."""
     ...
 
-def consensus_api_select_payload(local_value: int, bids: list[dict[str, Any]] | tuple[dict[str, Any], ...], /) -> dict[str, Any] | None:
+def consensus_api_select_payload(fee_recipient: bytes, target_gas_limit: int, local_value: int, bids: list[dict[str, Any]] | tuple[dict[str, Any], ...], /) -> dict[str, Any] | None:
     """From Gloas: the bid that the node commits to, or none for its local payload."""
     ...
 
@@ -1429,7 +1431,7 @@ def consensus_reqresp_decode_chunk(name: str, config: dict[str, Any] | None, gen
     """One response chunk at the bounds of its fork, with that fork, the code, context and payload."""
     ...
 
-def consensus_reqresp_response_valid(name: str, fork: str, protocol: str, request: bytes, items: list[tuple[int | bytes, ...]] | tuple[tuple[int | bytes, ...], ...], genesis_validators_root: bytes | None, /) -> bool:
+def consensus_reqresp_response_valid(name: str, config: dict[str, Any] | None, fork: str, protocol: str, request: bytes, items: list[tuple[int | bytes, ...]] | tuple[tuple[int | bytes, ...], ...], genesis_validators_root: bytes | None, /) -> bool:
     """Whether a response is valid for its request, as a Boolean."""
     ...
 
@@ -1677,7 +1679,7 @@ def discv4_accept_enr_response(queried: bytes, request: bytes, response: bytes, 
     """Whether an ENRResponse packet answers an ENRRequest packet that the node sent to a key."""
     ...
 
-def dnsdisc_parse_entry(text: str, /) -> dict[str, Any]:
+def dnsdisc_parse_entry(text: str, /) -> Entry:
     """The type and the fields of an entry text, as a `dict`."""
     ...
 
@@ -1981,11 +1983,11 @@ def libp2p_upgrade(dialer_yamux: bool, listener_yamux: bool, /) -> tuple[bytes, 
     """The security protocol and the multiplexer of a TCP connection between consensus nodes."""
     ...
 
-def mplex_encode(frame: dict[str, Any], /) -> bytes:
+def mplex_encode(frame: MplexFrameValue, /) -> bytes:
     """The bytes of a valid mplex frame."""
     ...
 
-def mplex_decode(data: bytes, /) -> tuple[dict[str, Any], bytes]:
+def mplex_decode(data: bytes, /) -> tuple[MplexFrameValue, bytes]:
     """The mplex frame at the start of the bytes, and the bytes after it."""
     ...
 

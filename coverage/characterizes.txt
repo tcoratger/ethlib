@@ -8,6 +8,10 @@
 EthLib.Consensus.addFlagReward EthLib.Consensus.addFlagReward_eq_ok_iff
 EthLib.Consensus.aggregateSignaturesOutcome EthLib.Consensus.aggregateSignaturesOutcome_eq_accept_iff_exists_of_pq
 EthLib.Consensus.carryLimited EthLib.Consensus.carryLimited_data
+EthLib.Consensus.BeaconApi.attesterSlashingIndexReward EthLib.Consensus.BeaconApi.attesterSlashingIndexReward_eq_ok_iff
+EthLib.Consensus.BeaconApi.attesterSlashingReward EthLib.Consensus.BeaconApi.attesterSlashingReward_eq_ok_iff
+EthLib.Consensus.BeaconApi.bidEligible EthLib.Consensus.BeaconApi.bidEligible_eq_true_iff
+EthLib.Consensus.BeaconApi.proposerSlashingReward EthLib.Consensus.BeaconApi.proposerSlashingReward_eq_ok_iff
 EthLib.Consensus.checkAttestationSigning EthLib.Consensus.checkAttestationSigning_eq_ok_iff
 EthLib.Consensus.checkBlockSignature EthLib.Consensus.checkBlockSignature_eq_ok_iff
 EthLib.Consensus.checkBlockSigning EthLib.Consensus.checkBlockSigning_eq_ok_iff
@@ -101,8 +105,8 @@ EthLib.Consensus.Store.isWithinEpoch EthLib.Consensus.Store.isWithinEpoch_eq_ok_
 EthLib.Consensus.Store.isWithinSlotRange EthLib.Consensus.Store.isWithinSlotRange_eq_ok_iff
 EthLib.Consensus.Store.ptcTimely EthLib.Consensus.Store.ptcTimely_eq_ok_iff
 EthLib.Consensus.Store.ptcVotes EthLib.Consensus.Store.ptcVotes_eq_ok_iff
-EthLib.Consensus.Store.slotsBefore EthLib.Consensus.Store.slotsBefore_of_error
-EthLib.Consensus.Store.slotsBefore EthLib.Consensus.Store.slotsBefore_of_ok
+EthLib.Consensus.Store.slotsUntil EthLib.Consensus.Store.slotsUntil_of_error
+EthLib.Consensus.Store.slotsUntil EthLib.Consensus.Store.slotsUntil_of_ok
 EthLib.Consensus.Store.validateBlockShuffling EthLib.Consensus.Store.validateBlockShuffling_eq_ok_iff
 EthLib.Consensus.Store.validateOnAttesterSlashing EthLib.Consensus.Store.validateOnAttesterSlashing_eq_ok_iff
 EthLib.Consensus.Store.validatePtcMessage EthLib.Consensus.Store.validatePtcMessage_eq_ok_iff_of_pq
@@ -125,7 +129,7 @@ EthLib.Consensus.ResponseBlock.ancestryLinked EthLib.Consensus.ResponseBlock.anc
 EthLib.Consensus.ResponseSidecar.ofBlob EthLib.Consensus.ResponseSidecar.ofBlob_eq_ok_iff
 EthLib.Consensus.ResponseSidecar.ofColumn EthLib.Consensus.ResponseSidecar.ofColumn_eq_ok_iff
 EthLib.Consensus.ResponseEnvelope.ofSigned EthLib.Consensus.ResponseEnvelope.ofSigned_eq
-EthLib.Consensus.statusFork EthLib.Consensus.statusFork_eq_some_iff
+EthLib.Consensus.statusForkOfVersion EthLib.Consensus.statusForkOfVersion_eq_some_iff
 EthLib.Consensus.getExecutionPayloadEnvelopeSignature EthLib.Consensus.getExecutionPayloadEnvelopeSignature_eq_ok_iff
 EthLib.Consensus.getProposerPreferencesSignature EthLib.Consensus.getProposerPreferencesSignature_eq_ok_iff
 EthLib.Consensus.Builder.xmssPubkeyAt EthLib.Consensus.Builder.xmssPubkeyAt_of_pq

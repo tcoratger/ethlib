@@ -255,7 +255,7 @@ private theorem processPendingDeposits_pass_writes {electra : .pectra ≤ fork}
       -- The pass reads the next epoch and the churn available.
       liftArith (addChecked (getCurrentEpoch state) 1) = .ok nextEpoch ∧
       -- From Gloas, the churn of deposits is the churn of activations alone.
-      depositChurnLimit config state = .ok churn ∧
+      depositChurnLimitAtFork config state = .ok churn ∧
       -- The churn available is the churn left from the last epoch and the churn of deposits.
       liftArith (addChecked (state.depositBalanceToConsume electra) churn) = .ok available ∧
       -- The pass stops at a deposit that waits for the first slot of the finalized epoch.
@@ -292,7 +292,7 @@ theorem processPendingDeposits_pass {electra : .pectra ≤ fork}
       -- The pass reads the next epoch.
       liftArith (addChecked (getCurrentEpoch state) 1) = .ok nextEpoch ∧
       -- From Gloas, the churn of deposits is the churn of activations alone.
-      depositChurnLimit config state = .ok churn ∧
+      depositChurnLimitAtFork config state = .ok churn ∧
       -- The churn available is the churn left from the last epoch and the churn of deposits.
       liftArith (addChecked (state.depositBalanceToConsume electra) churn) = .ok available ∧
       -- A deposit waits while its slot is after the first slot of the finalized epoch.
@@ -758,14 +758,8 @@ theorem addValidatorToRegistry_pendingConsolidations {pubkey : Cryptography.Bls.
     {extras : DepositExtras}
     (computed : addValidatorToRegistry state pubkey credentials amount extras = .ok after) :
     after.pendingConsolidations = state.pendingConsolidations := by
-  unfold addValidatorToRegistry at computed
-  split at computed
-  · simp only [addValidatorToRegistryAltair, bind_ok_iff, liftAccessor_ok,
-      pure, Except.pure, Except.ok.injEq] at computed
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := computed
-    rfl
-  · split at computed <;> cases computed
-    rfl
+  obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok computed
+  rfl
 
 /-- A pending deposit keeps the pending consolidations. -/
 theorem applyPendingDeposit_pendingConsolidations {deposit : PendingDeposit}
@@ -794,14 +788,8 @@ theorem addValidatorToRegistry_history {pubkey : Cryptography.Bls.BLSPubkey}
     (computed : addValidatorToRegistry state pubkey credentials amount extras = .ok after) :
     after.slashings = state.slashings ∧ after.historicalRoots = state.historicalRoots ∧
       after.historicalSummaries = state.historicalSummaries := by
-  unfold addValidatorToRegistry at computed
-  split at computed
-  · simp only [addValidatorToRegistryAltair, bind_ok_iff, liftAccessor_ok,
-      pure, Except.pure, Except.ok.injEq] at computed
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := computed
-    exact ⟨rfl, rfl, rfl⟩
-  · split at computed <;> cases computed
-    exact ⟨rfl, rfl, rfl⟩
+  obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok computed
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- A pending deposit keeps the slashed balances and the historical roots.
 

@@ -154,10 +154,10 @@ theorem processValidatorPqRegistrationRequest_registrations_ok
 /-- The exit queue changes no PQ registration. -/
 private theorem exitQueue_registrations {config : Config} {state after : BeaconState preset fork}
     {exitBalance : Gwei} {epoch : Epoch}
-    (computed : exitQueue config state exitBalance = .ok (after, epoch)) :
+    (computed : exitEpochAndUpdateChurnAtFork config state exitBalance = .ok (after, epoch)) :
     after.validatorPqRegistrations = state.validatorPqRegistrations := by
   revert after epoch
-  unfold exitQueue
+  unfold exitEpochAndUpdateChurnAtFork
   split
   · rename_i electra
     intro after epoch computed
@@ -205,10 +205,10 @@ theorem initiateValidatorExit_registrations {config : Config}
     summed, set⟩
   · exact absurd notStarted started
   · -- The queue reads no registrations, and the write of the validator changes none.
-    have mapped := exitQueue_removeValidatorPqRegistration (config := config)
+    have mapped := exitEpochAndUpdateChurnAtFork_removeValidatorPqRegistration (config := config)
       (state := state) (index := index) exiting.effectiveBalance
     rw [queue] at mapped
-    cases hq : exitQueue config state exiting.effectiveBalance with
+    cases hq : exitEpochAndUpdateChurnAtFork config state exiting.effectiveBalance with
     | error err => rw [hq] at mapped; cases mapped
     | ok pair =>
       rw [hq] at mapped

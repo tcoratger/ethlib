@@ -331,7 +331,7 @@ def getLcExecutionRoot (config : Config) (header : LightClientHeader preset fork
 
 /-- Whether a light client header is valid for the fork of its slot.
 
-A header of a fork before Capella is always valid. -/
+A header of Altair or Bellatrix is always valid, and a header of an earlier fork gives an error. -/
 def isValidLightClientHeader (config : Config) (header : LightClientHeader preset fork) :
     Except LightClientError Bool := do
   -- The fork is Altair or later, the first with a light client; an earlier fork fails.
@@ -507,12 +507,6 @@ def initializeLightClientStore (config : Config) (trustedBlockRoot : Root)
     previousMaxActiveParticipants := 0
     currentMaxActiveParticipants := 0 }
 
-/-- The keys of the members of a committee whose bit is set, in committee order. -/
-def SyncCommittee.participantKeys (committee : SyncCommittee preset)
-    (aggregate : SyncAggregate preset) : Array BLSPubkey :=
-  ((aggregate.syncCommitteeBits.bits.toList.zip committee.pubkeys.toList).filterMap
-    fun (bit, key) => if bit then some key else none).toArray
-
 /-- The finality check of an update, which reads no store.
 
 The finalized root of the empty header is zero. -/
@@ -637,11 +631,11 @@ def validateLightClientUpdate (config : Config) (checks : SignatureChecks)
     -- The next committee climbs to the attested state root by its branch.
     validateNextSyncCommitteeBranch config update
   -- The keys of the signers, in the current committee for `q = p`, and else in the next one.
-  let keys := (store.signatureCommittee update).participantKeys aggregate
+  let keys := (store.signatureCommittee update).participantKeys aggregate.syncCommitteeBits
   -- The root of the attested beacon header, at the fork version of slot `max(s, 1) - 1`.
   let signingRoot ← syncCommitteeSigningRoot config update genesisValidatorsRoot
   -- The aggregate signature verifies for those keys and that root.
-  ensure (checks.fastAggregateVerify keys (packBytes signingRoot)
+  ensure (checks.fastAggregateVerify keys (bytesOfVector signingRoot)
     aggregate.syncCommitteeSignature = true) (.invalidSignature signingRoot)
 
 /-- The store after it applies an update that it has checked. -/

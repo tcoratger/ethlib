@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Consensus.DataAvailability.Column
+public import EthLib.Consensus.Proofs.DataAvailability.ColumnShape
 public import EthLib.Consensus.Proofs.Containers.Block
 public import EthLib.Consensus.Proofs.DataAvailability.Blob
 public import EthLib.Consensus.Proofs.ForkSchedule
@@ -9,6 +10,7 @@ public import EthLib.Serialization.Proofs.Ssz.Typed.Since
 public import EthLib.Cryptography.Proofs.Kzg.RecoveryRoundTrip
 public import EthLib.Cryptography.Proofs.Kzg.PeerDasColumnGames
 import EthLib.Base.Proofs.Bytes
+import EthLib.Base.Proofs.Uint64
 
 /-!
 # Proofs: the data column sidecars
@@ -514,6 +516,119 @@ theorem getDataColumnSidecarsFromBlock_root {preset : Preset} {fork : Fork}
   rw [slots, roots]
   exact ⟨rooted, rfl⟩
 
+open Cryptography.Kzg in
+/-- A built sidecar comes from one or more rows, and its index names a column.
+
+It holds one cell and one proof of each row. -/
+theorem shape_of_mem_getDataColumnSidecars {preset : Preset} {fork : Fork}
+    {header : Until .glamsterdam fork (SignedBeaconBlockHeader fork)}
+    {commitments : Until .glamsterdam fork (BlobKZGCommitments preset fork)}
+    {branch : Until .glamsterdam fork
+      (Vector Bytes32 preset.KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH.toNat)}
+    {root : Since .glamsterdam fork Root} {slot : Since .glamsterdam fork Slot}
+    {rows : List (Array Cell × Array KZGProof)} {sidecars : List (DataColumnSidecar preset fork)}
+    (built : getDataColumnSidecars preset header commitments branch root slot rows = .ok sidecars)
+    {sidecar : DataColumnSidecar preset fork} (member : sidecar ∈ sidecars) :
+    rows ≠ [] ∧ sidecar.index < preset.NUMBER_OF_COLUMNS ∧
+      sidecar.column.data.size = rows.length ∧ sidecar.kzgProofs.data.size = rows.length := by
+  obtain ⟨lengths, entries⟩ := getDataColumnSidecars_spec built
+  obtain ⟨i, inside, rfl⟩ := List.getElem_of_mem member
+  obtain ⟨indexed, cellsOf, proofsOf, -⟩ := entries i inside
+  -- A sidecar exists, so there is a row, and `i` is a column index.
+  have filled : rows ≠ [] := fun empty => by
+    simp only [lengths, empty, ↓reduceIte] at inside
+    exact Nat.not_lt_zero _ inside
+  have column : i < preset.NUMBER_OF_COLUMNS.toNat := by
+    simpa only [lengths, filled, ↓reduceIte] using inside
+  -- The column has one cell and one proof per row.
+  have cells := congrArg List.length cellsOf
+  have proofs := congrArg List.length proofsOf
+  simp only [List.length_map, Array.length_toList] at cells proofs
+  refine ⟨filled, ?_, cells, proofs⟩
+  rw [indexed, UInt64.lt_iff_toNat_lt,
+    Uint64.toNat_toUInt64 (Nat.lt_trans column (UInt64.toNat_lt preset.NUMBER_OF_COLUMNS))]
+  exact column
+
+open Cryptography.Kzg in
+/-- A sidecar of the column builder passes its shape check exactly when two conditions hold.
+
+Before Gloas, the rows fit the blob limit; from Gloas, the bid holds one commitment per row. -/
+theorem verifyDataColumnSidecar_eq_true_iff_of_getDataColumnSidecars {preset : Preset}
+    {config : Config} {fork : Fork}
+    {header : Until .glamsterdam fork (SignedBeaconBlockHeader fork)}
+    {commitments : Until .glamsterdam fork (BlobKZGCommitments preset fork)}
+    {branch : Until .glamsterdam fork
+      (Vector Bytes32 preset.KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH.toNat)}
+    {root : Since .glamsterdam fork Root} {slot : Since .glamsterdam fork Slot}
+    {bidCommitments : Since .glamsterdam fork (BlobKZGCommitments preset fork)}
+    {rows : List (Array Cell × Array KZGProof)} {sidecars : List (DataColumnSidecar preset fork)}
+    (built : getDataColumnSidecars preset header commitments branch root slot rows = .ok sidecars)
+    {sidecar : DataColumnSidecar preset fork} (member : sidecar ∈ sidecars) :
+    verifyDataColumnSidecar preset config sidecar bidCommitments = true ↔
+      -- Before Gloas, the rows number at most the blob limit at the epoch of the header.
+      (∀ beforeGloas : fork < .glamsterdam, rows.length ≤
+        (config.getBlobParameters
+          (computeEpochAtSlot preset (header beforeGloas).message.slot)).maxBlobsPerBlock.toNat) ∧
+      -- From Gloas, the bid holds one commitment per row.
+      (∀ gloas : .glamsterdam ≤ fork, (bidCommitments gloas).data.size = rows.length) := by
+  obtain ⟨filled, index, cells, proofs⟩ := shape_of_mem_getDataColumnSidecars built member
+  have positive : rows.length ≠ 0 := by simpa using filled
+  rw [verifyDataColumnSidecar_eq_true_iff, cells, proofs]
+  unfold DataColumnSidecar.commitments
+  by_cases beforeGloas : fork < .glamsterdam
+  · -- Before Gloas the sidecar carries the commitments of the build, one per row.
+    obtain ⟨i, inside, rfl⟩ := List.getElem_of_mem member
+    obtain ⟨-, -, -, carriedOf, headerOf, -⟩ := (getDataColumnSidecars_spec built).2 i inside
+    have count : (commitments beforeGloas).data.size = rows.length :=
+      (getDataColumnSidecars_length_of_lt_glamsterdam beforeGloas built).symm
+    have later : ¬.glamsterdam ≤ fork := not_glamsterdam_le beforeGloas
+    simp [beforeGloas, carriedOf, headerOf, count, positive, later, index]
+  · -- From Gloas the check counts the commitments of the bid, with no limit.
+    have gloas := not_lt_glamsterdam beforeGloas
+    simp only [beforeGloas, ↓reduceDIte, IsEmpty.forall_iff, true_and, index]
+    constructor
+    · rintro ⟨-, same, -⟩ _
+      exact same.symm
+    · intro same
+      rw [same gloas]
+      exact ⟨positive, rfl, rfl⟩
+
+open Cryptography.Kzg in
+/-- Each sidecar built from a block passes its shape check when its rows fit the block.
+
+Before Gloas, they fit the blob limit; from Gloas, the bid holds one commitment per row. -/
+theorem verifyDataColumnSidecar_of_getDataColumnSidecarsFromBlock {preset : Preset}
+    {config : Config} {fork : Fork} (deneb : .dencun ≤ fork)
+    {signed : SignedBeaconBlock preset fork} {rows : List (Array Cell × Array KZGProof)}
+    {sidecars : List (DataColumnSidecar preset fork)}
+    -- Before Gloas, the rows number at most the blob limit at the epoch of the block.
+    (limit : fork < .glamsterdam → rows.length ≤
+      (config.getBlobParameters
+        (computeEpochAtSlot preset signed.message.slot)).maxBlobsPerBlock.toNat)
+    -- From Gloas, the bid of the block holds one commitment per row.
+    (bid : ∀ gloas : .glamsterdam ≤ fork,
+      (signed.message.bidCommitments gloas).data.size = rows.length)
+    (built : getDataColumnSidecarsFromBlock deneb signed rows = .ok sidecars) :
+    -- From Gloas, the check reads the commitments of the bid of the block.
+    ∀ sidecar ∈ sidecars,
+      verifyDataColumnSidecar preset config sidecar signed.message.bidCommitments = true := by
+  unfold getDataColumnSidecarsFromBlock at built
+  split at built
+  · rename_i beforeGloas
+    obtain ⟨header, headed, built⟩ := bind_ok_iff.mp built
+    obtain ⟨_, -, built⟩ := bind_ok_iff.mp built
+    -- The header carries the slot of the block.
+    have slot : header.message.slot = signed.message.slot := by
+      rw [(signedHeader_eq_ok_iff.mp headed).2]
+    exact fun _ member =>
+      (verifyDataColumnSidecar_eq_true_iff_of_getDataColumnSidecars built member).mpr
+        ⟨fun _ => slot ▸ limit beforeGloas, bid⟩
+  · rename_i later
+    obtain ⟨_, -, built⟩ := bind_ok_iff.mp built
+    exact fun _ member =>
+      (verifyDataColumnSidecar_eq_true_iff_of_getDataColumnSidecars built member).mpr
+        ⟨fun before => absurd before later, bid⟩
+
 section Inclusion
 
 variable {preset : Preset} {fork : Fork}
@@ -733,17 +848,14 @@ theorem ascending_check_false {indices : List Nat} (sorted : indices.Pairwise (�
   rw [getElem!_pos _ i (by simp; omega), getElem!_pos _ (i + 1) (by simp; omega)]
   simpa using hlt
 
-private theorem toNat_toUInt64_of_lt {n : Nat} (small : n < 2 ^ 64) : n.toUInt64.toNat = n := by
-  rw [Nat.toUInt64_eq, UInt64.toNat_ofNat_of_lt' small]
-
 /-- The entries of a row of 128 cells and 128 proofs: one for each column, in order. -/
-theorem matrixRow_eq_finRange (row : RowIndex) {cells : Array Cell} {proofs : Array KZGProof}
+theorem matrixRowOfCells_eq_finRange (row : RowIndex) {cells : Array Cell} {proofs : Array KZGProof}
     (cellsSize : cells.size = CELLS_PER_EXT_BLOB) (proofsSize : proofs.size = CELLS_PER_EXT_BLOB) :
-    matrixRow row cells proofs =
+    matrixRowOfCells row cells proofs =
       (List.finRange CELLS_PER_EXT_BLOB).map fun c =>
         ⟨cells[c.val]'(by simp [cellsSize]), proofs[c.val]'(by simp [proofsSize]),
           c.val.toUInt64, row⟩ := by
-  unfold matrixRow
+  unfold matrixRowOfCells
   apply List.ext_getElem (by simp [cellsSize, proofsSize])
   intro i _ _
   simp
@@ -751,21 +863,21 @@ theorem matrixRow_eq_finRange (row : RowIndex) {cells : Array Cell} {proofs : Ar
 /-- The entries of a row that a filter of columns keeps: one for each kept column, in order.
 
 The row has 128 cells and 128 proofs. -/
-theorem filter_matrixRow (keep : DataAvailability.ColumnIndex → Bool) (row : RowIndex)
+theorem filter_matrixRowOfCells (keep : DataAvailability.ColumnIndex → Bool) (row : RowIndex)
     {cells : Array Cell} {proofs : Array KZGProof}
     (cellsSize : cells.size = CELLS_PER_EXT_BLOB) (proofsSize : proofs.size = CELLS_PER_EXT_BLOB) :
-    (matrixRow row cells proofs).filter (fun e => keep e.columnIndex) =
+    (matrixRowOfCells row cells proofs).filter (fun e => keep e.columnIndex) =
       ((List.finRange CELLS_PER_EXT_BLOB).filter fun c => keep c.val.toUInt64).map fun c =>
         ⟨cells[c.val]'(by simp [cellsSize]), proofs[c.val]'(by simp [proofsSize]),
           c.val.toUInt64, row⟩ := by
-  rw [matrixRow_eq_finRange row cellsSize proofsSize, List.filter_map]
+  rw [matrixRowOfCells_eq_finRange row cellsSize proofsSize, List.filter_map]
   rfl
 
 /-- The kept entries of a row that FK20 computes, read by column index. -/
-private theorem filter_matrixRow_fk20 (keep : DataAvailability.ColumnIndex → Bool)
+private theorem filter_matrixRowOfCells_fk20 (keep : DataAvailability.ColumnIndex → Bool)
     (row : RowIndex) (setup : TrustedSetup) {p : PolynomialCoeff}
     (hp : p.size = FIELD_ELEMENTS_PER_BLOB) :
-    (matrixRow row (fk20CellsAndProofs setup p).1 (fk20CellsAndProofs setup p).2).filter
+    (matrixRowOfCells row (fk20CellsAndProofs setup p).1 (fk20CellsAndProofs setup p).2).filter
         (fun e => keep e.columnIndex) =
       ((List.range CELLS_PER_EXT_BLOB).filter fun c => keep c.toUInt64).map fun c =>
         ⟨(fk20CellsAndProofs setup p).1[c]!, (fk20CellsAndProofs setup p).2[c]!, c.toUInt64,
@@ -774,7 +886,7 @@ private theorem filter_matrixRow_fk20 (keep : DataAvailability.ColumnIndex → B
     size_fk20CellsAndProofs setup (polynomialCoeff := p) (by rw [hp]; decide)
   have range : List.range CELLS_PER_EXT_BLOB = (List.finRange CELLS_PER_EXT_BLOB).map Fin.val :=
     List.ext_getElem (by simp) (by simp)
-  rw [filter_matrixRow keep row cellsSize proofsSize, range, List.filter_map, List.map_map]
+  rw [filter_matrixRowOfCells keep row cellsSize proofsSize, range, List.filter_map, List.map_map]
   apply List.map_congr_left
   intro c _
   simp [getElem!_pos, cellsSize, proofsSize]
@@ -832,7 +944,8 @@ theorem recoverMatrix_computeMatrix {setup : TrustedSetup} {blobs : List Blob}
   have hrow : ∀ i (hi : i < blobs.length), ∃ p : PolynomialCoeff,
       p.size = FIELD_ELEMENTS_PER_BLOB ∧
       rows[i]'(hlen ▸ hi) =
-        matrixRow i.toUInt64 (fk20CellsAndProofs setup p).1 (fk20CellsAndProofs setup p).2 := by
+        matrixRowOfCells i.toUInt64 (fk20CellsAndProofs setup p).1
+            (fk20CellsAndProofs setup p).2 := by
     intro i hi
     have step := Base.mapM_ok_getElem computedRows i (by rw [List.length_zipIdx]; exact hi)
     simp only [List.getElem_zipIdx, Nat.zero_add, computeMatrixRow] at step
@@ -863,12 +976,13 @@ theorem recoverMatrix_computeMatrix {setup : TrustedSetup} {blobs : List Blob}
     intro k hk
     have hk' := List.mem_range.mp hk
     obtain ⟨p, hp, hpk⟩ := hrow k hk'
-    simp only [Function.comp, getElem!_pos rows k (hlen ▸ hk'), hpk, filter_matrixRow_fk20 _ _ _ hp]
+    simp only [Function.comp, getElem!_pos rows k (hlen ▸ hk'), hpk,
+        filter_matrixRowOfCells_fk20 _ _ _ hp]
     by_cases same : k = j
     · subst same
       simp only [↓reduceIte]
       rw [getElem!_pos rows k (hlen ▸ hk'), hpk,
-        filter_matrixRow_fk20 _ _ _ hp, List.filter_eq_self.mpr]
+        filter_matrixRowOfCells_fk20 _ _ _ hp, List.filter_eq_self.mpr]
       intro e he
       obtain ⟨c, _, rfl⟩ := List.mem_map.mp he
       simp
@@ -878,14 +992,14 @@ theorem recoverMatrix_computeMatrix {setup : TrustedSetup} {blobs : List Blob}
       obtain ⟨c, _, rfl⟩ := List.mem_map.mp he
       have differ : k.toUInt64 ≠ j.toUInt64 := fun eq => same (by
         have := congrArg UInt64.toNat eq
-        rwa [toNat_toUInt64_of_lt (by omega), toNat_toUInt64_of_lt (by omega)] at this)
+        rwa [Uint64.toNat_toUInt64 (by omega), Uint64.toNat_toUInt64 (by omega)] at this)
       simpa using differ
   -- The kept columns are ascending and below 128.
   have hkeptlt : ∀ c ∈ (List.range CELLS_PER_EXT_BLOB).filter (fun c => keep c.toUInt64),
       c < CELLS_PER_EXT_BLOB := fun c hc => List.mem_range.mp (List.mem_filter.mp hc).1
   have hsorted : ((List.range CELLS_PER_EXT_BLOB).filter fun c => keep c.toUInt64).Pairwise
       (· < ·) := List.pairwise_lt_range.filter _
-  rw [recoverMatrix_eq, toNat_toUInt64_of_lt fits]
+  rw [recoverMatrix_eq, Uint64.toNat_toUInt64 fits]
   rw [Base.mapM_eq_ok_map (g := fun j => rows[j]!) ?_]
   · have hrows : ((List.range blobs.length).map fun j => rows[j]!) = rows := by
       apply List.ext_getElem (by simp [hlen])
@@ -898,7 +1012,8 @@ theorem recoverMatrix_computeMatrix {setup : TrustedSetup} {blobs : List Blob}
   have hj' := List.mem_range.mp hj
   obtain ⟨p, hp, hpj⟩ := hrow j hj'
   unfold recoverMatrixRow
-  simp only [hselect j hj', getElem!_pos rows j (hlen ▸ hj'), hpj, filter_matrixRow_fk20 _ _ _ hp,
+  simp only [hselect j hj', getElem!_pos rows j (hlen ▸ hj'), hpj,
+      filter_matrixRowOfCells_fk20 _ _ _ hp,
     List.map_map]
   have hidx : List.map ((fun x => UInt64.toNat x.columnIndex) ∘ fun c =>
       (⟨(fk20CellsAndProofs setup p).1[c]!, (fk20CellsAndProofs setup p).2[c]!, c.toUInt64,
@@ -908,7 +1023,7 @@ theorem recoverMatrix_computeMatrix {setup : TrustedSetup} {blobs : List Blob}
     conv_rhs => rw [← List.map_id ((List.range CELLS_PER_EXT_BLOB).filter fun c => keep c.toUInt64)]
     apply List.map_congr_left
     intro c hc
-    exact toNat_toUInt64_of_lt (Nat.lt_trans (hkeptlt c hc) (by decide))
+    exact Uint64.toNat_toUInt64 (Nat.lt_trans (hkeptlt c hc) (by decide))
   have hcells : (List.map ((fun x => x.cell) ∘ fun c =>
       (⟨(fk20CellsAndProofs setup p).1[c]!, (fk20CellsAndProofs setup p).2[c]!, c.toUInt64,
         j.toUInt64⟩ : MatrixEntry))
@@ -1099,9 +1214,8 @@ theorem verifyDataColumnSidecarKzgProofs_of_getDataColumnSidecars {preset : Pres
     · exact bid (not_lt_glamsterdam ‹_›)
   have rowCount := mapM_ok_length computed
   have commitCount := mapM_ok_length committed
-  have cellCount := congrArg List.length cellsOf
-  have proofCount := congrArg List.length proofsOf
-  simp only [List.length_map, Array.length_toList] at cellCount proofCount commitCount
+  obtain ⟨-, -, cellCount, proofCount⟩ := shape_of_mem_getDataColumnSidecars built member
+  simp only [Array.length_toList] at commitCount
   unfold verifyDataColumnSidecarKzgProofs
   refine getD_toOption_of_ok ?_
   refine verifyCellKzgProofBatch_computeCellsAndKzgProofs wellFormed (by simp; omega)
@@ -1124,7 +1238,7 @@ theorem verifyDataColumnSidecarKzgProofs_of_getDataColumnSidecars {preset : Pres
   -- A computed row has the 128 cells and proofs of an extended blob.
   have sizes := size_computeCellsAndKzgProofs rowOk
   -- Index `i` fits in 64 bits, since it is below the 128 cells of a row.
-  have small : (i.toUInt64).toNat = i := toNat_toUInt64_of_lt (by
+  have small : (i.toUInt64).toNat = i := Uint64.toNat_toUInt64 (by
     have : Cryptography.Kzg.Constants.CELLS_PER_EXT_BLOB = 128 := by decide
     omega)
   have hc : k < sidecars[i].column.data.size := by omega

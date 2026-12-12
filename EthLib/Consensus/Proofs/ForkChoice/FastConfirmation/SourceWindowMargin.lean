@@ -344,7 +344,7 @@ private theorem supportersOf_mem_range_of_near_parent {checks : SignatureChecks}
     (participantsOk : store.getCommitteesBetweenSlots config fork head startSlot lastSlot =
       .ok participants)
     -- The next fork, if any, starts after the current epoch.
-    (forkWindow : ∀ next ∈ config.nextFork fork,
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork,
       (computeEpochAtSlot preset currentSlot).toNat < next.2.toNat) :
     ∀ v ∈ store.supportersOf fork balanceSource ⟨root, .pending⟩, v ∈ participants := by
   intro v supporter
@@ -569,7 +569,7 @@ private theorem caller_margin_sets {checks : SignatureChecks}
       ⟨root, .pending⟩ = .ok support)
     (adversaryOk : store.getAdversarialWeight config fork head source root = .ok adversary)
     -- The next fork, if any, starts after the current epoch.
-    (forkWindow : ∀ next ∈ config.nextFork fork,
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork,
       (computeEpochAtSlot preset slot).toNat < next.2.toNat) :
     ∃ startSlot advParticipants, ∃ I : Finset ValidatorIndex,
       first ≤ startSlot ∧ (startSlot ≤ last ∨ Store.activeMembers source advParticipants = ∅) ∧
@@ -2469,7 +2469,7 @@ public theorem Execution.source_surplus_or_historical_evidence_with [DecidablePr
       source first receiverLast exitAllowance) {horizon : Epoch}
     (bounded : HonestStoreEpochsBounded (e := e) horizon time)
     -- The next fork, if any, starts after the horizon.
-    (forkWindow : ∀ next ∈ config.nextFork fork, horizon.toNat < next.2.toNat)
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork, horizon.toNat < next.2.toNat)
     (roots : HeldBlockStateRootsNonzero (e := e) time)
     (unslashed : HonestCountedStatesUnslashed (e := e) time)
     (ceiling : CheckpointStakeCeiling (e := e) (2 * 10 ^ 17) time)
@@ -2921,7 +2921,7 @@ public theorem Execution.source_surplus_or_historical_evidence [DecidablePred (�
       first receiverLast) {horizon : Epoch}
     (bounded : HonestStoreEpochsBounded (e := e) horizon time)
     -- The next fork, if any, starts after the horizon.
-    (forkWindow : ∀ next ∈ config.nextFork fork, horizon.toNat < next.2.toNat)
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork, horizon.toNat < next.2.toNat)
     (roots : HeldBlockStateRootsNonzero (e := e) time)
     (unslashed : HonestCountedStatesUnslashed (e := e) time)
     -- The stake ceiling of `2 * 10^17` Gwei is `2 * 10^8` ETH, above mainnet's active stake.
@@ -3060,7 +3060,7 @@ public theorem Execution.honest_vote_of_caller_margin [DecidablePred (· ∈ J)]
     (near : callerEpoch.toNat ≤ historicalEpoch.toNat + 1)
     (absent : AnchorParentAbsent (e := e) time)
     -- The next fork, if any, starts after the current epoch.
-    (forkWindow : ∀ next ∈ config.nextFork fork,
+    (forkWindow : ∀ next ∈ config.nextConsensusFork fork,
       (computeEpochAtSlot preset slot).toNat < next.2.toNat) :
     -- That supporter sent a vote, by the call, for a block above the root, before the call's slot.
     ∃ v ∈ J, ∃ i, (e.world i).time ≤ (e.world n).time ∧ ∃ m ∈ (e.world i).sent, ∃ data,

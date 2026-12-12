@@ -5,6 +5,7 @@ public import EthLib.Base.Proofs.MapM
 public import EthLib.Base.Proofs.Uint64
 public import EthLib.Consensus.Churn
 import Batteries.Data.UInt
+import EthLib.Base.Proofs.Nat
 import EthLib.Consensus.Proofs.Time
 
 /-!
@@ -34,16 +35,18 @@ The churn left plus the amount equals the churn available at the first open epoc
 Each epoch that the queue adds contributes one more full churn to that sum.
 
 If the queue adds epochs, it takes the fewest, so less than one full churn is left in the last. -/
-theorem churnQueue_spend {earliestEpoch firstEpoch perEpochChurn churnLeft amount epoch left :
+theorem placeInChurnQueue_spend
+    {earliestEpoch firstEpoch perEpochChurn churnLeft amount epoch left :
     UInt64}
     (computed :
-      churnQueue earliestEpoch firstEpoch perEpochChurn churnLeft amount = .ok (epoch, left)) :
+      placeInChurnQueue earliestEpoch firstEpoch perEpochChurn churnLeft amount = .ok
+        (epoch, left)) :
     max earliestEpoch firstEpoch ≤ epoch ∧
       left.toNat + amount.toNat =
         (if earliestEpoch < max earliestEpoch firstEpoch then perEpochChurn else churnLeft).toNat +
           (epoch.toNat - (max earliestEpoch firstEpoch).toNat) * perEpochChurn.toNat ∧
       (epoch = max earliestEpoch firstEpoch ∨ left.toNat < perEpochChurn.toNat) := by
-  unfold churnQueue at computed
+  unfold placeInChurnQueue at computed
   dsimp only at computed
   generalize max earliestEpoch firstEpoch = first at computed ⊢
   generalize (if earliestEpoch < first then perEpochChurn else churnLeft) = available at computed ⊢
@@ -107,37 +110,38 @@ theorem churnQueue_spend {earliestEpoch firstEpoch perEpochChurn churnLeft amoun
     · omega
 
 /-- An amount that fits the churn available takes the first open epoch, and leaves the rest. -/
-theorem churnQueue_of_le {earliestEpoch firstEpoch perEpochChurn churnLeft amount : UInt64}
+theorem placeInChurnQueue_of_le {earliestEpoch firstEpoch perEpochChurn churnLeft amount : UInt64}
     (fits :
       amount ≤ if earliestEpoch < max earliestEpoch firstEpoch then perEpochChurn else churnLeft) :
-    churnQueue earliestEpoch firstEpoch perEpochChurn churnLeft amount =
+    placeInChurnQueue earliestEpoch firstEpoch perEpochChurn churnLeft amount =
       .ok (max earliestEpoch firstEpoch,
         (if earliestEpoch < max earliestEpoch firstEpoch then perEpochChurn else churnLeft) -
           amount) := by
-  simp only [churnQueue, fits, ↓reduceIte, pure, Except.pure]
+  simp only [placeInChurnQueue, fits, ↓reduceIte, pure, Except.pure]
 
 /-- The queue reads its state only through the first open epoch and the churn available there.
 
 So it places an amount as it would from that epoch, with that churn left. -/
-theorem churnQueue_normalize {earliestEpoch firstEpoch perEpochChurn churnLeft amount : UInt64} :
-    churnQueue earliestEpoch firstEpoch perEpochChurn churnLeft amount =
-      churnQueue (max earliestEpoch firstEpoch) firstEpoch perEpochChurn
+theorem placeInChurnQueue_normalize
+    {earliestEpoch firstEpoch perEpochChurn churnLeft amount : UInt64} :
+    placeInChurnQueue earliestEpoch firstEpoch perEpochChurn churnLeft amount =
+      placeInChurnQueue (max earliestEpoch firstEpoch) firstEpoch perEpochChurn
         (if earliestEpoch < max earliestEpoch firstEpoch then perEpochChurn else churnLeft)
         amount := by
   have same : max (max earliestEpoch firstEpoch) firstEpoch = max earliestEpoch firstEpoch := by
     by_cases order : earliestEpoch ≤ firstEpoch
     · simp only [UInt64.max_def, order, ↓reduceIte, UInt64.le_refl]
     · simp only [UInt64.max_def, order, ↓reduceIte]
-  simp only [churnQueue, same, UInt64.lt_irrefl, ↓reduceIte]
+  simp only [placeInChurnQueue, same, UInt64.lt_irrefl, ↓reduceIte]
 
 /-- Amounts queued in turn, from an open epoch no earlier than the first epoch allowed.
 
 The queue never moves back, and it spends exactly the amounts, one full churn per added epoch. -/
-private theorem churnQueue_foldlM {firstEpoch perEpochChurn : UInt64} :
+private theorem placeInChurnQueue_foldlM {firstEpoch perEpochChurn : UInt64} :
     ∀ {amounts : List UInt64} {earliestEpoch churnLeft epoch left : UInt64},
       firstEpoch ≤ earliestEpoch →
       amounts.foldlM (fun (queue : UInt64 × UInt64) amount =>
-          churnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
+          placeInChurnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
         (earliestEpoch, churnLeft) = .ok (epoch, left) →
       earliestEpoch ≤ epoch ∧
         left.toNat + (amounts.map UInt64.toNat).sum =
@@ -154,10 +158,10 @@ private theorem churnQueue_foldlM {firstEpoch perEpochChurn : UInt64} :
       split
       · exact UInt64.le_antisymm first ‹_›
       · rfl
-    obtain ⟨placed, spent, -⟩ := churnQueue_spend step
+    obtain ⟨placed, spent, -⟩ := placeInChurnQueue_spend step
     rw [open_] at placed spent
     simp only [UInt64.lt_irrefl, ↓reduceIte] at spent
-    obtain ⟨later, total⟩ := churnQueue_foldlM (UInt64.le_trans first placed) folded
+    obtain ⟨later, total⟩ := placeInChurnQueue_foldlM (UInt64.le_trans first placed) folded
     refine ⟨UInt64.le_trans placed later, ?_⟩
     have placed := UInt64.le_iff_toNat_le.mp placed
     have later := UInt64.le_iff_toNat_le.mp later
@@ -173,38 +177,40 @@ private theorem churnQueue_foldlM {firstEpoch perEpochChurn : UInt64} :
 /-- Amounts queued in turn, from an open epoch no earlier than the first epoch allowed.
 
 The last amount takes an epoch no earlier than the open epoch at the start. -/
-theorem churnQueue_foldlM_epoch {firstEpoch perEpochChurn earliestEpoch churnLeft epoch left :
+theorem placeInChurnQueue_foldlM_epoch
+    {firstEpoch perEpochChurn earliestEpoch churnLeft epoch left :
     UInt64} {amounts : List UInt64} (first : firstEpoch ≤ earliestEpoch)
     (computed : amounts.foldlM (fun (queue : UInt64 × UInt64) amount =>
-        churnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
+        placeInChurnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
       (earliestEpoch, churnLeft) = .ok (epoch, left)) :
     earliestEpoch ≤ epoch :=
-  (churnQueue_foldlM first computed).1
+  (placeInChurnQueue_foldlM first computed).1
 
 /-- Amounts queued in turn, from an open epoch no earlier than the first epoch allowed.
 
 The churn left at the end plus the amounts equals the churn left at the start.
 
 Each epoch that the queue moves past adds one full churn to that sum. -/
-theorem churnQueue_foldlM_spend {firstEpoch perEpochChurn earliestEpoch churnLeft epoch left :
+theorem placeInChurnQueue_foldlM_spend
+    {firstEpoch perEpochChurn earliestEpoch churnLeft epoch left :
     UInt64} {amounts : List UInt64} (first : firstEpoch ≤ earliestEpoch)
     (computed : amounts.foldlM (fun (queue : UInt64 × UInt64) amount =>
-        churnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
+        placeInChurnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
       (earliestEpoch, churnLeft) = .ok (epoch, left)) :
     left.toNat + (amounts.map UInt64.toNat).sum =
       churnLeft.toNat + (epoch.toNat - earliestEpoch.toNat) * perEpochChurn.toNat :=
-  (churnQueue_foldlM first computed).2
+  (placeInChurnQueue_foldlM first computed).2
 
 /-- Calls at varying rates spend at most the starting capacity plus a cap per epoch advanced.
 
 The queue epoch never moves back.
 
 A call whose first epoch is later resets the queue and drops the unspent capacity. -/
-theorem churnQueue_window_le (cap : Nat) :
+theorem placeInChurnQueue_window_le (cap : Nat) :
     ∀ (calls : List (UInt64 × UInt64 × UInt64)) (earliest available epoch left : UInt64),
       (∀ call ∈ calls, call.2.1.toNat ≤ cap) →
       calls.foldlM (fun (queue : UInt64 × UInt64) call =>
-        churnQueue queue.1 call.1 call.2.1 queue.2 call.2.2) (earliest, available) =
+        placeInChurnQueue queue.1 call.1 call.2.1 queue.2 call.2.2) (earliest, available) =
           .ok (epoch, left) →
       earliest.toNat ≤ epoch.toNat ∧
         left.toNat + (calls.map fun c => c.2.2.toNat).sum ≤
@@ -219,7 +225,7 @@ theorem churnQueue_window_le (cap : Nat) :
     intro earliest available epoch left rates computed
     simp only [List.foldlM_cons, bind_ok_iff] at computed
     obtain ⟨⟨middle, remaining⟩, queued, restOk⟩ := computed
-    obtain ⟨placed, spent, _⟩ := churnQueue_spend queued
+    obtain ⟨placed, spent, _⟩ := placeInChurnQueue_spend queued
     have rate := rates call (by simp)
     have later := UInt64.le_iff_toNat_le.mp placed
     rw [UInt64.toNat_max] at later
@@ -258,14 +264,14 @@ The epochs never move back, so the amounts placed up to an epoch are the first o
 
 So the balance placed up to an epoch is at most the churn left, plus a full churn per later epoch.
 -/
-theorem churnQueue_foldlM_le {firstEpoch perEpochChurn earliestEpoch churnLeft epoch left :
+theorem placeInChurnQueue_foldlM_le {firstEpoch perEpochChurn earliestEpoch churnLeft epoch left :
     UInt64} {amounts : List UInt64}
     (computed : amounts.foldlM (fun (queue : UInt64 × UInt64) amount =>
-        churnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
+        placeInChurnQueue queue.1 firstEpoch perEpochChurn queue.2 amount)
       (earliestEpoch, churnLeft) = .ok (epoch, left)) :
     (amounts.map UInt64.toNat).sum ≤
       churnLeft.toNat + (epoch.toNat - earliestEpoch.toNat) * perEpochChurn.toNat := by
-  have calls := churnQueue_window_le perEpochChurn.toNat
+  have calls := placeInChurnQueue_window_le perEpochChurn.toNat
     (amounts.map fun amount => (firstEpoch, perEpochChurn, amount)) earliestEpoch churnLeft
     epoch left (by simp) (by rw [List.foldlM_map]; exact computed)
   simp only [List.map_map, Function.comp_def] at calls
@@ -408,27 +414,27 @@ theorem getActivationChurnLimit_of_exit {config : Config} {state : BeaconState p
   simp only [getActivationChurnLimit, exitOk, bind, Except.bind, pure, Except.pure]
 
 /-- From Gloas, the pending deposits take the churn of activations. -/
-theorem depositChurnLimit_of_gloas {config : Config} {state : BeaconState preset fork}
+theorem depositChurnLimitAtFork_of_gloas {config : Config} {state : BeaconState preset fork}
     (gloas : .glamsterdam ≤ fork) :
-    depositChurnLimit config state = getActivationChurnLimit config state := by
-  simp only [depositChurnLimit, gloas, ↓reduceIte]
+    depositChurnLimitAtFork config state = getActivationChurnLimit config state := by
+  simp only [depositChurnLimitAtFork, gloas, ↓reduceIte]
 
 /-- Before Gloas, the pending deposits take the churn that activations and exits share. -/
-theorem depositChurnLimit_of_lt {config : Config} {state : BeaconState preset fork}
+theorem depositChurnLimitAtFork_of_lt {config : Config} {state : BeaconState preset fork}
     (before : fork < .glamsterdam) :
-    depositChurnLimit config state = getActivationExitChurnLimit config state := by
+    depositChurnLimitAtFork config state = getActivationExitChurnLimit config state := by
   have notGloas : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt before
-  simp only [depositChurnLimit, notGloas, ↓reduceIte]
+  simp only [depositChurnLimitAtFork, notGloas, ↓reduceIte]
 
 /-- From Electra, a churn of deposits that succeeds divides by a quotient that is not 0.
 
 From Gloas it is the quotient of exits, and before it the quotient of the whole churn. -/
-theorem churnQuotient_ne_zero_of_depositChurnLimit {config : Config}
+theorem churnQuotient_ne_zero_of_depositChurnLimitAtFork {config : Config}
     {state : BeaconState preset fork} {churn : Gwei}
-    (computed : depositChurnLimit config state = .ok churn) :
+    (computed : depositChurnLimitAtFork config state = .ok churn) :
     (if .glamsterdam ≤ fork then config.CHURN_LIMIT_QUOTIENT_GLOAS
       else config.CHURN_LIMIT_QUOTIENT) ≠ 0 := by
-  unfold depositChurnLimit at computed
+  unfold depositChurnLimitAtFork at computed
   split at computed <;> rename_i gloas <;> simp only [gloas, ↓reduceIte]
   · simp only [getActivationChurnLimit, bind_ok_iff] at computed
     obtain ⟨_, exitOk, -⟩ := computed
@@ -453,7 +459,7 @@ structure ExitChurnRun (config : Config) (state : BeaconState preset fork)
   From Gloas it is the churn of exits alone.
 
   Before Gloas exits share it with activations. -/
-  perEpochChurnOk : exitChurnLimit config state = .ok perEpochChurn
+  perEpochChurnOk : exitChurnLimitAtFork config state = .ok perEpochChurn
   /-- The epoch at which the exit leaves.
 
   The result also records it as the earliest exit epoch of the state. -/
@@ -461,7 +467,7 @@ structure ExitChurnRun (config : Config) (state : BeaconState preset fork)
   /-- The churn left in that epoch. -/
   left : Gwei
   /-- The queue of exits places the balance at the epoch, with the churn left. -/
-  placed : churnQueue (state.earliestExitEpoch electra) firstEpoch perEpochChurn
+  placed : placeInChurnQueue (state.earliestExitEpoch electra) firstEpoch perEpochChurn
     (state.exitBalanceToConsume electra) exitBalance = .ok (epoch, left)
 
 /-- From Electra: the state with the churn of an exit spent, and the epoch of the exit. -/
@@ -512,7 +518,7 @@ structure ConsolidationChurnRun (config : Config) (state : BeaconState preset fo
   /-- The churn left in that epoch. -/
   left : Gwei
   /-- The queue of consolidations places the balance at the epoch, with the churn left. -/
-  placed : churnQueue (state.earliestConsolidationEpoch electra) firstEpoch perEpochChurn
+  placed : placeInChurnQueue (state.earliestConsolidationEpoch electra) firstEpoch perEpochChurn
     (state.consolidationBalanceToConsume electra) consolidationBalance = .ok (epoch, left)
 
 /-- From Electra: the state with the churn of a consolidation spent, and its epoch. -/
@@ -587,7 +593,7 @@ theorem computeExitEpochAndUpdateChurn_first {config : Config}
   obtain ⟨run, ⟨⟩⟩ := computeExitEpochAndUpdateChurn_steps computed
   -- The first epoch of the run is the current epoch plus one plus the seed lookahead.
   have first := (computeActivationExitEpoch_ok_iff.mp run.firstEpochOk).2
-  have placed := UInt64.le_iff_toNat_le.mp (churnQueue_spend run.placed).1
+  have placed := UInt64.le_iff_toNat_le.mp (placeInChurnQueue_spend run.placed).1
   rw [UInt64.max_def] at placed
   split at placed <;> rename_i order <;> simp only [UInt64.le_iff_toNat_le] at order ⊢ <;>
     omega
@@ -607,7 +613,7 @@ theorem computeConsolidationEpochAndUpdateChurn_first {config : Config}
   obtain ⟨run, ⟨⟩⟩ := computeConsolidationEpochAndUpdateChurn_steps computed
   -- The first epoch of the run is the current epoch plus one plus the seed lookahead.
   have first := (computeActivationExitEpoch_ok_iff.mp run.firstEpochOk).2
-  have placed := UInt64.le_iff_toNat_le.mp (churnQueue_spend run.placed).1
+  have placed := UInt64.le_iff_toNat_le.mp (placeInChurnQueue_spend run.placed).1
   rw [UInt64.max_def] at placed
   split at placed <;> rename_i order <;> simp only [UInt64.le_iff_toNat_le] at order ⊢ <;>
     omega
@@ -618,6 +624,29 @@ theorem toNat_roundToIncrement (preset : Preset) (amount : Gwei) :
       amount.toNat - amount.toNat % preset.EFFECTIVE_BALANCE_INCREMENT.toNat := by
   unfold roundToIncrement
   rw [Base.Uint64.toNat_sub_mod]
+
+/-- From Gloas, a ceiling `wide` on the total active balance bounds the exit churn of a state.
+
+The bound is the exit churn of EIP-8061 at `wide`, rounded down to an increment.
+
+It rounds after the least churn, so it is at most the Gloas envelope at `wide`.
+
+The pin needs that tighter form. -/
+theorem exitChurnLimitAtFork_le_of_total {config : Config} {s : BeaconState preset fork}
+    (gloas : .glamsterdam ≤ fork) {rate : Gwei} (wide : Nat)
+    (band : ∀ t : Gwei, getTotalActiveBalance s = .ok t → t.toNat ≤ wide)
+    (computed : exitChurnLimitAtFork config s = .ok rate) :
+    rate.toNat ≤ max config.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA.toNat
+        (wide / config.CHURN_LIMIT_QUOTIENT_GLOAS.toNat) -
+      max config.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA.toNat
+        (wide / config.CHURN_LIMIT_QUOTIENT_GLOAS.toNat) %
+        preset.EFFECTIVE_BALANCE_INCREMENT.toNat := by
+  simp only [exitChurnLimitAtFork, gloas, ↓reduceIte] at computed
+  obtain ⟨total, read, -, rfl⟩ := getExitChurnLimit_ok_iff.mp computed
+  rw [toNat_roundToIncrement, UInt64.toNat_max, UInt64.toNat_div]
+  have share :=
+    Nat.div_le_div_right (c := config.CHURN_LIMIT_QUOTIENT_GLOAS.toNat) (band total read)
+  exact Base.rounded_mono preset.EFFECTIVE_BALANCE_INCREMENT.toNat (by omega)
 
 /-- A share of a total, raised to the least churn and rounded down to an increment, is bounded.
 

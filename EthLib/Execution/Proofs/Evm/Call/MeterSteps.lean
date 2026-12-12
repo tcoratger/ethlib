@@ -73,8 +73,12 @@ variable {Q : Meter → Meter → Prop}
 theorem toChargeRules (rules : MeterRules Q) :
     ChargeRules (fork := fork) (fun a b : Evm fork Meter => Q a.gas b.gas) where
   trans := rules.trans
-  static _ gas _ := gas ▸ rules.refl _
+  static _ gas _ _ := gas ▸ rules.refl _
   charge h := rules.charge h
+  chargeMemory h := by
+    -- The charge of execution gas sets the meter, and the growth of memory leaves it alone.
+    obtain ⟨_, hm, rfl⟩ := chargeGasAndMemory_eq_ok_iff.mp h
+    exact rules.charge hm
   tstore _ _ _ _ := rules.refl _
   log _ _ := rules.refl _
 
@@ -212,13 +216,10 @@ theorem selfdestructOpStep_keeps (rules : MeterRules Q) {op : Op}
   rcases keepReads_eq_ok h with h | ⟨e, rfl⟩
   · obtain ⟨e2, h2, h⟩ := Base.bind_ok_iff.mp h
     obtain ⟨e3, h3, h⟩ := Base.bind_ok_iff.mp h
-    unfold finishSelfdestruct at h
-    split at h
-    · cases h
-    · obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
-      cases h
-      exact (rules.trans pre (rules.trans (rules.chargeGas_keeps h2 :)
-        (rules.chargeStateGas_keeps h3)) :)
+    -- The end of SELFDESTRUCT returns a run, whose result keeps the meter of the frame before it.
+    obtain ⟨_, rfl⟩ := finishSelfdestruct_steps h
+    exact (rules.trans pre (rules.trans (rules.chargeGas_keeps h2 :)
+      (rules.chargeStateGas_keeps h3)) :)
   · exact (rules.trans pre (rules.exhaust _) :)
 
 /-- SETSELFDELEGATE keeps the relation. -/
@@ -313,8 +314,8 @@ theorem instruction_keeps (rules : MeterRules Q) {op : Op}
 /-- A caller that takes in the frame of any child keeps the relation. -/
 theorem incorporateChild_keeps (rules : MeterRules Q) (caller child : Evm fork Meter) :
     Q caller.gas (incorporateChild fork caller child).gas := by
-  unfold incorporateChild
-  split <;> exact rules.absorb _ _ _
+  rw [incorporateChild_eq]
+  exact rules.absorb _ _ _
 
 /-- A call that runs no message keeps the relation. -/
 theorem skipCall_keeps (rules : MeterRules Q) {evm after : Evm fork Meter} {gas reservoir : Nat}

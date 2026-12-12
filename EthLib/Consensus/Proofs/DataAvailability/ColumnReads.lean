@@ -38,7 +38,7 @@ theorem computeMatrixRow_eq_ok_iff {setup : TrustedSetup} {blob : Blob} {row : N
     {entries : List MatrixEntry} :
     computeMatrixRow setup blob row = .ok entries ↔
       ∃ cells proofs, computeCellsAndKzgProofs setup blob = .ok (cells, proofs) ∧
-        entries = matrixRow row.toUInt64 cells proofs := by
+        entries = matrixRowOfCells row.toUInt64 cells proofs := by
   unfold computeMatrixRow
   cases computeCellsAndKzgProofs setup blob with
   | error e => simp [bind, Except.bind]
@@ -193,7 +193,7 @@ theorem getElem_commitmentVersionedHash (commitment : Cryptography.Kzg.KZGCommit
     (inside : i < 32) :
     (commitmentVersionedHash commitment).bytes[i] =
       if i = 0 then Cryptography.Kzg.VERSIONED_HASH_VERSION_KZG
-      else (Cryptography.Hash.Sha256.hash32 (Base.packBytes commitment.bytes))[i] := by
+      else (Cryptography.Hash.Sha256.hash32 (Base.bytesOfVector commitment.bytes))[i] := by
   unfold commitmentVersionedHash
   split
   · subst_vars

@@ -406,9 +406,9 @@ theorem prepareFirstFrame_rebuildState_of_caller {block : BlockState} {chainId :
         HasNonceOrCode first.state first.message.currentTarget) := by
   cases htgt : message.target with
   | none =>
-    obtain ⟨hdeploy, _, -, rfl⟩ := prepareFirstFrame_create_eq_ok htgt h
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htgt h
     exact ⟨valid.of_sameWrites (SameWrites.recordAccountRead _ _) rfl rfl, id,
-      fun _ => hdeploy, fun hne => absurd rfl hne⟩
+      fun _ => run.deployable, fun hne => absurd rfl hne⟩
   | some target =>
     have hcur : message.currentTarget = target := htarget target htgt
     obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htgt h
@@ -548,9 +548,9 @@ private theorem stepRules_apartKept :
     rw [hs]
     exact ⟨rfl, fun _ v => v⟩
   selfdestruct _ _ h := by
-    obtain ⟨-, st, hst, rfl⟩ := finishSelfdestruct_eq_ok h
-    obtain ⟨hp, hc⟩ := same_selfdestructTransfer hst
-    exact apartKept_of_same (parent_selfdestructTransfer hst) hp (congrFun hc)
+    obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
+    obtain ⟨hp, hc⟩ := same_selfdestructTransfer run.stateOk
+    exact apartKept_of_same (parent_selfdestructTransfer run.stateOk) hp (congrFun hc)
   incrementNonce _ _ _ h := apartKept_of_same (TransactionState.parent_incrementNonce h)
     (TransactionState.pendingCode_modifyState h) (congrFun (TransactionState.getCode_modifyState h))
   -- The new pending code hash is that of an indicator of EIP-7851, stored under it.

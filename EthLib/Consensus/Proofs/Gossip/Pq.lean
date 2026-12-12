@@ -46,7 +46,7 @@ theorem Config.gossipTopics_of_pq (pq : .pq ≤ fork) :
         subnetTopics config.ATTESTATION_SUBNET_COUNT_PQ .beaconAttestation ++
         [.proposerSlashing, .attesterSlashing] ++
         subnetTopics config.DATA_COLUMN_SIDECAR_SUBNET_COUNT .dataColumnSidecar ++
-        GossipTopic.gloas := by
+        GossipTopic.gloasTopics := by
   have fusaka : Fork.fusaka ≤ fork := Nat.le_trans (by decide) pq
   have gloas : Fork.glamsterdam ≤ fork := Nat.le_trans (by decide) pq
   have notBefore : ¬ fork < .pq := Nat.not_lt_of_le pq
@@ -66,7 +66,7 @@ theorem Config.removed_not_mem_gossipTopics_of_pq (pq : .pq ≤ fork) (topic : G
     topic ∉ config.gossipTopics fork := by
   rw [Config.gossipTopics_of_pq pq]
   rcases removed with rfl | rfl | ⟨_, rfl⟩ | rfl | rfl | rfl | ⟨_, rfl⟩ <;>
-    simp [subnetTopics, GossipTopic.gloas]
+    simp [subnetTopics, GossipTopic.gloasTopics]
 
 /-! ## Sync committees -/
 

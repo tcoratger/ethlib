@@ -176,16 +176,16 @@ namespace Store
 variable {config : Config} {store : Store preset}
 
 /-- With a current slot, the count is the slot less the current slot, or zero past it. -/
-theorem slotsBefore_of_ok {slot current : Slot}
+theorem slotsUntil_of_ok {slot current : Slot}
     (clock : store.getCurrentSlot config = .ok current) :
-    store.slotsBefore config slot = slot.toNat - current.toNat := by
-  simp [slotsBefore, clock]
+    store.slotsUntil config slot = slot.toNat - current.toNat := by
+  simp [slotsUntil, clock]
 
 /-- With no current slot, the store counts no slot before any slot. -/
-theorem slotsBefore_of_error {slot : Slot} {error : ForkChoiceError}
+theorem slotsUntil_of_error {slot : Slot} {error : ForkChoiceError}
     (clock : store.getCurrentSlot config = .error error) :
-    store.slotsBefore config slot = 0 := by
-  simp [slotsBefore, clock]
+    store.slotsUntil config slot = 0 := by
+  simp [slotsUntil, clock]
 
 end Store
 

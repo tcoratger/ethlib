@@ -139,7 +139,7 @@ theorem signingRootAtEpoch_eq_ok_iff {α : Type} [Serialization.Ssz.SszType α] 
 
 They also take its number of subnets per node. -/
 theorem subnetParametersAt_of_pq {config : Config} {epoch : Epoch}
-    (pq : .pq ≤ config.forkAtEpoch epoch) :
+    (pq : .pq ≤ config.consensusForkAtEpoch epoch) :
     config.subnetParametersAt epoch = { config.toSubnetParameters with
       ATTESTATION_SUBNET_COUNT := config.ATTESTATION_SUBNET_COUNT_PQ
       SUBNETS_PER_NODE := config.SUBNETS_PER_NODE_PQ } := by
@@ -148,9 +148,9 @@ theorem subnetParametersAt_of_pq {config : Config} {epoch : Epoch}
 
 /-- In an epoch before PQ, the subnet parameters are those of the configuration. -/
 theorem subnetParametersAt_of_lt_pq {config : Config} {epoch : Epoch}
-    (before : config.forkAtEpoch epoch < .pq) :
+    (before : config.consensusForkAtEpoch epoch < .pq) :
     config.subnetParametersAt epoch = config.toSubnetParameters := by
-  have notPq : ¬ .pq ≤ config.forkAtEpoch epoch := Nat.not_le.mpr before
+  have notPq : ¬ .pq ≤ config.consensusForkAtEpoch epoch := Nat.not_le.mpr before
   simp only [Config.subnetParametersAt, Config.attestationSubnetCount, Config.subnetsPerNode,
     notPq, ↓reduceIte]
 

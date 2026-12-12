@@ -99,8 +99,8 @@ private theorem stepRules_indicatorsStored :
   tstore _ _ _ := id
   log _ hs _ _ _ := by rw [hs]; exact id
   selfdestruct _ _ h := by
-    obtain ⟨-, st, hst, rfl⟩ := finishSelfdestruct_eq_ok h
-    exact indicatorsStored_of_getCode (getCode_selfdestructTransfer hst)
+    obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
+    exact indicatorsStored_of_getCode (getCode_selfdestructTransfer run.stateOk)
   incrementNonce _ _ _ h := indicatorsStored_of_getCode
     (fun _ => by rw [TransactionState.getCode_modifyState h])
   selfDelegate _ evm delegate _ _ _ _ := indicatorsStored_selfDelegate _ delegate

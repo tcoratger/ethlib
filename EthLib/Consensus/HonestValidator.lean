@@ -354,7 +354,7 @@ def signAtEpoch {α : Type} [SszType α] (config : Config) (state : BeaconState 
   let domain ← (getDomain config state domainType (some epoch)).mapError .accessor
   -- The BLS signature of the signing root of the object under that domain.
   let signingRoot ← (computeSigningRoot object domain).mapError .ssz
-  (Signatures.sign key (packBytes signingRoot)).mapError .bls
+  (Signatures.sign key (bytesOfVector signingRoot)).mapError .bls
 
 /-- From PQ: the leanXMSS signature of an object by a secret key, under a domain type at an epoch.
 
@@ -558,7 +558,7 @@ def getProposerPreferencesSignature (config : Config) (state : BeaconState prese
   -- The signing root under the preferences domain, at the fork version of the proposal epoch.
   let root ← (proposerPreferencesSigningRoot config state preferences).mapError .ssz
   -- The BLS signature of that root.
-  (Signatures.sign key (packBytes root)).mapError .bls
+  (Signatures.sign key (bytesOfVector root)).mapError .bls
 
 /-- From PQ: the leanXMSS signature of the preferences of a proposer.
 

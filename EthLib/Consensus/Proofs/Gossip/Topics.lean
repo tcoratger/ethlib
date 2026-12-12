@@ -36,7 +36,7 @@ theorem exists_digit_subnetTopicName (base : String) (subnet : SubnetID) :
   simp [subnetTopicName, member]
 
 /-- No name of a topic with no subnet holds a decimal digit. -/
-theorem no_digit_global : ∀ topic ∈ GossipTopic.global, ∀ c ∈ topic.name.toList,
+theorem no_digit_globalTopics : ∀ topic ∈ GossipTopic.globalTopics, ∀ c ∈ topic.name.toList,
     c.isDigit = false :=
   -- Instance search would decide the inner bound by checking every character, not the list.
   @of_decide_eq_true _ (@List.decidableBAll _ _ (fun _ => List.decidableBAll _ _) _) rfl
@@ -44,12 +44,12 @@ theorem no_digit_global : ∀ topic ∈ GossipTopic.global, ∀ c ∈ topic.name
 /-- The name of a subnet topic is not the name of a topic with no subnet. -/
 theorem find?_global_subnetTopicName {t : GossipTopic} {base : String} {subnet : SubnetID}
     (named : t.name = subnetTopicName base subnet) :
-    GossipTopic.global.find? (·.name == t.name) = none := by
+    GossipTopic.globalTopics.find? (·.name == t.name) = none := by
   rw [List.find?_eq_none]
   intro topic member same
   obtain ⟨c, inside, digit⟩ := exists_digit_subnetTopicName base subnet
   rw [← named, ← (beq_iff_eq.mp same)] at inside
-  simp [no_digit_global topic member c inside] at digit
+  simp [no_digit_globalTopics topic member c inside] at digit
 
 /--
 A base name reads no subnet in the names of another base name.
@@ -75,7 +75,7 @@ theorem parseSubnetTopicName_other {base other : String} (subnet : SubnetID)
   have fails : ((base ++ "_").toList.isPrefixOf
       ((other ++ "_").toList ++ Nat.toDigits 10 subnet.toNat)) = false := by
     rwa [Bool.eq_false_iff, ne_eq, List.isPrefixOf_iff_prefix]
-  simp only [parseSubnetTopicName, dropPrefix?_eq, shape, fails]
+  simp only [parseSubnetTopicName, isPrefixOf?_eq_ite, shape, fails]
   rfl
 
 /-- The name of every topic parses back to the topic. -/
@@ -118,14 +118,14 @@ theorem gossipTopics_beaconAttestation {config : Config} {fork : Fork} {subnet :
   rcases member with (((((⟨a, lt, same⟩ | other) | other) | other) | other) | other) | other
   · cases same
     exact Base.Uint64.toUInt64_lt_of_lt lt
-  all_goals simp [GossipTopic.gloas] at other
+  all_goals simp [GossipTopic.gloasTopics] at other
 
 /-- From Gloas, the topics are those of Fulu, then the four topics that Gloas adds.
 
 The fork is before PQ, whose topics differ. -/
 theorem gossipTopics_gloas {config : Config} {fork : Fork} (gloas : .glamsterdam ≤ fork)
     (beforePq : fork < .pq) :
-    config.gossipTopics fork = config.gossipTopics .fusaka ++ GossipTopic.gloas := by
+    config.gossipTopics fork = config.gossipTopics .fusaka ++ GossipTopic.gloasTopics := by
   have altair : Fork.altair ≤ fork := Nat.le_trans (by decide) gloas
   have shapella : Fork.shapella ≤ fork := Nat.le_trans (by decide) gloas
   have fusaka : Fork.fusaka ≤ fork := Nat.le_trans (by decide) gloas
@@ -203,16 +203,18 @@ The subnets per node of that fork must be at most 2^63.
 -/
 theorem computeSubscribedSubnets_ok {preset : Preset} {config : Config}
     {nodeId : NodeID} {epoch : Epoch}
-    (count : config.attestationSubnetCount (config.forkAtEpoch epoch) ≠ 0)
+    (count : config.attestationSubnetCount (config.consensusForkAtEpoch epoch) ≠ 0)
     (epochs : config.EPOCHS_PER_SUBNET_SUBSCRIPTION ≠ 0)
     (bits :
-      Serialization.Ssz.depthFor (config.attestationSubnetCount (config.forkAtEpoch epoch)).toNat +
+      Serialization.Ssz.depthFor
+          (config.attestationSubnetCount (config.consensusForkAtEpoch epoch)).toNat +
         config.ATTESTATION_SUBNET_EXTRA_BITS.toNat ≤ 40)
     (period : epoch.toNat + config.EPOCHS_PER_SUBNET_SUBSCRIPTION.toNat ≤ 2 ^ 64)
-    (perNode : (config.subnetsPerNode (config.forkAtEpoch epoch)).toNat ≤ 2 ^ 63) :
+    (perNode : (config.subnetsPerNode (config.consensusForkAtEpoch epoch)).toNat ≤ 2 ^ 63) :
     ∃ subnets, computeSubscribedSubnets preset config nodeId epoch = .ok subnets ∧
-      subnets.length = (config.subnetsPerNode (config.forkAtEpoch epoch)).toNat ∧
-      ∀ subnet ∈ subnets, subnet < config.attestationSubnetCount (config.forkAtEpoch epoch) := by
+      subnets.length = (config.subnetsPerNode (config.consensusForkAtEpoch epoch)).toNat ∧
+      ∀ subnet ∈ subnets,
+        subnet < config.attestationSubnetCount (config.consensusForkAtEpoch epoch) := by
   obtain ⟨subnets, chosen⟩ := Networking.Proofs.Gossip.Subnet.computeSubscribedSubnets_exists
     (config := config.subnetParametersAt epoch) (nodeId := nodeId) (epoch := epoch)
     count epochs (by simp only [Config.subnetParametersAt]; omega) period

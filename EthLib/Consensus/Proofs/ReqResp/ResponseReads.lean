@@ -97,13 +97,13 @@ theorem ResponseEnvelope.ofSigned_eq (gloas : .glamsterdam ≤ fork)
 /-- Version 1 of the status protocol carries the status of Phase 0, and version 2 that of Fulu.
 
 No other version carries one. -/
-theorem statusFork_eq_some_iff {version : Nat} {statusOf : Fork} :
-    statusFork version = some statusOf ↔
+theorem statusForkOfVersion_eq_some_iff {version : Nat} {statusOf : Fork} :
+    statusForkOfVersion version = some statusOf ↔
       (version = 1 ∧ statusOf = .phase0) ∨ (version = 2 ∧ statusOf = .fusaka) := by
   match version with
-  | 0 => simp [statusFork]
-  | 1 => simp [statusFork, eq_comm]
-  | 2 => simp [statusFork, eq_comm]
-  | n + 3 => simp [statusFork]
+  | 0 => simp [statusForkOfVersion]
+  | 1 => simp [statusForkOfVersion, eq_comm]
+  | 2 => simp [statusForkOfVersion, eq_comm]
+  | n + 3 => simp [statusForkOfVersion]
 
 end EthLib.Consensus

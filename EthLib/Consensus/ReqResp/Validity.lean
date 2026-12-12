@@ -129,6 +129,7 @@ From Gloas, a request names the payload envelopes of a range of slots, or of som
 The rules of a range follow those of blocks by range.
 
 - The response has at most as many envelopes as the count, and at most the request limit.
+- It also has at most `MAX_REQUEST_PAYLOADS` envelopes, the limit of the list of the response.
 - Each envelope lies in the requested slots, with slots that increase.
 - The payload of each envelope names the payload before it as its parent.
 
@@ -272,7 +273,7 @@ def lightClientDigestMatches (preset : Preset) (config : Config) (genesisValidat
   -- The epoch `e` of the slot.
   let epoch := computeEpochAtSlot preset slot
   -- The fork at `e` is from Altair, which adds light clients.
-  .altair ≤ config.forkAtEpoch epoch &&
+  .altair ≤ config.consensusForkAtEpoch epoch &&
     -- The digest is the fork digest of `e`, under the root of the genesis validators of the chain.
     --
     -- A digest that cannot be computed matches nothing.
@@ -399,14 +400,14 @@ def isValidBlobSidecarsByRangeResponse (config : Config) (fork : Fork)
   -- Let `m` be the most blobs of one block at the fork, and `n` the count of the request.
   --
   -- At most `n * m` sidecars, in natural numbers.
-  sidecars.length ≤ request.count.toNat * (blobSidecarLimit config fork).toNat &&
+  sidecars.length ≤ request.count.toNat * (maxBlobSidecarsPerBlock config fork).toNat &&
     -- At most `MAX_REQUEST_BLOCKS_DENEB * m` sidecars, in natural numbers.
     sidecars.length ≤
-      config.MAX_REQUEST_BLOCKS_DENEB.toNat * (blobSidecarLimit config fork).toNat &&
+      config.MAX_REQUEST_BLOCKS_DENEB.toNat * (maxBlobSidecarsPerBlock config fork).toNat &&
     -- Each sidecar lies in the requested slots, with an index below `m`.
     sidecars.all (fun sidecar =>
       decide (InCountRange request.startSlot request.count sidecar.slot) &&
-        sidecar.index.toNat < (blobSidecarLimit config fork).toNat) &&
+        sidecar.index.toNat < (maxBlobSidecarsPerBlock config fork).toNat) &&
     -- The first sidecar, if any, has index 0.
     sidecars.head?.all (fun first => first.index == 0) &&
     -- Each sidecar is the next blob of its block, or the first blob of a block at a later slot.
@@ -500,8 +501,11 @@ def isValidExecutionPayloadEnvelopesByRangeResponse (config : Config) (fork : Fo
     (request : ExecutionPayloadEnvelopesByRangeRequest) (envelopes : List ResponseEnvelope) :
     Bool :=
   -- At most as many envelopes as the count, and at most the request limit of blocks at the fork.
+  --
+  -- At most `MAX_REQUEST_PAYLOADS` too, the limit of the list of the response.
   envelopes.length ≤ request.count.toNat &&
     envelopes.length ≤ (config.maxRequestBlocks fork).toNat &&
+    envelopes.length ≤ config.MAX_REQUEST_PAYLOADS.toNat &&
     -- Each envelope lies in the requested slots.
     envelopes.all (fun envelope =>
       decide (InCountRange request.startSlot request.count envelope.slot)) &&

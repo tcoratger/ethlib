@@ -23,6 +23,18 @@ open Base
 variable {preset : Preset} {fork : Base.Fork} {config : Config} {checks : SignatureChecks}
   {state after : BeaconState preset fork} {gloas : .glamsterdam ≤ fork}
 
+/-- From Gloas, a payload holds no request exactly when each of its five lists is empty.
+
+From Heze it also holds no PQ registration, and from PQ no preregistration or exit. -/
+theorem ExecutionRequests.isEmpty_iff {requests : ExecutionRequests preset fork} :
+    requests.isEmpty gloas = true ↔
+      requests.deposits.data = #[] ∧ requests.withdrawals.data = #[] ∧
+        requests.consolidations.data = #[] ∧ (requests.builderDeposits gloas).data = #[] ∧
+        (requests.builderExits gloas).data = #[] ∧ requests.pqCount = 0 ∧
+        requests.pqOnlyCount = 0 := by
+  simp only [ExecutionRequests.isEmpty, Bool.and_eq_true, Array.isEmpty_iff, beq_iff_eq,
+    and_assoc]
+
 /-- An empty parent leaves the state as it is when the block carries no request. -/
 theorem processParentExecutionPayload_of_empty {body : BeaconBlockBody preset fork}
     (empty : (body.signedExecutionPayloadBid gloas).message.parentBlockHash ≠

@@ -34,6 +34,16 @@ variable {preset : Preset} {fork : Base.Fork} {config : Config} {checks : Signat
 def builderBalanceSum (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork) : Nat :=
   ((state.builders gloas).data.toList.map (·.balance.toNat)).sum
 
+/-- The keys of the builders, in the order of the registry. -/
+def builderKeys (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork) :
+    List BLSPubkey :=
+  (state.builders gloas).data.toList.map (·.pubkey)
+
+/-- The search for a key finds no builder exactly when no builder of the registry has the key. -/
+theorem findBuilderByPubkey_eq_none_iff {pubkey : BLSPubkey} :
+    findBuilderByPubkey state gloas pubkey = none ↔ pubkey ∉ builderKeys state gloas := by
+  simp [findBuilderByPubkey, builderKeys, Array.findFinIdx?_eq_none_iff]
+
 /-- A deposit without the builder prefix changes nothing. -/
 theorem processBuilderDepositRequest_of_not_builder {request : BuilderDepositRequest}
     (other : isBuilderWithdrawalCredential request.withdrawalCredentials = false) :
@@ -400,23 +410,92 @@ theorem processBuilderExitRequest_builders {request : BuilderExitRequest}
     obtain ⟨_, rfl⟩ := setBuilder_ok set
     exact ⟨_, _, rfl⟩
 
+/-- Registering a builder keeps or grows the registry of builders by at most one. -/
+private theorem builders_size_addBuilderToRegistry {pubkey : BLSPubkey} {version : UInt8}
+    {executionAddress : ExecutionAddress} {amount : Gwei} {slot : Slot}
+    (computed : addBuilderToRegistry state gloas pubkey version executionAddress amount slot =
+      .ok after) :
+    (state.builders gloas).data.size ≤ (after.builders gloas).data.size ∧
+      (after.builders gloas).data.size ≤ (state.builders gloas).data.size + 1 := by
+  simp only [addBuilderToRegistry, bind_ok_iff] at computed
+  obtain ⟨_, _, computed⟩ := computed
+  split at computed
+  all_goals
+    cases computed
+    simp [BeaconState.putBuilder]
+
+/-- A deposit whose preregistration is met keeps or grows the registry of builders by at most one.
+
+The exit of a legacy builder from PQ keeps the number of builders. -/
+private theorem builders_size_applyBuilderDeposit {request : BuilderDepositRequest}
+    (computed : applyBuilderDeposit config checks state gloas request = .ok after) :
+    (state.builders gloas).data.size ≤ (after.builders gloas).data.size ∧
+      (after.builders gloas).data.size ≤ (state.builders gloas).data.size + 1 := by
+  unfold applyBuilderDeposit at computed
+  split at computed
+  · obtain ⟨_, -, computed⟩ := bind_ok_iff.mp computed
+    split at computed
+    · obtain ⟨added, addedOk, computed⟩ := bind_ok_iff.mp computed
+      have size := builders_size_addBuilderToRegistry addedOk
+      split at computed
+      · obtain ⟨_, -, computed⟩ := bind_ok_iff.mp computed
+        rw [initiateBuilderExit_buildersSize (liftAccessor_ok.mp computed)]
+        exact size
+      · cases computed
+        exact size
+    · cases computed
+      exact ⟨Nat.le_refl _, Nat.le_succ _⟩
+  · obtain ⟨_, -, computed⟩ := bind_ok_iff.mp computed
+    dsimp only at computed
+    split at computed
+    all_goals
+      obtain ⟨_, -, computed⟩ := bind_ok_iff.mp computed
+      obtain ⟨_, -, computed⟩ := bind_ok_iff.mp computed
+      cases computed
+      simp [BeaconState.putBuilder]
+
+/-- A builder deposit keeps or grows the registry of builders by at most one.
+
+A new key takes a reusable position or is appended, and a known key changes its builder in place.
+-/
+private theorem builders_size_processBuilderDepositRequest {request : BuilderDepositRequest}
+    (computed : processBuilderDepositRequest config checks state gloas request = .ok after) :
+    (state.builders gloas).data.size ≤ (after.builders gloas).data.size ∧
+      (after.builders gloas).data.size ≤ (state.builders gloas).data.size + 1 := by
+  rcases processBuilderDepositRequest_cases computed with rfl | ⟨_, applied⟩
+  · exact ⟨Nat.le_refl _, Nat.le_succ _⟩
+  -- The use of a preregistration keeps the registry of builders.
+  have sizes := builders_size_applyBuilderDeposit applied
+  exact sizes
+
 /-- A builder deposit never shrinks the registry of builders. -/
 theorem processBuilderDepositRequest_buildersGrow {request : BuilderDepositRequest}
     (computed : processBuilderDepositRequest config checks state gloas request = .ok after) :
-    (state.builders gloas).data.size ≤ (after.builders gloas).data.size := by
-  obtain ⟨_, _, rfl, grows⟩ := processBuilderDepositRequest_grows computed
-  exact grows
+    (state.builders gloas).data.size ≤ (after.builders gloas).data.size :=
+  (builders_size_processBuilderDepositRequest computed).1
 
-/-- A builder exit request never shrinks the registry of builders. -/
-theorem processBuilderExitRequest_buildersGrow {request : BuilderExitRequest}
+/-- A builder deposit adds at most one builder to the registry. -/
+theorem processBuilderDepositRequest_builders_le {request : BuilderDepositRequest}
+    (computed : processBuilderDepositRequest config checks state gloas request = .ok after) :
+    (after.builders gloas).data.size ≤ (state.builders gloas).data.size + 1 :=
+  (builders_size_processBuilderDepositRequest computed).2
+
+/-- A builder exit request keeps the number of builders. -/
+theorem processBuilderExitRequest_builders_size {request : BuilderExitRequest}
     (computed : processBuilderExitRequest config state gloas request = .ok after) :
-    (state.builders gloas).data.size ≤ (after.builders gloas).data.size := by
+    (after.builders gloas).data.size = (state.builders gloas).data.size := by
   rcases processBuilderExitRequest_cases computed with rfl | ⟨_, _, _, _, _, exited⟩
-  · exact Nat.le_refl _
+  · rfl
   simp only [initiateBuilderExit, bind_ok_iff] at exited
   obtain ⟨_, _, _, _, set⟩ := exited
   obtain ⟨_, rfl⟩ := setBuilder_ok set
   simp [BeaconState.putBuilder]
+
+/-- A builder exit request never shrinks the registry of builders. -/
+theorem processBuilderExitRequest_buildersGrow {request : BuilderExitRequest}
+    (computed : processBuilderExitRequest config state gloas request = .ok after) :
+    (state.builders gloas).data.size ≤ (after.builders gloas).data.size :=
+  Nat.le_of_eq (processBuilderExitRequest_builders_size computed).symm
 
 /-! ### The keys of the builders -/
 

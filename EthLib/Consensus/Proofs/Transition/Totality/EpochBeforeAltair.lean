@@ -65,7 +65,7 @@ private theorem registryKept_initiateValidatorExit {config : Config}
   obtain ⟨validator, found, ⟨_, rfl⟩ | ⟨_, queued, _, _, queue, _, set⟩⟩ :=
     initiateValidatorExit_ok computed
   · exact RegistryKept.refl _
-  obtain ⟨_, _, rfl⟩ := exitQueue_eq queue
+  obtain ⟨_, _, rfl⟩ := exitEpochAndUpdateChurnAtFork_eq queue
   rw [setValidator_eq_setValidatorAt] at set
   rw [getValidator_eq_getValidatorAt] at found
   have last := registryKept_setValidatorAt (old := validator) set (by exact found) rfl
@@ -91,13 +91,8 @@ theorem processRegistryUpdates_registryKept {config : Config} {after : BeaconSta
     simp only [updateRegistryEntry, bind_ok_iff, liftAccessor_ok] at ok
     obtain ⟨validator, found, queued, queuedOk, marked, markedOk, ok⟩ := ok
     have same : queued.effectiveBalance = validator.effectiveBalance := by
-      unfold queueForActivation at queuedOk
-      split at queuedOk
-      · simp only [bind_ok_iff, liftAccessor_ok, pure, Except.pure, Except.ok.injEq] at queuedOk
-        obtain ⟨_, _, rfl⟩ := queuedOk
-        rfl
-      · simp only [pure, Except.pure, Except.ok.injEq] at queuedOk
-        rw [queuedOk]
+      obtain ⟨_, rfl, -⟩ := queueForActivation_ok queuedOk
+      rfl
     have set := registryKept_setValidatorAt markedOk found same
     split at ok
     · simp only [bind_ok_iff, liftAccessor_ok] at ok
@@ -245,7 +240,7 @@ theorem processEpoch_total_of_lt_altair {config : Config} {checks : SignatureChe
       justified.currentEpochAttestations = state.currentEpochAttestations := by
     obtain rfl | ⟨_, _, _, weighed⟩ := processJustificationAndFinalization_ok justifiedOk
     · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    · obtain ⟨_, _, _, rest⟩ := weighJustificationAndFinalization_checkpoints weighed
+    · have rest := weighJustificationAndFinalization_frame weighed
       rw [← rest]
       exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨slot1, validators1, balances1, mixes1, slashings1, roots1, previous1, current1⟩ := kept1

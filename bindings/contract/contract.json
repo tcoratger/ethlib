@@ -362,6 +362,54 @@
     {"type": "bytes", "key": "recipient_key"}],
    "doc":
    "A handshake that node B reads: node A's ID and record, or b'', the plaintext and two keys."},
+  {"source": null,
+   "name": "RootEntry",
+   "module": "ethlib.networking.dnsdisc._types",
+   "fields":
+   [{"type": "Literal['root']", "key": "type"},
+    {"type": "bytes", "key": "enr_root"},
+    {"type": "bytes", "key": "link_root"},
+    {"type": "int", "key": "seq"},
+    {"type": "bytes", "key": "signature"}],
+   "doc":
+   "The signed root of a node list, with the hashes of its two subtrees."},
+  {"source": null,
+   "name": "BranchEntry",
+   "module": "ethlib.networking.dnsdisc._types",
+   "fields":
+   [{"type": "Literal['branch']", "key": "type"},
+    {"type": "list[bytes]", "key": "hashes"}],
+   "doc": "A branch with the hashes of the entries below it."},
+  {"source": null,
+   "name": "LinkEntry",
+   "module": "ethlib.networking.dnsdisc._types",
+   "fields":
+   [{"type": "Literal['link']", "key": "type"},
+    {"type": "bytes", "key": "key"},
+    {"type": "str", "key": "domain"}],
+   "doc":
+   "A link to another node list, with its compressed public key and domain."},
+  {"source": null,
+   "name": "EnrEntry",
+   "module": "ethlib.networking.dnsdisc._types",
+   "fields":
+   [{"type": "Literal['enr']", "key": "type"},
+    {"type": "bytes", "key": "record"}],
+   "doc": "A node record in RLP encoding."},
+  {"type": "RootEntry | BranchEntry | LinkEntry | EnrEntry",
+   "name": "Entry",
+   "module": "ethlib.networking.dnsdisc._types",
+   "doc": "An entry in a DNS node list."},
+  {"source": "EthLib.Networking.Libp2p.Mplex.Frame",
+   "name": "MplexFrameValue",
+   "module": "ethlib.networking.libp2p._types",
+   "fields":
+   [{"type": "int", "key": "stream_id"},
+    {"type":
+     "Literal['new_stream', 'message_receiver', 'message_initiator', 'close_receiver', 'close_initiator', 'reset_receiver', 'reset_initiator']",
+     "key": "flag"},
+    {"type": "bytes", "key": "data"}],
+   "doc": "An mplex frame with its stream ID, flag and data."},
   {"type": "tuple[bool, int]",
    "name": "SignedCode",
    "module": "ethlib.execution.rpc._types",
@@ -579,7 +627,7 @@
    "module": "ethlib.networking.gossip._types",
    "doc":
    "A score event: a mesh arrival or departure, a first or repeated delivery, or an early GRAFT."},
-  {"source": "EthLib.Networking.Gossip.Out",
+  {"source": "EthLib.Networking.Gossip.RouterOutput",
    "name": "OutValue",
    "module": "ethlib.networking.gossip._types",
    "fields":
@@ -2047,7 +2095,7 @@
    "HMAC-SHA-256 of a message under a secret key: `H(K XOR opad, H(K XOR ipad, text))`.",
    "signature": "(key: bytes, message: bytes) -> bytes",
    "sequence_reader": null,
-   "operation": "EthLib.Cryptography.Hash.Hmac.hmac",
+   "operation": "EthLib.Cryptography.Hash.Hmac.hmacSha256Bytes",
    "method": "hmac_sha256",
    "errors": [],
    "error_class": null,
@@ -2129,7 +2177,7 @@
    "signature":
    "(password: bytes, salt: bytes, iterations: int, length: int) -> bytes",
    "sequence_reader": null,
-   "operation": "EthLib.Cryptography.Hash.Pbkdf2.pbkdf2",
+   "operation": "EthLib.Cryptography.Hash.Pbkdf2.pbkdf2Sha256",
    "method": "pbkdf2_sha256",
    "errors":
    [{"type": "EthLib.Cryptography.Hash.Pbkdf2.Pbkdf2Error",
@@ -5180,14 +5228,14 @@
   {"summary":
    "From Gloas: the bid that the node commits to, or none for its local payload.",
    "signature":
-   "(local_value: int, bids: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> dict[str, Any] | None",
+   "(fee_recipient: bytes, target_gas_limit: int, local_value: int, bids: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> dict[str, Any] | None",
    "sequence_reader": "list_or_tuple",
    "operation": "EthLib.Consensus.BeaconApi.selectPayload",
    "method": "consensus_api_select_payload",
    "errors": [],
    "error_class": "ConsensusError",
    "docstring":
-   "From Gloas: the bid that the node commits to, or none for its local payload.\n\nThe local value is in Wei, the value of the local payload that the execution layer gives."},
+   "From Gloas: the bid that the node commits to, or none for its local payload.\n\nThe fee recipient and the target gas limit are the proposer's, from its preferences if it sent them.\n\nThe bids must already pass the other checks of a bid, such as its signature, slot and parents.\n\nThe local value is in Wei, the value of the local payload that the execution layer gives."},
   {"summary":
    "From Gloas, the terms that the SSZ bytes of a builder configuration give.",
    "signature":
@@ -10998,7 +11046,7 @@
       {"constructor": "finalizedNotOfState", "code": 21}]}],
    "error_class": "LightClientError",
    "docstring":
-   "The update that a full node serves for a block, from the blocks and their post states.\n\nThe type names the update, the finality update or the optimistic update that it gives.\n\nThe first fork is that of the block, the second that of its parent, which the update takes.\n\nThe third is the fork of the finalized block, at or before the second.\n\n`None` for the finalized block stands for a finalized block that the node does not know."},
+   "The update that a full node serves for a block, from the blocks and their post states.\n\nThe type names the update, the finality update or the optimistic update that it gives.\n\nThe first fork is that of the block, the second that of its parent, which the update takes.\n\nThe third is the fork of the finalized block, at or before the second, and can be Phase 0.\n\n`None` for the finalized block stands for a finalized block that the node does not know."},
   {"summary":
    "The SSZ bytes of a light client update, or of its finality or optimistic update.",
    "signature":
@@ -12415,7 +12463,7 @@
    "One response chunk at the bounds of its fork, with that fork, the code, context and payload.\n\nThe configuration of the name holds, with the replacements that a `dict` gives."},
   {"summary": "Whether a response is valid for its request, as a Boolean.",
    "signature":
-   "(name: str, fork: str, protocol: str, request: bytes, items: list[tuple[int | bytes, ...]] | tuple[tuple[int | bytes, ...], ...], genesis_validators_root: bytes | None) -> bool",
+   "(name: str, config: dict[str, Any] | None, fork: str, protocol: str, request: bytes, items: list[tuple[int | bytes, ...]] | tuple[tuple[int | bytes, ...], ...], genesis_validators_root: bytes | None) -> bool",
    "sequence_reader": "list_or_tuple",
    "operation": "EthLib.Consensus.Exports.reqRespResponseValidExport",
    "method": "consensus_reqresp_response_valid",
@@ -12509,7 +12557,7 @@
       {"constructor": "activeFieldsWordWidth", "code": 78}]}],
    "error_class": "ConsensusError",
    "docstring":
-   "Whether a response is valid for its request, as a Boolean.\n\nThe arguments are the name of the preset and the configuration, the fork and the protocol ID.\n\nThey go on with the request as SSZ bytes and the items of the response.\n\nEach item is the tuple of what the check reads, in the order of the fields of its form.\n\nA block is its slot, parent root and root; a sidecar its slot, block root and index.\n\nAn envelope is its slot, block root, parent hash and block hash.\n\nA light client update is the slot of its attested header and the fork digest of its chunk.\n\nA light client bootstrap is the slot and root of its beacon header and the fork digest of its chunk.\n\nThe root of the genesis validators is read only for light clients, and must then be given.\n\nA protocol without a check of its response, such as status, has code 0."},
+   "Whether a response is valid for its request, as a Boolean.\n\nThe arguments are the name of the preset and the configuration, the replacements and the fork.\n\nThen come the protocol ID, the request as SSZ bytes and the items of the response.\n\nThe configuration of the name holds, with the replacements that a `dict` gives.\n\nEach item is the tuple of what the check reads, in the order of the fields of its form.\n\nA block is its slot, parent root and root; a sidecar its slot, block root and index.\n\nAn envelope is its slot, block root, parent hash and block hash.\n\nA light client update is the slot of its attested header and the fork digest of its chunk.\n\nA light client bootstrap is the slot and root of its beacon header and the fork digest of its chunk.\n\nThe root of the genesis validators is read only for light clients, and must then be given.\n\nA protocol without a check of its response, such as status, has code 0."},
   {"summary": "The largest length of the payload of a gossip topic at a fork.",
    "signature": "(name: str, fork: str, topic: str) -> int",
    "sequence_reader": null,
@@ -14573,7 +14621,7 @@
    "docstring":
    "Whether an ENRResponse packet answers an ENRRequest packet that the node sent to a key.\n\nThe key is 64 bytes, and it must have signed the response.\n\nThe response must hold the hash of the request packet, and a record signed by its own key."},
   {"summary": "The type and the fields of an entry text, as a `dict`.",
-   "signature": "(text: str) -> dict[str, Any]",
+   "signature": "(text: str) -> Entry",
    "sequence_reader": null,
    "operation": "EthLib.Networking.DnsDisc.Exports.parseEntryExport",
    "method": "dnsdisc_parse_entry",
@@ -14775,7 +14823,7 @@
    "signature":
    "(schedule: bytes, number: int, timestamp: int, remote: bytes) -> bool",
    "sequence_reader": null,
-   "operation": "EthLib.Networking.Devp2p.Schedule.validate",
+   "operation": "EthLib.Networking.Devp2p.Schedule.validatePeerForkId",
    "method": "fork_id_validate",
    "errors":
    [{"type": "EthLib.Networking.Devp2p.ForkIdError",
@@ -15356,7 +15404,7 @@
    "A framed stream that decodes to `data`: the stream identifier, then uncompressed chunks.",
    "signature": "(data: bytes) -> bytes",
    "sequence_reader": null,
-   "operation": "EthLib.Networking.Snappy.encodeFramesLiteral",
+   "operation": "EthLib.Networking.Snappy.encodeFramesUncompressed",
    "method": "snappy_encode_frames_literal",
    "errors": [],
    "error_class": null,
@@ -15576,7 +15624,7 @@
    "signature":
    "(shared_secret: bytes, hello_transcript: bytes, server_transcript: bytes) -> tuple[bytes, bytes, bytes, bytes, bytes, bytes, bytes]",
    "sequence_reader": null,
-   "operation": "EthLib.Networking.Quic.Exports.scheduleExport",
+   "operation": "EthLib.Networking.Quic.Exports.keyScheduleExport",
    "method": "quic_tls_key_schedule",
    "errors":
    [{"type": "EthLib.Cryptography.Hash.Tls13.Error",
@@ -16024,7 +16072,7 @@
    "docstring":
    "The security protocol and the multiplexer of a TCP connection between consensus nodes.\n\nEach node says whether it supports yamux, the dialer first.\n\nTwo such nodes always agree, so the upgrade never fails."},
   {"summary": "The bytes of a valid mplex frame.",
-   "signature": "(frame: dict[str, Any]) -> bytes",
+   "signature": "(frame: MplexFrameValue) -> bytes",
    "sequence_reader": null,
    "operation": "EthLib.Networking.Libp2p.Exports.mplexEncodeExport",
    "method": "mplex_encode",
@@ -16033,7 +16081,7 @@
    "docstring": "The bytes of a valid mplex frame."},
   {"summary":
    "The mplex frame at the start of the bytes, and the bytes after it.",
-   "signature": "(data: bytes) -> tuple[dict[str, Any], bytes]",
+   "signature": "(data: bytes) -> tuple[MplexFrameValue, bytes]",
    "sequence_reader": null,
    "operation": "EthLib.Networking.Libp2p.Exports.mplexDecodeExport",
    "method": "mplex_decode",
@@ -17431,15 +17479,15 @@
    "operation": "EthLib.Base.ChainConfig.Exports.executionBlobScheduleExport",
    "method": "execution_blob_schedule",
    "errors":
-   [{"type": "EthLib.Base.ExecutionConfig.ConfigError",
+   [{"type": "EthLib.Base.ChainConfig.File.Error",
      "codes":
-     [{"constructor": "notObject", "code": 1},
-      {"constructor": "schedulesNotObject", "code": 2},
-      {"constructor": "timeNotNumber", "code": 3},
-      {"constructor": "scheduleMalformed", "code": 4},
-      {"constructor": "scheduleOutOfBounds", "code": 5},
-      {"constructor": "scheduleWithoutTime", "code": 6},
-      {"constructor": "notOrdered", "code": 7}]}],
+     [{"constructor": "configNotObject", "code": 1},
+      {"constructor": "blobScheduleNotObject", "code": 2},
+      {"constructor": "forkTimeInvalid", "code": 3},
+      {"constructor": "blobEntryMalformed", "code": 4},
+      {"constructor": "blobEntryOutOfBounds", "code": 5},
+      {"constructor": "blobEntryWithoutTime", "code": 6},
+      {"constructor": "forksNotOrdered", "code": 7}]}],
    "error_class": "ChainError",
    "docstring":
    "The blob schedule of a chain at a block, from a base configuration and a configuration file.\n\nThe arguments are the base and the file as `dict`, the block number and the timestamp."},
@@ -17821,7 +17869,7 @@
       {"constructor": "tooDeepReorg", "code": 38006}]}],
    "error_class": "EngineError",
    "docstring":
-   "The responses to a script of Engine API requests, from a node that knows one block.\n\nThe arguments are the configuration, the state after the block and the block.\n\nThen come the two totals and the requests.\n\nThe result has the response and the forkchoice state of the node after each request."},
+   "The responses to a script of Engine API requests, from a node that knows one block.\n\nThe arguments are the configuration, the state after the block and the block.\n\nThen come the two totals and the requests.\n\nThe result has the response, the forkchoice state and the custody columns after each request."},
   {"summary":
    "The answer to an `engine_exchangeCapabilities` request: the methods that EthLib defines.",
    "signature": "(request: dict[str, Any]) -> list[str]",

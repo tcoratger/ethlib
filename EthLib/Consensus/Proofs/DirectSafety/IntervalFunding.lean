@@ -12,6 +12,7 @@ import EthLib.Consensus.Proofs.Transition.Totality.EffectiveBalances
 import EthLib.Consensus.Proofs.Transition.Totality.PendingDeposits
 import EthLib.Consensus.Proofs.Transition.BalanceNotRaised
 import EthLib.Consensus.Proofs.DirectSafety.Provenance
+import EthLib.Consensus.Proofs.Transition.AttesterSlashingAccepted
 import Batteries.Data.UInt
 
 /-!
@@ -1863,22 +1864,6 @@ theorem proposer_slashing_bounds {fork : Fork} {s t : BeaconState preset fork}
   simp [slashingLimits, run.proposerOk, run.slashable, List.mapM_cons, List.mapM_nil, liftAccessor,
     Except.mapError, bind, Except.bind, pure, Except.pure]
 
-/-- Slashing a validator keeps the record of every other validator. -/
-private theorem getValidator_slashValidator_of_ne {fork : Fork} {s t : BeaconState preset fork}
-    {index other : ValidatorIndex} {whistleblower : Option ValidatorIndex}
-    (ok : slashValidator config s index whistleblower = .ok t) (distinct : other ≠ index) :
-    getValidator t other = getValidator s other := by
-  obtain ⟨run, done⟩ := slashValidator_ok ok
-  -- The balance steps and the last step keep the registry in which the validator is marked.
-  have same : t.validators = run.marked.validators := by
-    rw [done, run.validators_result, increaseBalance_validators run.lastOk,
-      increaseBalance_validators run.raisedOk, decreaseBalance_validators run.loweredOk]
-  rw [getValidator_of_validators_eq same, getValidator_setValidator_of_ne run.markedOk distinct]
-  obtain ⟨_, _, ⟨_, exited⟩ | ⟨_, _, _, _, queue, _, set⟩⟩ := initiateValidatorExit_ok run.exitedOk
-  · rw [exited]
-  · rw [getValidator_setValidator_of_ne set distinct,
-      getValidator_of_validators_eq (exitQueue_validators_removed queue).1]
-
 /-- The limits of a slashing read only the records of its indices and the current epoch. -/
 private theorem slashingLimits_congr {fork : Fork} {s t : BeaconState preset fork}
     {indices : List ValidatorIndex} (same : ∀ j ∈ indices, getValidator t j = getValidator s j)
@@ -1930,15 +1915,13 @@ theorem attester_slashing_bounds {fork : Fork} {s t : BeaconState preset fork}
       (ok : indices.foldlM (slashIfSlashable config) (s, flag) = .ok (t, last)) :
       ∃ credit debit, slashingLimits indices s = .ok (credit, debit) ∧
         balanceCredits s t ≤ credit ∧ balanceDebits s t ≤ debit ∧
-        t.balances.data.size = s.balances.data.size ∧
-        ∀ i ∈ indices, ∀ v, getValidator s i = .ok v →
-          isSlashableValidator v (getCurrentEpoch s) = true → slashedFlag t i = .ok true := by
+        t.balances.data.size = s.balances.data.size := by
     induction indices generalizing s flag with
     | nil =>
       cases ok
       exact ⟨0, 0, by simp [slashingLimits, liftAccessor, Except.mapError, pure,
         Except.pure, bind, Except.bind], by simp [balanceCredits],
-        by simp [balanceDebits], rfl, by simp⟩
+        by simp [balanceDebits], rfl⟩
     | cons i indices ih =>
       obtain ⟨absent, distinct⟩ := List.nodup_cons.mp distinct
       obtain ⟨⟨u, flag'⟩, one, rest⟩ := bind_ok_iff.mp ok
@@ -1956,37 +1939,30 @@ theorem attester_slashing_bounds {fork : Fork} {s t : BeaconState preset fork}
             else 0) ∧
           u.balances.data.size = s.balances.data.size ∧
           (∀ j ∈ indices, getValidator u j = getValidator s j) ∧
-          getCurrentEpoch u = getCurrentEpoch s ∧
-          (isSlashableValidator run.validator (getCurrentEpoch s) = true →
-            slashedFlag u i = .ok true) := by
+          getCurrentEpoch u = getCurrentEpoch s := by
         rcases cases with ⟨slashable, slashed, -⟩ | ⟨unslashable, rfl, -⟩
         · have bounds := initial_slashing_bounds s _ i none _ read slashed
           simp only [slashable, ↓reduceIte]
           refine ⟨bounds.2, bounds.1, (sameSizes_slashValidator slashed).2,
             fun j member => getValidator_slashValidator_of_ne slashed
-              fun same => absent (same ▸ member), ?_, fun _ =>
-                (slashValidator_slashedFlag slashed).1⟩
+              fun same => absent (same ▸ member), ?_⟩
           unfold getCurrentEpoch
           rw [(frame_slashValidator slashed).slot]
         · exact ⟨by simp [balanceCredits], by simp [balanceDebits], rfl, fun _ _ => rfl,
-            rfl, by simp [unslashable]⟩
-      obtain ⟨credits₁, debits₁, sizes₁, same, epoch, marked⟩ := oneFacts
-      obtain ⟨credit, debit, limits, credits, debits, sizes, support⟩ := ih distinct u flag' rest
+            rfl⟩
+      obtain ⟨credits₁, debits₁, sizes₁, same, epoch⟩ := oneFacts
+      obtain ⟨credit, debit, limits, credits, debits, sizes⟩ := ih distinct u flag' rest
       rw [slashingLimits_congr same epoch] at limits
       have triangle :=
         And.intro (credits_triangle s u t sizes) (debits_triangle s u t sizes₁.symm)
-      refine ⟨_, _, slashingLimits_cons read limits, by omega, by omega, sizes.trans sizes₁, ?_⟩
-      intro j member w found slashable
-      rcases List.mem_cons.mp member with rfl | member
-      · cases Except.ok.inj (read.symm.trans found)
-        exact (foldlM_slashIfSlashable indices rest).2.1 j (marked slashable)
-      · exact support j member w ((same j member).trans found) (by rwa [epoch])
+      exact ⟨_, _, slashingLimits_cons read limits, by omega, by omega, sizes.trans sizes₁⟩
   have folded := foldlM_slashIfSlashable_of_processAttesterSlashing ok
   have distinct : (slashingIndices sl).Nodup :=
     (sortedSet_sorted _).imp fun less => UInt64.ne_of_lt less
-  obtain ⟨credit, debit, limits, credits, debits, _, support⟩ :=
-    fold _ distinct s t false true folded
-  exact ⟨credit, debit, limits, credits, debits, support⟩
+  obtain ⟨credit, debit, limits, credits, debits, -⟩ := fold _ distinct s t false true folded
+  -- Each slashable index is slashed, as for any accepted attester slashing.
+  exact ⟨credit, debit, limits, credits, debits, fun _ member _ found slashable =>
+    processAttesterSlashing_slashed_of_slashable ok member found slashable⟩
 
 private theorem slashingLimits_supported {fork : Fork} {s t : BeaconState preset fork}
     {indices : List ValidatorIndex} {credit debit : Nat} (distinct : indices.Nodup)
@@ -2363,11 +2339,10 @@ theorem blockBalanceReplay_bounded {fork : Fork} {s : BeaconState preset fork}
       foldlM_ok_invariant BalancesMatch
         (fun _ _ _ h ok => (frame_processVoluntaryExit ok).balancesMatch h) h
         (by simpa only [← Array.foldlM_toList] using ok)) depositedBound exitOk
-    have changedBound := carryBalance_bounded _ (fun _ _ ok h => by
-      unfold processBlsToExecutionChanges at ok
-      exact foldlM_ok_invariant BalancesMatch
-        (fun _ _ _ h ok => (frame_processBlsToExecutionChange ok).balancesMatch h) h
-        (by simpa only [← Array.foldlM_toList] using ok)) exitedBound changedOk
+    have changedBound := carryBalance_bounded _ (fun _ _ ok =>
+      processBlsToExecutionChanges_step_of (fun a b => BalancesMatch a → BalancesMatch b)
+        (fun _ => id) (fun one two h => two (one h))
+        (fun ok => (frame_processBlsToExecutionChange ok).balancesMatch) ok) exitedBound changedOk
     by_cases electra : .pectra ≤ fork
     case' pos =>
       simp only [electra, ↓reduceDIte, bind_ok_iff] at rest
@@ -2448,11 +2423,10 @@ theorem gloasBlockBalanceReplay_bounded {fork : Fork} {s : BeaconState preset fo
       (fun _ _ _ h ok => (frame_processVoluntaryExit ok).balancesMatch h) h
       (by simpa only [← Array.foldlM_toList] using ok)) rewardedBound exitOk
   obtain ⟨changed, changedOk, ok⟩ := bind_ok_iff.mp ok
-  have changedBound := carry (fun _ _ ok h => by
-    unfold processBlsToExecutionChanges at ok
-    exact foldlM_ok_invariant BalancesMatch
-      (fun _ _ _ h ok => (frame_processBlsToExecutionChange ok).balancesMatch h) h
-      (by simpa only [← Array.foldlM_toList] using ok)) exitedBound changedOk
+  have changedBound := carry (fun _ _ ok =>
+    processBlsToExecutionChanges_step_of (fun a b => BalancesMatch a → BalancesMatch b)
+      (fun _ => id) (fun one two h => two (one h))
+      (fun ok => (frame_processBlsToExecutionChange ok).balancesMatch) ok) exitedBound changedOk
   obtain ⟨witnessed, witnessedOk, ok⟩ := bind_ok_iff.mp ok
   -- A payload attestation changes nothing in the state.
   have witnessedBound := carry (fun a b ok h => by
@@ -2539,7 +2513,7 @@ theorem _root_.EthLib.Consensus.Step.balanceEvents_slot_any_fork
   obtain ⟨run, afterEq⟩ := advanceSlot_steps advanceOk
   have nextOk := run.liftedNextOk
   refine ⟨advanced, run.cached, crossings, advanceOk, upgrades, run.cachedOk, crossingOk, ?_⟩
-  obtain ⟨last, epochOk⟩ | ⟨last, same⟩ := epochIfLast_cases run.epochedOk
+  obtain ⟨last, epochOk⟩ | ⟨last, same⟩ := processEpochIfLastSlot_cases run.epochedOk
   · -- The epoch is cut at the payments; the stages before them have a replay.
     obtain ⟨middle, paid, head, paidOk, tail⟩ := processEpoch_cut .payments epochOk
     rw [stagesBefore_payments] at head
@@ -2692,7 +2666,7 @@ private theorem stepBalanceEvents_bounded {x y : ForkedBeaconState preset}
     have nextOk := run.liftedNextOk
     have cachedMatch := (frame_processSlot run.cachedOk).balancesMatch matched
     have cachedIndexable := (frame_processSlot run.cachedOk).registryIndexable indexable
-    obtain ⟨last, epochOk⟩ | ⟨last, _⟩ := epochIfLast_cases run.epochedOk
+    obtain ⟨last, epochOk⟩ | ⟨last, _⟩ := processEpochIfLastSlot_cases run.epochedOk
     · -- The stages before the payments run at every fork.
       obtain ⟨middle, paid, head, -, -⟩ := processEpoch_cut .payments epochOk
       rw [stagesBefore_payments] at head
@@ -2781,7 +2755,7 @@ theorem _root_.EthLib.Consensus.Step.balanceEvents_ok_any_fork
     obtain ⟨crossings, crossingOk, _⟩ := upgradeBalanceReplay_bounded upgrades
     obtain ⟨run, -⟩ := advanceSlot_steps advanceOk
     have nextOk := run.liftedNextOk
-    obtain ⟨last, epochOk⟩ | ⟨last, _⟩ := epochIfLast_cases run.epochedOk
+    obtain ⟨last, epochOk⟩ | ⟨last, _⟩ := processEpochIfLastSlot_cases run.epochedOk
     · -- The stages before the payments run at every fork.
       obtain ⟨middle, paid, head, -, -⟩ := processEpoch_cut .payments epochOk
       rw [stagesBefore_payments] at head
@@ -2954,7 +2928,7 @@ theorem coverage_exit {fork : Fork} {s t : BeaconState preset fork}
   obtain ⟨_, _, ⟨_, rfl⟩ | ⟨_, queued, _, _, queue, _, set⟩⟩ := initiateValidatorExit_ok ok
   · rfl
   · obtain ⟨_, rfl⟩ := setValidator_ok set
-    exact (exitQueue_validators_removed queue).2
+    exact (exitEpochAndUpdateChurnAtFork_validators_removed queue).2
 
 private theorem coverage_fold_keeps {fork : Fork} {α ε : Type}
     {action : BeaconState preset fork → α → Except ε (BeaconState preset fork)}
@@ -3081,10 +3055,9 @@ private theorem coverage_block {fork : Fork} {s : BeaconState preset fork}
     have exitedCover := balanceChain_carry (fun _ _ ok =>
       coverage_fold_keeps (fun _ _ _ => coverage_voluntary)
         (by simpa only [← Array.foldlM_toList] using ok)) depositedCover exitOk
-    have changedCover := balanceChain_carry (fun _ _ ok => by
-      unfold processBlsToExecutionChanges at ok
-      exact coverage_fold_keeps (fun _ _ _ => coverage_bls)
-        (by simpa only [← Array.foldlM_toList] using ok)) exitedCover changedOk
+    have changedCover := balanceChain_carry (fun _ _ ok =>
+      processBlsToExecutionChanges_step_of (fun a b => b.balances = a.balances) (fun _ => rfl)
+        (fun one two => two.trans one) coverage_bls ok) exitedCover changedOk
     by_cases electra : .pectra ≤ fork
     case' pos =>
       simp only [electra, ↓reduceDIte, bind_ok_iff] at rest
@@ -3215,10 +3188,9 @@ private theorem coverage_block_gloas {fork : Fork} {s : BeaconState preset fork}
     coverage_fold_keeps (fun _ _ _ => coverage_voluntary)
       (by simpa only [← Array.foldlM_toList] using ok)) attestedCover exitOk
   obtain ⟨changed, changedOk, ok⟩ := bind_ok_iff.mp ok
-  have changedCover := balanceChain_carry (fun _ _ ok => by
-    unfold processBlsToExecutionChanges at ok
-    exact coverage_fold_keeps (fun _ _ _ => coverage_bls)
-      (by simpa only [← Array.foldlM_toList] using ok)) exitedCover changedOk
+  have changedCover := balanceChain_carry (fun _ _ ok =>
+    processBlsToExecutionChanges_step_of (fun a b => b.balances = a.balances) (fun _ => rfl)
+      (fun one two => two.trans one) coverage_bls ok) exitedCover changedOk
   -- Payload attestations keep the state.
   obtain ⟨attestedPayload, payloadOk, ok⟩ := bind_ok_iff.mp ok
   have payloadCover := balanceChain_carry (fun _ _ ok =>
@@ -4006,10 +3978,6 @@ theorem _root_.EthLib.Consensus.Run.fundingPotential_eq_withStranded
   DirectSafety.fundingPotential_eq_withStranded x.state queue
     (run.activationExitOrder genesis early)
 
-/-- The pending consolidations of a state, and none before Electra. -/
-def fundingSources {fork : Fork} (s : BeaconState preset fork) : List PendingConsolidation :=
-  if electra : .pectra ≤ fork then (s.pendingConsolidations electra).data.toList else []
-
 /-- With the state's own queue, the potential is the funded stake. -/
 theorem fundingPotential_eq {fork : Fork} (s : BeaconState preset fork) :
     fundingPotential s (fundingSources s) = fundedStake ⟨fork, s⟩ := by
@@ -4385,11 +4353,11 @@ private theorem funding_consolidations_invariant {fork : Fork} {s t : BeaconStat
   exact ⟨v, found, activated, ordered⟩
 
 /-- Before Gloas, the deposit churn is at most the activation and exit churn cap. -/
-private theorem depositChurnLimit_le_max {fork : Fork} {s : BeaconState preset fork}
+private theorem depositChurnLimitAtFork_le_max {fork : Fork} {s : BeaconState preset fork}
     (early : fork < .glamsterdam) {churn : Gwei}
-    (churnOk : depositChurnLimit config s = .ok churn) :
+    (churnOk : depositChurnLimitAtFork config s = .ok churn) :
     churn.toNat ≤ config.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT.toNat :=
-  Apriori.depositChurnLimit_le_depositCapFor (gloas := false) (fun _ => early) churnOk
+  Apriori.depositChurnLimitAtFork_le_depositCapFor (gloas := false) (fun _ => early) churnOk
 
 /-- The pending deposits spend at most the carry plus the churn that they read. -/
 private theorem funding_deposit_spending_churn {fork : Fork} {s t : BeaconState preset fork}
@@ -4397,7 +4365,7 @@ private theorem funding_deposit_spending_churn {fork : Fork} {s t : BeaconState 
     (ok : processPendingDeposits config checks s electra = .ok t) :
     ∃ nextEpoch churn available finalizedSlot pass,
       liftArith (Uint64.addChecked (getCurrentEpoch s) 1) = .ok nextEpoch ∧
-      depositChurnLimit config s = .ok churn ∧
+      depositChurnLimitAtFork config s = .ok churn ∧
       passPendingDeposits config checks (depositWaits s finalizedSlot) nextEpoch available
         s 0 0 #[] (s.pendingDeposits electra).data.toList = .ok pass ∧
       t.validators = pass.1.state.validators ∧ t.balances = pass.1.state.balances ∧
@@ -4418,7 +4386,7 @@ private theorem funding_deposit_spending {fork : Fork} {s t : BeaconState preset
     (ok : processPendingDeposits config checks s electra = .ok t) :
     ∃ nextEpoch churn available finalizedSlot pass,
       liftArith (Uint64.addChecked (getCurrentEpoch s) 1) = .ok nextEpoch ∧
-      depositChurnLimit config s = .ok churn ∧
+      depositChurnLimitAtFork config s = .ok churn ∧
       passPendingDeposits config checks (depositWaits s finalizedSlot) nextEpoch available
         s 0 0 #[] (s.pendingDeposits electra).data.toList = .ok pass ∧
       t.validators = pass.1.state.validators ∧ t.balances = pass.1.state.balances ∧
@@ -4426,7 +4394,7 @@ private theorem funding_deposit_spending {fork : Fork} {s t : BeaconState preset
         (s.depositBalanceToConsume electra).toNat + Apriori.depositCapFor config gloas := by
   obtain ⟨nextEpoch, churn, available, finalizedSlot, pass, nextOk, churnOk, passed,
     validators, balances, bound⟩ := funding_deposit_spending_churn electra ok
-  have churnBound := Apriori.depositChurnLimit_le_depositCapFor flag churnOk
+  have churnBound := Apriori.depositChurnLimitAtFork_le_depositCapFor flag churnOk
   exact ⟨nextEpoch, churn, available, finalizedSlot, pass, nextOk, churnOk, passed,
     validators, balances, by omega⟩
 
@@ -5052,7 +5020,8 @@ private theorem funding_pending_selected_le {fork : Fork} {s t : BeaconState pre
     (matched : BalancesMatch s) (indices : Finset Nat)
     (selected : ∀ i ∈ indices, ∀ v, s.validators.data[i]? = some v →
       (getCurrentEpoch s).toNat < v.withdrawableEpoch.toNat)
-    (cap : Nat) (capOk : ∀ churn, depositChurnLimit config s = .ok churn → churn.toNat ≤ cap) :
+    (cap : Nat)
+      (capOk : ∀ churn, depositChurnLimitAtFork config s = .ok churn → churn.toNat ≤ cap) :
     (∑ i ∈ indices, (actualBalanceAt ⟨fork, t⟩ i - actualBalanceAt ⟨fork, s⟩ i)) +
       (t.depositBalanceToConsume electra).toNat ≤
         (s.depositBalanceToConsume electra).toNat + cap := by
@@ -5079,7 +5048,8 @@ private theorem funding_pending_capacity_le {fork : Fork} {s t : BeaconState pre
     (electra : .pectra ≤ fork) (delay : .pq ≤ fork → config.WithdrawalDelayPositive)
     (ok : processPendingDeposits config checks s electra = .ok t)
     (matched : BalancesMatch s)
-    (cap : Nat) (capOk : ∀ churn, depositChurnLimit config s = .ok churn → churn.toNat ≤ cap) :
+    (cap : Nat)
+      (capOk : ∀ churn, depositChurnLimitAtFork config s = .ok churn → churn.toNat ≤ cap) :
     (∑ i ∈ Finset.range t.validators.data.size,
       if (s.validators.data[i]?.map (fun v =>
           decide (v.withdrawableEpoch.toNat ≤ (getCurrentEpoch s).toNat))).getD false then 0
@@ -5109,7 +5079,7 @@ private theorem funding_pending_capacity {fork : Fork} {s t : BeaconState preset
       (t.depositBalanceToConsume electra).toNat ≤
         (s.depositBalanceToConsume electra).toNat + Apriori.depositCapFor config gloas :=
   funding_pending_capacity_le electra delay ok matched _
-    (fun _ churnOk => Apriori.depositChurnLimit_le_depositCapFor flag churnOk)
+    (fun _ churnOk => Apriori.depositChurnLimitAtFork_le_depositCapFor flag churnOk)
 
 /-- Assignment charges and remaining resources consume one initial pot and deposit allowance.
 
@@ -5142,7 +5112,7 @@ theorem _root_.EthLib.Consensus.Run.unassigned_assignment_resources
       ((s.state.validators.data[i]?).map fun v =>
         max v.effectiveBalance.toNat
           (min ((s.state.balances.data[i]?.map UInt64.toNat).getD 0)
-            (withdrawalMaxEffectiveBalance preset s.fork v).toNat)).getD 0
+            (maxEffectiveBalanceAtFork preset s.fork v).toNat)).getD 0
     preset.MAX_EFFECTIVE_BALANCE.toNat *
         ((Finset.range u.state.validators.data.size).filter fun i =>
           candidate i ∧ assigned i ∧ ordered i).card +
@@ -5517,7 +5487,7 @@ private theorem funding_epoch_capacity_le {fork : Fork} {s t : BeaconState prese
     (capOk : ∀ (reset : BeaconState preset fork) churn,
       EpochTrace (EpochStage.action config checks)
         [.justification, .inactivity, .rewards, .registry, .slashings, .eth1Reset] s reset →
-      depositChurnLimit config reset = .ok churn → churn.toNat ≤ cap) :
+      depositChurnLimitAtFork config reset = .ok churn → churn.toNat ≤ cap) :
     (events.map funding_deposit_credit).sum + (t.depositBalanceToConsume electra).toNat ≤
       (s.depositBalanceToConsume electra).toNat + cap := by
   obtain ⟨reset, deposited, epoch, depositedOk, consolidatedOk, equal⟩ :=
@@ -5579,7 +5549,7 @@ private theorem funding_step_capacity_rate {x y : ForkedBeaconState preset}
       cached.validators = x.state.validators → cached.slot = x.state.slot →
       EpochTrace (EpochStage.action config checks)
         [.justification, .inactivity, .rewards, .registry, .slashings, .eth1Reset] cached reset →
-      depositChurnLimit config reset = .ok churn →
+      depositChurnLimitAtFork config reset = .ok churn →
       churn.toNat ≤ rate (getCurrentEpoch x.state).toNat) :
     fundingCarry y + (events.map funding_deposit_credit).sum ≤
       fundingCarry x + ∑ k ∈ Finset.range ((getCurrentEpoch y.state).toNat -
@@ -5625,7 +5595,7 @@ private theorem funding_step_capacity_rate {x y : ForkedBeaconState preset}
       rw [carryUpgrade]
       subst advanced
       rfl
-    obtain ⟨last, epochOk⟩ | ⟨last, same⟩ := epochIfLast_cases run.epochedOk
+    obtain ⟨last, epochOk⟩ | ⟨last, same⟩ := processEpochIfLastSlot_cases run.epochedOk
     · obtain ⟨middle, updated, added, replay, _⟩ :=
         epochBalanceReplay_result run.cached run.epoched epochOk
       simp only [Step.balanceEvents, run.cachedOk, nextOk, last, ↓reduceIte,
@@ -5793,7 +5763,7 @@ theorem funding_deposit_run_rate {g x y : ForkedBeaconState preset}
         EpochTrace (EpochStage.action config checks)
           [.justification, .inactivity, .rewards, .registry, .slashings, .eth1Reset]
           cached reset →
-        depositChurnLimit config reset = .ok churn →
+        depositChurnLimitAtFork config reset = .ok churn →
         churn.toNat ≤ rate (getCurrentEpoch a.state).toNat) :
     fundingCarry y + (events.map funding_deposit_credit).sum ≤ fundingCarry x +
       ∑ k ∈ Finset.range ((getCurrentEpoch y.state).toNat - (getCurrentEpoch x.state).toNat),
@@ -5830,7 +5800,7 @@ private theorem funding_deposit_run {g x y : ForkedBeaconState preset}
         EpochTrace (EpochStage.action config checks)
           [.justification, .inactivity, .rewards, .registry, .slashings, .eth1Reset]
           cached reset →
-        depositChurnLimit config reset = .ok churn → churn.toNat ≤ rate) :
+        depositChurnLimitAtFork config reset = .ok churn → churn.toNat ≤ rate) :
     fundingCarry y + (events.map funding_deposit_credit).sum ≤ fundingCarry x +
       ((getCurrentEpoch y.state).toNat - (getCurrentEpoch x.state).toNat) * rate := by
   have bound := funding_deposit_run_rate shared tail genesis delay high endEpoch events replayed
@@ -5860,7 +5830,7 @@ theorem funding_deposit_capacity_rate {g x y : ForkedBeaconState preset}
         EpochTrace (EpochStage.action config checks)
           [.justification, .inactivity, .rewards, .registry, .slashings, .eth1Reset]
           cached reset →
-        depositChurnLimit config reset = .ok churn → churn.toNat ≤ rate) :
+        depositChurnLimitAtFork config reset = .ok churn → churn.toNat ≤ rate) :
     (events.map fun e =>
       if e.source = .deposits ∧ .pectra ≤ e.before.fork then
         ∑ i ∈ Finset.range e.after.state.validators.data.size,
@@ -5896,7 +5866,7 @@ theorem funding_deposit_capacity {g x y : ForkedBeaconState preset}
     (absurd · (Nat.not_le_of_lt (Nat.lt_trans early (by decide)))) high endEpoch events replayed
     config.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT.toNat
     (fun _ _ _ aFork _ _ _ _ _ _ _ churnOk =>
-      depositChurnLimit_le_max (Nat.lt_of_le_of_lt aFork early) churnOk)
+      depositChurnLimitAtFork_le_max (Nat.lt_of_le_of_lt aFork early) churnOk)
 
 /-! ## The activation and exit churn
 
@@ -5906,23 +5876,24 @@ The envelope holds before Gloas, and it grows with the total active balance.
 -/
 
 /-- A computed exit churn limit reads a total active balance, at every fork. -/
-theorem exitChurnLimit_total_any_fork {fork : Fork} {s : BeaconState preset fork} {rate : Gwei}
-    (computed : exitChurnLimit config s = .ok rate) :
+theorem exitChurnLimitAtFork_total_any_fork {fork : Fork} {s : BeaconState preset fork}
+    {rate : Gwei}
+    (computed : exitChurnLimitAtFork config s = .ok rate) :
     ∃ total, getTotalActiveBalance s = .ok total := by
   by_cases gloas : .glamsterdam ≤ fork
-  · simp only [exitChurnLimit, gloas, ↓reduceIte] at computed
+  · simp only [exitChurnLimitAtFork, gloas, ↓reduceIte] at computed
     obtain ⟨total, read, -⟩ := getExitChurnLimit_ok_iff.mp computed
     exact ⟨total, read⟩
-  · simp only [exitChurnLimit, gloas, ↓reduceIte, getActivationExitChurnLimit,
+  · simp only [exitChurnLimitAtFork, gloas, ↓reduceIte, getActivationExitChurnLimit,
       getBalanceChurnLimit, bind_ok_iff, pure, Except.pure, Except.ok.injEq] at computed
     obtain ⟨_, ⟨total, read, _⟩, _⟩ := computed
     exact ⟨total, read⟩
 
 /-- Before Gloas, a computed exit churn limit reads a total active balance. -/
-theorem exitChurnLimit_total {fork : Fork} {s : BeaconState preset fork} {rate : Gwei}
-    (_early : fork < .glamsterdam) (computed : exitChurnLimit config s = .ok rate) :
+theorem exitChurnLimitAtFork_total {fork : Fork} {s : BeaconState preset fork} {rate : Gwei}
+    (_early : fork < .glamsterdam) (computed : exitChurnLimitAtFork config s = .ok rate) :
     ∃ total, getTotalActiveBalance s = .ok total :=
-  exitChurnLimit_total_any_fork computed
+  exitChurnLimitAtFork_total_any_fork computed
 
 namespace Apriori
 
@@ -5955,13 +5926,13 @@ open Uint64 in
 theorem exit_rate_le_churn {fork : Fork} {s : BeaconState preset fork}
     (early : fork < .glamsterdam) {total rate : Gwei}
     (read : getTotalActiveBalance s = .ok total)
-    (computed : exitChurnLimit config s = .ok rate) :
+    (computed : exitChurnLimitAtFork config s = .ok rate) :
     rate.toNat ≤ activationExitChurn preset config total.toNat := by
   have notGloas : ¬ .glamsterdam ≤ fork := Nat.not_le_of_lt early
   have value : rate = min config.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT
       (roundToIncrement preset (max config.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA
         (total / config.CHURN_LIMIT_QUOTIENT))) := by
-    simp only [exitChurnLimit, notGloas, ↓reduceIte, getActivationExitChurnLimit, bind_ok_iff,
+    simp only [exitChurnLimitAtFork, notGloas, ↓reduceIte, getActivationExitChurnLimit, bind_ok_iff,
       pure, Except.pure, Except.ok.injEq] at computed
     obtain ⟨_, balanceOk, rfl⟩ := computed
     obtain ⟨_, again, -, rfl⟩ := getBalanceChurnLimit_ok_iff.mp balanceOk
@@ -6047,15 +6018,15 @@ theorem depositChurn_le_activationExitChurn {a : ForkedBeaconState preset}
     (validators : cached.validators = a.state.validators) (slot : cached.slot = a.state.slot)
     (trace : EpochTrace (EpochStage.action config checks)
       [.justification, .inactivity, .rewards, .registry, .slashings, .eth1Reset] cached reset)
-    (churnOk : depositChurnLimit config reset = .ok churn) :
+    (churnOk : depositChurnLimitAtFork config reset = .ok churn) :
     ∃ total, getTotalActiveBalance a.state = .ok total ∧
       churn.toNat ≤ Apriori.activationExitChurn preset config total.toNat := by
   -- Before Gloas the deposit churn is the activation and exit churn.
   have notGloas : ¬ .glamsterdam ≤ a.fork := Nat.not_le_of_lt aEarly
-  rw [depositChurnLimit_of_lt aEarly] at churnOk
-  have exitOk : exitChurnLimit config reset = .ok churn := by
-    simpa only [exitChurnLimit, notGloas, ↓reduceIte] using churnOk
-  obtain ⟨total, read⟩ := DirectSafety.exitChurnLimit_total aEarly exitOk
+  rw [depositChurnLimitAtFork_of_lt aEarly] at churnOk
+  have exitOk : exitChurnLimitAtFork config reset = .ok churn := by
+    simpa only [exitChurnLimitAtFork, notGloas, ↓reduceIte] using churnOk
+  obtain ⟨total, read⟩ := DirectSafety.exitChurnLimitAtFork_total aEarly exitOk
   refine ⟨total, ?_, Apriori.Internal.exit_rate_le_churn aEarly read exitOk⟩
   rw [← depositStages_total_eq cached reset validators slot trace]
   exact read

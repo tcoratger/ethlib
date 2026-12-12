@@ -230,7 +230,8 @@ theorem randaoRevealValid_of_lt_pq {config : Config} {checks : SignatureChecks}
     randaoRevealValid config checks state body proposer = (do
       let domain ← liftAccessor (getDomain config state DOMAIN_RANDAO)
       let signingRoot ← liftSsz (computeSigningRoot (getCurrentEpoch state) domain)
-      return checks.verify proposer.pubkey (packBytes signingRoot) (body.randaoReveal before)) := by
+      return checks.verify proposer.pubkey (bytesOfVector signingRoot)
+        (body.randaoReveal before)) := by
   simp only [randaoRevealValid, before, ↓reduceDIte]
 
 /-- From PQ the reveal opens the leaf of the slot of the state under the proposer's VRF root. -/
@@ -247,7 +248,8 @@ theorem randaoRevealValid_of_pq_le {config : Config} {checks : SignatureChecks}
 -/
 theorem mixReveal_of_pq_le (pq : .pq ≤ fork) (body : BeaconBlockBody preset fork) (mix : Bytes32) :
     body.mixReveal mix = Cryptography.Hash.Sha256.hash32
-      (packBytes mix ++ packBytes (body.vrfReveal pq)[0] ++ packBytes DOMAIN_RANDAO) := by
+      (bytesOfVector mix ++ bytesOfVector (body.vrfReveal pq)[0] ++
+        bytesOfVector DOMAIN_RANDAO) := by
   have notBefore : ¬fork < .pq := Nat.not_lt.mpr pq
   simp only [BeaconBlockBody.mixReveal, notBefore, ↓reduceDIte]
 
@@ -408,8 +410,8 @@ theorem isValidIndexedAttestation_signature {config : Config} {checks : Signatur
       getDomain config state DOMAIN_BEACON_ATTESTER (some attestation.data.target.epoch) =
         .ok domain ∧
       computeSigningRoot attestation.data domain = .ok signingRoot ∧
-      checks.fastAggregateVerify pubkeys (packBytes signingRoot) (attestation.signature before) =
-        true := by
+      checks.fastAggregateVerify pubkeys (bytesOfVector signingRoot)
+          (attestation.signature before) = true := by
   simp only [isValidIndexedAttestation] at valid
   split at valid
   · simp [pure, Except.pure] at valid
@@ -450,6 +452,19 @@ theorem isValidIndexedAttestation_getValidator {config : Config} {checks : Signa
       exact getValidator_of_mapM Validator.pubkey keysOk member
     · obtain ⟨keys, keysOk, -⟩ := bind_ok_iff.mp valid
       exact getValidator_of_mapM Validator.xmssPubkey keysOk member
+
+/-- A valid indexed attestation names only validators of the registry.
+
+Its signature check reads the key of each of them. -/
+theorem isValidIndexedAttestation_lt_size {config : Config} {checks : SignatureChecks}
+    {state : BeaconState preset fork} {indexed : IndexedAttestation preset fork}
+    (valid : isValidIndexedAttestation config checks state indexed = .ok true) :
+    ∀ index ∈ indexed.attestingIndices.data.toList,
+      index.toNat < state.validators.data.size := by
+  intro index member
+  -- The key of the index is read, so its validator is found.
+  obtain ⟨validator, found⟩ := isValidIndexedAttestation_getValidator valid index member
+  exact (Array.getElem?_eq_some_iff.mp (getValidator_eq_ok_iff.mp found)).1
 
 /-! ## Proposer slashings -/
 
@@ -556,6 +571,30 @@ theorem processProposerSlashing_slashed {config : Config} {checks : SignatureChe
     slashedFlag after slashing.signedHeader1.message.proposerIndex = .ok true := by
   have slashed := slashValidator_of_processProposerSlashing computed
   exact (slashValidator_slashedFlag slashed).1
+
+/-- **An accepted proposer slashing slashes only a proposer that was slashable before it.**
+
+Each validator slashed afterwards was slashed before, or is the proposer of the two headers.
+
+In the second case it was slashable at the epoch of the state before the slashing. -/
+theorem processProposerSlashing_slashed_or_slashable {config : Config}
+    {checks : SignatureChecks} {state after : BeaconState preset fork}
+    {slashing : ProposerSlashing fork}
+    (computed : processProposerSlashing config checks state slashing = .ok after)
+    {index : ValidatorIndex} (slashed : slashedFlag after index = .ok true) :
+    slashedFlag state index = .ok true ∨
+      index = slashing.signedHeader1.message.proposerIndex ∧ ∃ validator,
+        getValidator state index = .ok validator ∧
+          isSlashableValidator validator (getCurrentEpoch state) = true := by
+  by_cases same : index = slashing.signedHeader1.message.proposerIndex
+  · -- The slashing read the proposer and checked that it was slashable.
+    subst same
+    obtain ⟨run, -⟩ := processProposerSlashing_steps computed
+    exact .inr ⟨rfl, run.proposer, run.proposerOk, run.slashable⟩
+  · -- Another validator keeps its record.
+    have kept := getValidator_slashValidator_of_ne
+      (slashValidator_of_processProposerSlashing computed) same
+    exact .inl (by rw [slashedFlag, ← kept]; exact slashed)
 
 theorem sameSizes_processProposerSlashing {config : Config} {checks : SignatureChecks}
     {state after : BeaconState preset fork} {slashing : ProposerSlashing fork}

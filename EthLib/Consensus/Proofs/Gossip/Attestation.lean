@@ -901,6 +901,76 @@ theorem validateAggregateInCommittee_eq_accept
   simp
   grind
 
+/-- Five checks of the attestation step that an aggregate passes in a committee at a state.
+
+They are those before PQ, where the aggregate carries a signature and no proof.
+
+When gossip accepts, they hold at the state of the voted block, advanced to the target epoch.
+
+It advances that state only when the block is earlier than the start of that epoch. -/
+structure AggregateChecksPass (config : Config) (checks : SignatureChecks) (before : fork < .pq)
+    (state : BeaconState preset fork) (aggregate : Attestation preset fork)
+    (index : CommitteeIndex) : Prop where
+  /-- The target is the epoch of the slot. -/
+  slotEpoch : aggregate.data.target.epoch = computeEpochAtSlot preset aggregate.data.slot
+  /-- The committee index is below the count of committees in each slot of the target epoch. -/
+  inRange : index < getCommitteeCountPerSlot config state aggregate.data.target.epoch
+  /-- The committee has a value, and the bits have one bit per member. -/
+  sized : ∃ committee, getBeaconCommittee config state aggregate.data.slot index = .ok committee ∧
+    aggregate.aggregationBits.bits.size = committee.size
+  /-- The aggregate has an attester. -/
+  attested : ∃ participants, getAttestingIndices config state aggregate = .ok participants ∧
+    participants ≠ []
+  /-- The indexed form passes the indexed check. -/
+  valid : ∃ indexed, getIndexedAttestation config state aggregate (.absent before) = .ok indexed ∧
+    isValidIndexedAttestation config checks state indexed = .ok true
+
+/-- Before PQ, an aggregate that gossip accepts in a committee passes those checks there.
+
+The state is the one that gossip reads for the vote. -/
+theorem AggregateChecksPass.of_accept (before : fork < .pq)
+    (accepted : validateAggregateInCommittee config checks seen store statuses signed index
+      currentTimeMs = .ok .accept) :
+    ∃ state, store.blockStateAtEpoch config fork checks
+        signed.message.aggregate.data.beaconBlockRoot
+        signed.message.aggregate.data.target.epoch = .ok state ∧
+      AggregateChecksPass config checks before state signed.message.aggregate index := by
+  rw [validateAggregateInCommittee_eq_accessors before] at accepted
+  -- Each check of the chain accepts, and each value that it reads is computed.
+  obtain ⟨_, -, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨_, -, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨epochOk, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨state, stateOk, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨inRange, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨committee, committeeOk, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨sizedOk, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨participants, participantsOk, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨nonempty, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨_, -, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨_, -, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨_, -, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨-, accepted⟩ := andThenM_eq_ok_accept.mp accepted
+  obtain ⟨indexed, indexedOk, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨valid, validOk, accepted⟩ := bind_ok_iff.mp accepted
+  obtain ⟨validTrue, -⟩ := andThenM_eq_ok_accept.mp accepted
+  simp only [rejectUnless_eq_accept, decide_eq_true_eq, beq_iff_eq, Bool.not_eq_true',
+    List.isEmpty_eq_false_iff] at epochOk inRange sizedOk nonempty validTrue
+  -- Before PQ the state of the vote is the state of the epoch.
+  have absent : ¬Fork.pq ≤ fork := Nat.not_le.mpr before
+  simp only [Store.voteState, absent, ↓reduceIte] at stateOk
+  refine ⟨state, stateOk, epochOk, inRange, ⟨committee, mapError_ok_iff.mp committeeOk, sizedOk⟩,
+    ⟨participants, mapError_ok_iff.mp participantsOk, nonempty⟩,
+    ⟨indexed, mapError_ok_iff.mp indexedOk, ?_⟩⟩
+  rw [← validTrue]
+  exact mapError_ok_iff.mp validOk
+
 /-- Once its inputs are computed, an aggregate in its committee is ignored in five cases.
 
 A valid aggregate covers its bits, or its aggregator has a valid one for its target epoch.

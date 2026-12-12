@@ -176,7 +176,7 @@ theorem AttestationCheck.voteSignedIn {g e : ForkedBeaconState preset}
     have keysV := frame.keysOfFork (reachable_keysOfFork pre genesis) v member
     -- Both states are at PQ or later, and one BLS key field names one leanXMSS key there.
     obtain ⟨r, heldR, heldKey⟩ := held
-    have refLater := upgraded (Nat.le_trans later (run.fork_le_of_contains c.member))
+    have refLater := upgraded (Nat.le_trans later (run.fork_le_last_of_contains c.member))
     have same := Validator.xmssPubkey_eq_of_keysAt later refLater keysV (keysRef r heldR)
       (keyEq.trans heldKey.symm)
     rw [same] at signs
@@ -234,7 +234,7 @@ theorem _root_.EthLib.Consensus.Run.voteSignedIn_of_accepted {g e : ForkedBeacon
     rw [read] at signs
     -- Both states are at PQ or later, and one BLS key field names one leanXMSS key there.
     obtain ⟨r, heldR, heldKey⟩ := held
-    have refLater := upgraded (Nat.le_trans later (run.fork_le_of_contains member))
+    have refLater := upgraded (Nat.le_trans later (run.fork_le_last_of_contains member))
     have same := Validator.xmssPubkey_eq_of_keysAt later refLater
       (reachable_keysOfFork pre genesis v (Array.mem_of_getElem? found)) (keysRef r heldR)
       (keyEq.trans heldKey.symm)
@@ -303,6 +303,190 @@ theorem xmssSoundOn_of_lt_pq {g x a b : ForkedBeaconState preset}
   · simp [xmssAggregateCalls_eq_empty (shared.append left) beforeA,
       xmssAggregateCalls_eq_empty (shared.append right) beforeB] at call
 
+/-- A slashing that a tail of a run applied gives the key two signed conflicting objects.
+
+Otherwise SHA-256 collides in the signing roots of two runs `left` and `right` from the genesis.
+
+No two validators share a key at `x`.
+
+When the tail ends at PQ or later, `x` is at PQ or later.
+
+Each check before PQ is a BLS check, and each check from PQ a leanXMSS check. -/
+theorem signedConflict_of_slashingEvidence {g x z a b : ForkedBeaconState preset}
+    -- The run reaches `x` from a genesis built from deposits, with distinct keys at `x`.
+    (shared : Run config checks g x) (genesis : Genesis config checks g)
+    (distinctX : PubkeysDistinct x.state)
+    -- The key is that of a validator at `x`.
+    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {key : BLSPubkey} {i : Nat} {v : Validator}
+    (found : x.state.validators.data[i]? = some v) (keyEq : v.pubkey = key)
+    -- A tail from `x` applied a slashing that names the key.
+    (tail : Run config checks x z) (upgradedZ : .pq ≤ z.fork → .pq ≤ x.fork)
+    (evidence : tail.SlashingEvidence key)
+    -- The accepted checks of the run from genesis are sound for `signed` and `xmssSigned`.
+    (votes : checks.AggregateSoundOn (· ∈ aggregateCalls (shared.append tail)) signed)
+    (headers : checks.VerifySoundOn (· ∈ verifyCalls (shared.append tail)) signed)
+    (voteProofs : checks.xmss.AggregateSoundOn (· ∈ xmssAggregateCalls (shared.append tail))
+      xmssSigned)
+    (xmssHeaders : checks.xmss.VerifySoundOn (· ∈ xmssVerifyCalls (shared.append tail))
+      xmssSigned)
+    -- The signings of the tail lie among those of the two runs.
+    {left : Run config checks g a} {right : Run config checks g b}
+    (votesIn : attestationSignings (shared.append tail) ⊆ voteSignings left ∪ voteSignings right)
+    (headersIn : headerSignings (shared.append tail) ⊆ headerSignings left ∪ headerSignings right) :
+    SignedConflict config g.state.genesisValidatorsRoot x signed xmssSigned key ∨
+      SigningEvidence left right := by
+  -- The state `x` is reached from genesis, so it holds the keys of its fork.
+  have keysX := reachable_keysOfFork shared genesis
+  have held : ∃ r ∈ x.state.validators.data, r.pubkey = key :=
+    ⟨v, Array.mem_of_getElem? found, keyEq⟩
+  rcases checked_of_slashingEvidence evidence with ⟨one, two, conflict⟩ | ⟨c, conflict⟩
+  · obtain ⟨f₁, domain₁, r₁, signing₁, rooted₁, first⟩ :=
+      (one.lift shared).voteSignedIn genesis votes voteProofs keysX held upgradedZ
+    obtain ⟨f₂, domain₂, r₂, signing₂, rooted₂, second⟩ :=
+      (two.lift shared).voteSignedIn genesis votes voteProofs keysX held upgradedZ
+    simp only [AttestationCheck.lift, CheckSite.lift] at first second
+    simp only [AttestationCheck.lift, CheckSite.lift] at signing₁ signing₂ rooted₁ rooted₂
+    -- Equal roots of the two data would show evidence in the signings of the runs.
+    rcases attestationRoots_ne_or_evidence conflict (votesIn signing₁) (votesIn signing₂)
+      rooted₁ rooted₂ with differ | collides
+    · exact .inl (.inl ⟨_, _, f₁, f₂, r₁, r₂, conflict, differ, first, second⟩)
+    · exact .inr collides
+  · -- The two headers share a slot, so the state reads one version for both.
+    obtain ⟨f, read⟩ := (c.lift shared).versionAt genesis
+      (computeEpochAtSlot preset c.slashing.signedHeader1.message.slot)
+    obtain ⟨domain₁, r₁, signing₁, rooted₁, first⟩ :=
+      (c.lift shared).signedIn headers xmssHeaders c.slashing.signedHeader1 List.mem_cons_self
+    obtain ⟨domain₂, r₂, signing₂, rooted₂, second⟩ :=
+      (c.lift shared).signedIn headers xmssHeaders c.slashing.signedHeader2
+        (List.mem_cons_of_mem _ List.mem_cons_self)
+    simp only [HeaderCheck.lift, CheckSite.lift] at first second read
+    rw [read] at first
+    rw [← conflict.1, read] at second
+    -- Equal roots of the two headers would show evidence in the signings of the runs.
+    rcases headerRoots_ne_or_evidence conflict.2.2 (headersIn signing₁) (headersIn signing₂)
+      rooted₁ rooted₂ with differ | collides
+    · have proposerAt :
+          x.state.validators.data[c.slashing.signedHeader1.message.proposerIndex.toNat]? =
+            some v := by
+        -- The tail ends before PQ, or starts at PQ since the upgrade lies in the shared prefix.
+        have within : PqUncrossed x.fork z.fork :=
+          (Classical.em (z.fork < .pq)).imp id fun late => upgradedZ (Nat.le_of_not_lt late)
+        rw [c.proposerIndex_eq distinctX within found keyEq]
+        exact found
+      refine .inl (.inr ⟨_, _, f, r₁, r₂, conflict.1, conflict.2.1, conflict.2.2, differ,
+        v, proposerAt, keyEq, ?_⟩)
+      -- The two headers are checked at one fork, so both are BLS or both leanXMSS signatures.
+      rcases first with ⟨before, first⟩ | ⟨later, first⟩ <;>
+        rcases second with ⟨before', second⟩ | ⟨later', second⟩
+      · exact .inl ⟨first, second⟩
+      · exact absurd later' (Nat.not_le.mpr before)
+      · exact absurd later (Nat.not_le.mpr before')
+      · -- The proposer holds `key` at the check, with the leanXMSS key that the check read.
+        obtain ⟨u, uFound, uKey, uXmss⟩ := c.proposer
+        obtain ⟨pre, -, -⟩ := tail.contains_split _ c.member
+        have frame : Frame c.before c.checked :=
+          (frame_operationsInput c.started).toFrame.trans
+            (BlockFrame.foldlM (fun _ _ _ ok => frame_processProposerSlashing ok)
+              c.earlier).toFrame
+        have keysU := frame.keysOfFork (reachable_keysOfFork (shared.append pre) genesis) u
+          (Array.mem_of_getElem? uFound)
+        -- Both states are at PQ or later, and one BLS key field names one leanXMSS key there.
+        have refLater := upgradedZ (Nat.le_trans later (tail.fork_le_last_of_contains c.member))
+        have same := Validator.xmssPubkey_eq_of_keysAt later refLater keysU
+          (keysX v (Array.mem_of_getElem? found)) (uKey.trans keyEq.symm)
+        rw [← uXmss, same] at first second
+        exact .inr ⟨refLater, first, second⟩
+    · exact .inr collides
+
+/-- **A run slashes a validator only if its key signed two conflicting objects.**
+
+They are two slashable attestation data, or two different headers of one slot and one proposer.
+
+Otherwise SHA-256 collides in the signing roots that the checks of the run from genesis compute.
+
+Or two keys of the registry derive one legacy key at the upgrade to PQ: Keccak-256 collides.
+
+When the tail ends at PQ or later, the upgrade to PQ lies in the shared run. -/
+theorem signedConflict_of_slashed {g x a : ForkedBeaconState preset}
+    -- A run reaches `x` from a genesis built from deposits, and a tail goes on from `x`.
+    (shared : Run config checks g x) (tail : Run config checks x a)
+    (genesis : Genesis config checks g) (upgraded : .pq ≤ a.fork → PqInSharedPrefix x)
+    -- The accepted checks of the run from genesis are sound for `signed` and `xmssSigned`.
+    --
+    -- An accepted check that names the key then carries only objects that the key signed.
+    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    (votes : checks.AggregateSoundOn (· ∈ aggregateCalls (shared.append tail)) signed)
+    (headers : checks.VerifySoundOn (· ∈ verifyCalls (shared.append tail)) signed)
+    (voteProofs : checks.xmss.AggregateSoundOn (· ∈ xmssAggregateCalls (shared.append tail))
+      xmssSigned)
+    (xmssHeaders : checks.xmss.VerifySoundOn (· ∈ xmssVerifyCalls (shared.append tail))
+      xmssSigned)
+    -- A validator at `x` has a key that no slashed validator holds at `x`.
+    --
+    -- A slashed validator holds that key at the end of the tail.
+    {i : Nat} {v : Validator} (found : x.state.validators.data[i]? = some v)
+    (unslashed : ¬ SlashedAt x.state v.pubkey) (slashed : SlashedAt a.state v.pubkey) :
+    SignedConflict config g.state.genesisValidatorsRoot x signed xmssSigned v.pubkey ∨
+      SigningEvidence (shared.append tail) (shared.append tail) ∨
+      LegacyKeyCollision shared.legacyKeys := by
+  rcases shared.pubkeysDistinct_or_legacyKeyCollision genesis with distinctX | legacy
+  · obtain ⟨w, member, key, flag⟩ := slashed
+    -- The tail ends before PQ, or starts at PQ since the upgrade lies in the shared run.
+    have within : PqUncrossed x.fork a.fork :=
+      (Classical.em (a.fork < .pq)).imp id fun late => upgraded (Nat.le_of_not_lt late)
+    rcases tail.slashed_evidence w member flag within with before | evidence
+    · exact absurd (key ▸ before) unslashed
+    · rw [key] at evidence
+      exact (signedConflict_of_slashingEvidence shared genesis distinctX found rfl tail upgraded
+        evidence votes headers voteProofs xmssHeaders
+        ((attestationSignings_subset_voteSignings _).trans Set.subset_union_left)
+        Set.subset_union_left).imp_right .inl
+  · exact .inr (.inr legacy)
+
+/-- **A run before PQ slashes a validator only if its key signed two conflicting objects.**
+
+They are two slashable attestation data, or two different headers of one slot and one proposer.
+
+Otherwise SHA-256 collides in the signing roots that the checks of the run from genesis compute.
+
+The tail ends before PQ, so each check is a BLS check. -/
+theorem signedConflict_of_slashed_of_lt_pq {g x a : ForkedBeaconState preset}
+    -- A run reaches `x` from a genesis built from deposits, and a tail goes on from `x`.
+    (shared : Run config checks g x) (tail : Run config checks x a)
+    (genesis : Genesis config checks g) (early : a.fork < .pq)
+    -- The accepted aggregate and header checks of the run from genesis are sound for `signed`.
+    --
+    -- An accepted check that names the key then carries only objects that the key signed.
+    {signed : BLSPubkey → ByteArray → Prop} {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    (votes : checks.AggregateSoundOn (· ∈ aggregateCalls (shared.append tail)) signed)
+    (headers : checks.VerifySoundOn (· ∈ verifyCalls (shared.append tail)) signed)
+    -- A validator at `x` has a key that no slashed validator holds at `x`.
+    --
+    -- A slashed validator holds that key at the end of the tail.
+    {i : Nat} {v : Validator} (found : x.state.validators.data[i]? = some v)
+    (unslashed : ¬ SlashedAt x.state v.pubkey) (slashed : SlashedAt a.state v.pubkey) :
+    SignedConflict config g.state.genesisValidatorsRoot x signed xmssSigned v.pubkey ∨
+      SigningEvidence (shared.append tail) (shared.append tail) := by
+  obtain ⟨w, member, key, flag⟩ := slashed
+  rcases tail.slashed_evidence w member flag (.inl early) with before | evidence
+  · exact absurd (key ▸ before) unslashed
+  · rw [key] at evidence
+    -- The run ends before PQ, so it makes no proof or leanXMSS call.
+    have voteProofs : checks.xmss.AggregateSoundOn
+        (· ∈ xmssAggregateCalls (shared.append tail)) xmssSigned := fun _ _ call => by
+      simp [xmssAggregateCalls_eq_empty (shared.append tail) early] at call
+    have xmssHeaders : checks.xmss.VerifySoundOn
+        (· ∈ xmssVerifyCalls (shared.append tail)) xmssSigned := fun _ _ _ call => by
+      simp [xmssVerifyCalls_eq_empty (shared.append tail) early] at call
+    exact signedConflict_of_slashingEvidence shared genesis
+      (shared.pubkeysDistinct genesis
+        (Nat.lt_of_le_of_lt (fork_le_of_chainSteps tail.chainSteps) early))
+      found rfl tail (fun later => absurd later (Nat.not_le.mpr early)) evidence votes headers
+      voteProofs xmssHeaders
+      ((attestationSignings_subset_voteSignings _).trans Set.subset_union_left)
+      Set.subset_union_left
+
 /-- Every accountable key signed two different signing roots of two conflicting objects.
 
 Otherwise SHA-256 collides in the signing roots that the checks of the runs compute.
@@ -349,80 +533,6 @@ private theorem signedConflict_of_accountable_of_distinct {g x a b : ForkedBeaco
     ⟨v, Array.mem_of_getElem? found, keyEq⟩
   have upgradedA : .pq ≤ a.fork → .pq ≤ x.fork := fun later => upgraded (.inl later)
   have upgradedB : .pq ≤ b.fork → .pq ≤ x.fork := fun later => upgraded (.inr later)
-  -- A slashing in a tail gives two checks of its own, read as checks of the run it ends.
-  have fromTail {z : ForkedBeaconState preset} (tail : Run config checks x z)
-      (upgradedZ : .pq ≤ z.fork → .pq ≤ x.fork)
-      (evidence : tail.SlashingEvidence key)
-      (votes : checks.AggregateSoundOn (· ∈ aggregateCalls (shared.append tail)) signed)
-      (headers : checks.VerifySoundOn (· ∈ verifyCalls (shared.append tail)) signed)
-      (voteProofs : checks.xmss.AggregateSoundOn (· ∈ xmssAggregateCalls (shared.append tail))
-        xmssSigned)
-      (xmssHeaders : checks.xmss.VerifySoundOn (· ∈ xmssVerifyCalls (shared.append tail))
-        xmssSigned)
-      (votesIn : attestationSignings (shared.append tail) ⊆
-        voteSignings (shared.append left) ∪ voteSignings (shared.append right))
-      (headersIn : headerSignings (shared.append tail) ⊆
-        headerSignings (shared.append left) ∪ headerSignings (shared.append right)) :
-      SignedConflict config g.state.genesisValidatorsRoot x signed xmssSigned key ∨
-        SigningEvidence (shared.append left) (shared.append right) := by
-    rcases checked_of_slashingEvidence evidence with ⟨one, two, conflict⟩ | ⟨c, conflict⟩
-    · obtain ⟨f₁, domain₁, r₁, signing₁, rooted₁, first⟩ :=
-        (one.lift shared).voteSignedIn genesis votes voteProofs keysX held upgradedZ
-      obtain ⟨f₂, domain₂, r₂, signing₂, rooted₂, second⟩ :=
-        (two.lift shared).voteSignedIn genesis votes voteProofs keysX held upgradedZ
-      simp only [AttestationCheck.lift, CheckSite.lift] at first second
-      simp only [AttestationCheck.lift, CheckSite.lift] at signing₁ signing₂ rooted₁ rooted₂
-      -- Equal roots of the two data would show evidence in the signings of the runs.
-      rcases attestationRoots_ne_or_evidence conflict (votesIn signing₁) (votesIn signing₂)
-        rooted₁ rooted₂ with differ | collides
-      · exact .inl (.inl ⟨_, _, f₁, f₂, r₁, r₂, conflict, differ, first, second⟩)
-      · exact .inr collides
-    · -- The two headers share a slot, so the state reads one version for both.
-      obtain ⟨f, read⟩ := (c.lift shared).versionAt genesis
-        (computeEpochAtSlot preset c.slashing.signedHeader1.message.slot)
-      obtain ⟨domain₁, r₁, signing₁, rooted₁, first⟩ :=
-        (c.lift shared).signedIn headers xmssHeaders c.slashing.signedHeader1 List.mem_cons_self
-      obtain ⟨domain₂, r₂, signing₂, rooted₂, second⟩ :=
-        (c.lift shared).signedIn headers xmssHeaders c.slashing.signedHeader2
-          (List.mem_cons_of_mem _ List.mem_cons_self)
-      simp only [HeaderCheck.lift, CheckSite.lift] at first second read
-      rw [read] at first
-      rw [← conflict.1, read] at second
-      -- Equal roots of the two headers would show evidence in the signings of the runs.
-      rcases headerRoots_ne_or_evidence conflict.2.2 (headersIn signing₁) (headersIn signing₂)
-        rooted₁ rooted₂ with differ | collides
-      · have proposerAt :
-            x.state.validators.data[c.slashing.signedHeader1.message.proposerIndex.toNat]? =
-              some v := by
-          -- The tail ends before PQ, or starts at PQ since the upgrade lies in the shared prefix.
-          have within : PqUncrossed x.fork z.fork :=
-            (Classical.em (z.fork < .pq)).imp id fun late => upgradedZ (Nat.le_of_not_lt late)
-          rw [c.proposerIndex_eq distinctX within found keyEq]
-          exact found
-        refine .inl (.inr ⟨_, _, f, r₁, r₂, conflict.1, conflict.2.1, conflict.2.2, differ,
-          v, proposerAt, keyEq, ?_⟩)
-        -- The two headers are checked at one fork, so both are BLS or both leanXMSS signatures.
-        rcases first with ⟨before, first⟩ | ⟨later, first⟩ <;>
-          rcases second with ⟨before', second⟩ | ⟨later', second⟩
-        · exact .inl ⟨first, second⟩
-        · exact absurd later' (Nat.not_le.mpr before)
-        · exact absurd later (Nat.not_le.mpr before')
-        · -- The proposer holds `key` at the check, with the leanXMSS key that the check read.
-          obtain ⟨u, uFound, uKey, uXmss⟩ := c.proposer
-          obtain ⟨pre, -, -⟩ := tail.contains_split _ c.member
-          have frame : Frame c.before c.checked :=
-            (frame_operationsInput c.started).toFrame.trans
-              (BlockFrame.foldlM (fun _ _ _ ok => frame_processProposerSlashing ok)
-                c.earlier).toFrame
-          have keysU := frame.keysOfFork (reachable_keysOfFork (shared.append pre) genesis) u
-            (Array.mem_of_getElem? uFound)
-          -- Both states are at PQ or later, and one BLS key field names one leanXMSS key there.
-          have refLater := upgradedZ (Nat.le_trans later (tail.fork_le_of_contains c.member))
-          have same := Validator.xmssPubkey_eq_of_keysAt later refLater keysU
-            (keysX v (Array.mem_of_getElem? found)) (uKey.trans keyEq.symm)
-          rw [← uXmss, same] at first second
-          exact .inr ⟨refLater, first, second⟩
-      · exact .inr collides
   rcases accountable with ⟨d₁, d₂, first, second, conflict⟩ | evidence | evidence
   · -- Each accepted vote comes with an accepted check, so the key signed its data.
     have vote {data : AttestationData}
@@ -450,12 +560,14 @@ private theorem signedConflict_of_accountable_of_distinct {g x a b : ForkedBeaco
       differ | collides
     · exact .inl (.inl ⟨d₁, d₂, f₁, f₂, r₁, r₂, conflict, differ, one, two⟩)
     · exact .inr collides
-  · exact fromTail left upgradedA evidence (fun _ _ _ call => aggregate _ _ _ (.inl call))
+  · exact signedConflict_of_slashingEvidence shared genesis distinctX found keyEq left upgradedA
+      evidence (fun _ _ _ call => aggregate _ _ _ (.inl call))
       (fun _ _ _ call => single _ _ _ (.inl call)) (fun _ _ call => proofs _ _ (.inl call))
       (fun _ _ _ call => xmssSingle _ _ _ (.inl call))
       ((attestationSignings_subset_voteSignings _).trans Set.subset_union_left)
       Set.subset_union_left
-  · exact fromTail right upgradedB evidence (fun _ _ _ call => aggregate _ _ _ (.inr call))
+  · exact signedConflict_of_slashingEvidence shared genesis distinctX found keyEq right upgradedB
+      evidence (fun _ _ _ call => aggregate _ _ _ (.inr call))
       (fun _ _ _ call => single _ _ _ (.inr call)) (fun _ _ call => proofs _ _ (.inr call))
       (fun _ _ _ call => xmssSingle _ _ _ (.inr call))
       ((attestationSignings_subset_voteSignings _).trans Set.subset_union_right)

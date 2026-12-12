@@ -408,21 +408,35 @@ theorem electraKept_queuePreActivation {fork : Fork} {state after : BeaconState 
   obtain ⟨_, rfl⟩ := setValidatorAt_ok set₂
   exact ⟨sizes₁.trans (sizes₂.trans ⟨rfl, rfl⟩), rfl, rfl, flags⟩
 
+/-- A successful queueing of a compounding excess takes one of two paths. -/
+theorem queueCompoundingExcess_cases {fork : Fork} {state after : BeaconState preset fork}
+    {electra : .pectra ≤ fork} {index : Nat}
+    (computed : queueCompoundingExcess state electra index = .ok after) :
+    -- The state is kept.
+    after = state ∨
+      -- The index names a validator with compounding credentials, and its excess is queued.
+      ∃ validator, state.validators.data[index]? = some validator ∧
+        hasCompoundingWithdrawalCredential validator = true ∧
+        queueExcessActiveBalance state electra index.toUInt64 = .ok after := by
+  unfold queueCompoundingExcess at computed
+  split at computed
+  · rename_i validator found
+    split at computed
+    · exact .inr ⟨validator, found, by assumption, liftAccessor_ok.mp computed⟩
+    · cases computed
+      exact .inl rfl
+  · cases computed
+    exact .inl rfl
+
 theorem electraKept_queueCompoundingExcess {fork : Fork} {state after : BeaconState preset fork}
     {electra : .pectra ≤ fork} {index : Nat}
     (computed : queueCompoundingExcess state electra index = .ok after) :
     ElectraKept state after := by
-  unfold queueCompoundingExcess at computed
-  split at computed
-  · split at computed
-    · have queued := liftAccessor_ok.mp computed
-      refine ⟨sameSizes_queueExcessActiveBalance queued, ?_⟩
-      obtain ⟨_, rfl⟩ := queueExcessActiveBalance_writes queued
-      exact ⟨rfl, rfl, fun _ => rfl⟩
-    · cases computed
-      exact ⟨SameSizes.refl _, rfl, rfl, fun _ => rfl⟩
-  · cases computed
-    exact ⟨SameSizes.refl _, rfl, rfl, fun _ => rfl⟩
+  rcases queueCompoundingExcess_cases computed with rfl | ⟨_, -, -, queued⟩
+  · exact ⟨SameSizes.refl _, rfl, rfl, fun _ => rfl⟩
+  · refine ⟨sameSizes_queueExcessActiveBalance queued, ?_⟩
+    obtain ⟨_, rfl⟩ := queueExcessActiveBalance_writes queued
+    exact ⟨rfl, rfl, fun _ => rfl⟩
 
 /-- Queueing a validator that is not yet active keeps its key and its flag.
 
@@ -450,14 +464,9 @@ theorem EpochFrameLaws.queueCompoundingExcess {fork : Fork}
     {state after : BeaconState preset fork} {electra : .pectra ≤ fork} {index : Nat}
     (computed : Consensus.queueCompoundingExcess state electra index = .ok after) :
     R state after := by
-  unfold Consensus.queueCompoundingExcess at computed
-  split at computed
-  · split at computed
-    · exact laws.queueExcessActiveBalance keep (liftAccessor_ok.mp computed)
-    · cases computed
-      exact laws.refl _
-  · cases computed
-    exact laws.refl _
+  rcases queueCompoundingExcess_cases computed with rfl | ⟨_, -, -, queued⟩
+  · exact laws.refl _
+  · exact laws.queueExcessActiveBalance keep queued
 
 /-- Queueing a validator that is not yet active changes no exit epoch.
 
@@ -545,16 +554,16 @@ theorem upgradeToFulu_spec {pre : BeaconState preset .pectra}
   (upgradeToFulu_frame_spec computed).2
 
 /-- The upgrade carries the registry, the balances and the queues as the same sequences. -/
-theorem upgradeFields_lists (pre : BeaconState preset .fusaka) (requestsRoot : Root) :
-    (upgradeFields config pre requestsRoot).validators.data = pre.validators.data ∧
-      (upgradeFields config pre requestsRoot).balances.data = pre.balances.data ∧
-      ((upgradeFields config pre requestsRoot).pendingDeposits (by decide)).data =
+theorem upgradeGloasFields_lists (pre : BeaconState preset .fusaka) (requestsRoot : Root) :
+    (upgradeGloasFields config pre requestsRoot).validators.data = pre.validators.data ∧
+      (upgradeGloasFields config pre requestsRoot).balances.data = pre.balances.data ∧
+      ((upgradeGloasFields config pre requestsRoot).pendingDeposits (by decide)).data =
         (pre.pendingDeposits (by decide)).data ∧
-      ((upgradeFields config pre requestsRoot).pendingPartialWithdrawals (by decide)).data =
+      ((upgradeGloasFields config pre requestsRoot).pendingPartialWithdrawals (by decide)).data =
         (pre.pendingPartialWithdrawals (by decide)).data ∧
-      ((upgradeFields config pre requestsRoot).pendingConsolidations (by decide)).data =
+      ((upgradeGloasFields config pre requestsRoot).pendingConsolidations (by decide)).data =
         (pre.pendingConsolidations (by decide)).data ∧
-      (upgradeFields config pre requestsRoot).proposerLookahead (by decide) =
+      (upgradeGloasFields config pre requestsRoot).proposerLookahead (by decide) =
         pre.proposerLookahead (by decide) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
@@ -562,12 +571,13 @@ theorem upgradeFields_lists (pre : BeaconState preset .fusaka) (requestsRoot : R
 
 The fork version moves to Gloas at the current epoch, and the Fulu version becomes the previous one.
 -/
-theorem upgradeFields_payload (pre : BeaconState preset .fusaka) (requestsRoot : Root) :
-    (upgradeFields config pre requestsRoot).latestBlockHash (by decide) =
+theorem upgradeGloasFields_payload (pre : BeaconState preset .fusaka) (requestsRoot : Root) :
+    (upgradeGloasFields config pre requestsRoot).latestBlockHash (by decide) =
         (pre.latestExecutionPayloadHeader (by decide)).blockHash ∧
-      ((upgradeFields config pre requestsRoot).latestExecutionPayloadBid (by decide)).blockHash =
+      ((upgradeGloasFields config pre requestsRoot).latestExecutionPayloadBid
+        (by decide)).blockHash =
         (pre.latestExecutionPayloadHeader (by decide)).blockHash ∧
-      (upgradeFields config pre requestsRoot).forkVersions =
+      (upgradeGloasFields config pre requestsRoot).forkVersions =
         ⟨pre.forkVersions.currentVersion, config.GLOAS_FORK_VERSION, getCurrentEpoch pre⟩ :=
   ⟨rfl, rfl, rfl⟩
 
@@ -815,7 +825,7 @@ private theorem upgradeToGloas_frame_spec {pre : BeaconState preset .fusaka}
   obtain ⟨window, -, onboarded⟩ := bind_ok_iff.mp rest
   -- The onboarding starts from no builder, and each builder it adds fits the layout of Gloas.
   have keys := onboardBuildersFromPendingDeposits_builderKeys onboarded fun _ _ member => by
-    simp [upgradeFields] at member
+    simp [upgradeGloasFields] at member
   obtain ⟨⟨builders, pending, rfl⟩, -⟩ := onboardBuildersFromPendingDeposits_spec onboarded
   refine ⟨?_, rfl, rfl, rfl, rfl, rfl⟩
   exact UpgradeFrame.of_carried (by decide) (by decide) rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -919,7 +929,7 @@ theorem upgradeToGloas_executionPayloadAvailability {pre : BeaconState preset .f
   obtain ⟨root, -, rest⟩ := bind_ok_iff.mp computed
   obtain ⟨window, -, onboarded⟩ := bind_ok_iff.mp rest
   obtain ⟨⟨builders, pending, rfl⟩, -⟩ := onboardBuildersFromPendingDeposits_spec onboarded
-  simp [upgradeFields]
+  simp [upgradeGloasFields]
 
 /-- The upgraded bid keeps every field of the Gloas bid. -/
 theorem upgradeBidToHeze_spec (bid : ExecutionPayloadBid preset .glamsterdam) :

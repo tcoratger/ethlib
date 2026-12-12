@@ -364,6 +364,46 @@ def discv5OpenedHandshakeRecord : PythonRecord := ⟨discv5TypesModule, "OpenedH
   [("src_id", "bytes"), ("record", "bytes"), ("plaintext", "bytes"), ("initiator_key", "bytes"),
     ("recipient_key", "bytes")], none⟩
 
+/-- The module of the DNS discovery entry types. -/
+def dnsdiscTypesModule : String := "ethlib.networking.dnsdisc._types"
+
+/-- The Python type of a parsed DNS discovery root. -/
+def dnsdiscRootRecord : PythonRecord := ⟨dnsdiscTypesModule, "RootEntry",
+  "The signed root of a node list, with the hashes of its two subtrees.",
+  [("type", "Literal['root']"), ("enr_root", "bytes"), ("link_root", "bytes"),
+    ("seq", "int"), ("signature", "bytes")], none⟩
+
+/-- The Python type of a parsed DNS discovery branch. -/
+def dnsdiscBranchRecord : PythonRecord := ⟨dnsdiscTypesModule, "BranchEntry",
+  "A branch with the hashes of the entries below it.",
+  [("type", "Literal['branch']"), ("hashes", "list[bytes]")], none⟩
+
+/-- The Python type of a parsed DNS discovery link. -/
+def dnsdiscLinkRecord : PythonRecord := ⟨dnsdiscTypesModule, "LinkEntry",
+  "A link to another node list, with its compressed public key and domain.",
+  [("type", "Literal['link']"), ("key", "bytes"), ("domain", "str")], none⟩
+
+/-- The Python type of a parsed DNS discovery node record. -/
+def dnsdiscEnrRecord : PythonRecord := ⟨dnsdiscTypesModule, "EnrEntry",
+  "A node record in RLP encoding.",
+  [("type", "Literal['enr']"), ("record", "bytes")], none⟩
+
+/-- The Python type of a parsed DNS discovery entry. -/
+def dnsdiscEntryAlias : PythonAlias := ⟨dnsdiscTypesModule, "Entry",
+  "An entry in a DNS node list.", "RootEntry | BranchEntry | LinkEntry | EnrEntry"⟩
+
+/-- The module of the libp2p records. -/
+def libp2pTypesModule : String := "ethlib.networking.libp2p._types"
+
+/-- The Python type of an mplex frame. -/
+def mplexFrameRecord : PythonRecord := ⟨libp2pTypesModule, "MplexFrameValue",
+  "An mplex frame with its stream ID, flag and data.",
+  [("stream_id", "int"),
+    ("flag", "Literal['new_stream', 'message_receiver', 'message_initiator', 'close_receiver', " ++
+      "'close_initiator', 'reset_receiver', 'reset_initiator']"),
+    ("data", "bytes")],
+  some `EthLib.Networking.Libp2p.Mplex.Frame⟩
+
 /-- The module of the execution JSON-RPC aliases. -/
 def rpcTypesModule : String := "ethlib.execution.rpc._types"
 
@@ -568,7 +608,7 @@ def gossipOutRecord : PythonRecord := ⟨gossipTypesModule, "OutValue",
   [("forward", "list[tuple[bytes, MessageValue]]"), ("answers", "list[tuple[bytes, MessageValue]]"),
     ("control", "list[tuple[bytes, ControlValue]]"), ("delivered", "list[MessageValue]"),
     ("events", "list[tuple[bytes, ScoreEvent]]")],
-  some `EthLib.Networking.Gossip.Out⟩
+  some `EthLib.Networking.Gossip.RouterOutput⟩
 
 /-- Every Python type that the generator writes, in the order of definition. -/
 def pythonTypes : List PythonType := [.alias noiseCipherAlias, .alias noiseStateAlias,
@@ -587,7 +627,9 @@ def pythonTypes : List PythonType := [.alias noiseCipherAlias, .alias noiseState
   .record discv5TalkreqRecord, .record discv5TalkrespRecord, .record discv5RegtopicRecord,
   .record discv5RegconfirmationRecord, .record discv5TopicqueryRecord,
   .record discv5TopicnodesRecord, .alias discv5MessageAlias, .record discv5ChallengeRecord,
-  .record discv5OpenedHandshakeRecord, .alias rpcSignedCodeAlias, .alias rpcBlockTagAlias,
+  .record discv5OpenedHandshakeRecord, .record dnsdiscRootRecord, .record dnsdiscBranchRecord,
+  .record dnsdiscLinkRecord, .record dnsdiscEnrRecord, .alias dnsdiscEntryAlias,
+  .record mplexFrameRecord, .alias rpcSignedCodeAlias, .alias rpcBlockTagAlias,
   .alias rpcBlockParamAlias, .alias rlpItemAlias, .alias jsonValueAlias,
   .alias enginePayloadStatusNameAlias, .alias engineForkchoiceStatusNameAlias,
   .alias gossipValidationAlias, .record gossipParametersRecord, .record gossipChoicesRecord,
@@ -850,7 +892,7 @@ def bindings : List Binding := [
   ⟨"aes_gcm_decrypt", `EthLib.Cryptography.Aes.Exports.gcmDecrypt,
     "(key: bytes, iv: bytes, ciphertext: bytes, aad: bytes, tag: bytes, tag_length: int) -> bytes",
     [`EthLib.Cryptography.Aes.Gcm.Error], some "AesError"⟩,
-  ⟨"hmac_sha256", `EthLib.Cryptography.Hash.Hmac.hmac,
+  ⟨"hmac_sha256", `EthLib.Cryptography.Hash.Hmac.hmacSha256Bytes,
     "(key: bytes, message: bytes) -> bytes",
     [], none⟩,
   ⟨"hmac_sha512", `EthLib.Cryptography.Hash.Exports.hmacSha512,
@@ -868,7 +910,7 @@ def bindings : List Binding := [
   ⟨"concat_kdf_sha256", `EthLib.Cryptography.Hash.ConcatKdf.concatKdf,
     "(z: bytes, fixed_info: bytes, length: int) -> bytes",
     [`EthLib.Cryptography.Hash.ConcatKdf.ConcatKdfError], some "ConcatKdfError"⟩,
-  ⟨"pbkdf2_sha256", `EthLib.Cryptography.Hash.Pbkdf2.pbkdf2,
+  ⟨"pbkdf2_sha256", `EthLib.Cryptography.Hash.Pbkdf2.pbkdf2Sha256,
     "(password: bytes, salt: bytes, iterations: int, length: int) -> bytes",
     [`EthLib.Cryptography.Hash.Pbkdf2.Pbkdf2Error], some "Pbkdf2Error"⟩,
   ⟨"pbkdf2_sha512", `EthLib.Cryptography.Hash.Pbkdf2.pbkdf2Sha512,
@@ -1324,7 +1366,8 @@ def bindings : List Binding := [
     "(bid: dict[str, Any]) -> bool",
     [], some "ConsensusError"⟩,
   ⟨"consensus_api_select_payload", `EthLib.Consensus.BeaconApi.selectPayload,
-    "(local_value: int, bids: list[dict[str, Any]]) -> dict[str, Any] | None",
+    "(fee_recipient: bytes, target_gas_limit: int, local_value: int, " ++
+      "bids: list[dict[str, Any]]) -> dict[str, Any] | None",
     [], some "ConsensusError"⟩,
   ⟨"consensus_api_builder_config_terms",
     `EthLib.Consensus.Exports.apiBuilderConfigTermsExport,
@@ -1897,7 +1940,7 @@ def bindings : List Binding := [
     [`EthLib.Consensus.BoundsError, `EthLib.Networking.ReqResp.ReqRespError],
     some "ConsensusError"⟩,
   ⟨"consensus_reqresp_response_valid", `EthLib.Consensus.Exports.reqRespResponseValidExport,
-    "(name: str, fork: str, protocol: str, request: bytes, " ++
+    "(name: str, config: dict[str, Any] | None, fork: str, protocol: str, request: bytes, " ++
       "items: list[tuple[int | bytes, ...]], genesis_validators_root: bytes | None) -> bool",
     [`EthLib.Consensus.BoundsError, `EthLib.Serialization.Ssz.Err], some "ConsensusError"⟩,
   ⟨"consensus_gossip_topic_bound", `EthLib.Consensus.Exports.gossipTopicBoundExport,
@@ -2100,7 +2143,7 @@ def bindings : List Binding := [
     "(queried: bytes, request: bytes, response: bytes) -> bool",
     [`EthLib.Networking.Discv4.Discv4Error], some "Discv4Error"⟩,
   ⟨"dnsdisc_parse_entry", `EthLib.Networking.DnsDisc.Exports.parseEntryExport,
-    "(text: str) -> dict[str, Any]",
+    "(text: str) -> Entry",
     [`EthLib.Networking.DnsDisc.DnsError], some "DnsDiscError"⟩,
   ⟨"dnsdisc_subdomain", `EthLib.Networking.DnsDisc.Exports.subdomainExport,
     "(text: str) -> str",
@@ -2131,7 +2174,7 @@ def bindings : List Binding := [
   ⟨"mainnet_fork_id", `EthLib.Networking.Devp2p.Exports.mainnetForkIdExport,
     "(number: int, timestamp: int) -> tuple[bytes, int]",
     [], some "ForkIdError"⟩,
-  ⟨"fork_id_validate", `EthLib.Networking.Devp2p.Schedule.validate,
+  ⟨"fork_id_validate", `EthLib.Networking.Devp2p.Schedule.validatePeerForkId,
     "(schedule: bytes, number: int, timestamp: int, remote: bytes) -> bool",
     [`EthLib.Networking.Devp2p.ForkIdError], some "ForkIdError"⟩,
   ⟨"eth_message_decode", `EthLib.Execution.Network.Exports.decodeExport,
@@ -2228,7 +2271,7 @@ def bindings : List Binding := [
     "(stream: bytes) -> bytes",
     [`EthLib.Networking.Snappy.SnappyError, `EthLib.Networking.Snappy.FrameError],
     some "SnappyError"⟩,
-  ⟨"snappy_encode_frames_literal", `EthLib.Networking.Snappy.encodeFramesLiteral,
+  ⟨"snappy_encode_frames_literal", `EthLib.Networking.Snappy.encodeFramesUncompressed,
     "(data: bytes) -> bytes",
     [], none⟩,
   ⟨"snappy_encode_frames", `EthLib.Networking.Snappy.encodeFrames,
@@ -2272,7 +2315,7 @@ def bindings : List Binding := [
     `EthLib.Networking.Quic.Tls.Handshake.Exports.serverStepExport,
     "(config: TlsConfig, state: TlsState, message: TlsFlightMessage) -> TlsStep",
     [`EthLib.Networking.Quic.Tls.Handshake.Error], some "TlsStepError"⟩,
-  ⟨"quic_tls_key_schedule", `EthLib.Networking.Quic.Exports.scheduleExport,
+  ⟨"quic_tls_key_schedule", `EthLib.Networking.Quic.Exports.keyScheduleExport,
     "(shared_secret: bytes, hello_transcript: bytes, server_transcript: bytes) -> " ++
       "tuple[bytes, bytes, bytes, bytes, bytes, bytes, bytes]",
     [`EthLib.Cryptography.Hash.Tls13.Error], some "Tls13Error"⟩,
@@ -2353,10 +2396,10 @@ def bindings : List Binding := [
     "(dialer_yamux: bool, listener_yamux: bool) -> tuple[bytes, bytes]",
     [], some "MultistreamError"⟩,
   ⟨"mplex_encode", `EthLib.Networking.Libp2p.Exports.mplexEncodeExport,
-    "(frame: dict[str, Any]) -> bytes",
+    "(frame: MplexFrameValue) -> bytes",
     [], some "MplexError"⟩,
   ⟨"mplex_decode", `EthLib.Networking.Libp2p.Exports.mplexDecodeExport,
-    "(data: bytes) -> tuple[dict[str, Any], bytes]",
+    "(data: bytes) -> tuple[MplexFrameValue, bytes]",
     [`EthLib.Networking.Libp2p.Mplex.MplexError], some "MplexError"⟩,
   ⟨"mplex_session", `EthLib.Networking.Libp2p.Exports.mplexSessionExport,
     "(events: list[tuple[bool, bytes]]) -> list[tuple[int, bool, str]]",
@@ -2574,7 +2617,7 @@ def bindings : List Binding := [
   ⟨"execution_blob_schedule", `EthLib.Base.ChainConfig.Exports.executionBlobScheduleExport,
     "(base: dict[str, Any], config: dict[str, Any], number: int, timestamp: int) -> " ++
       "tuple[int, int, int] | None",
-    [`EthLib.Base.ExecutionConfig.ConfigError], some "ChainError"⟩,
+    [`EthLib.Base.ChainConfig.File.Error], some "ChainError"⟩,
   ⟨"write_execution_config", `EthLib.Base.ChainConfig.Exports.writeExecutionConfigExport,
     "(config: dict[str, Any]) -> dict[str, Any]",
     [], some "ChainError"⟩,

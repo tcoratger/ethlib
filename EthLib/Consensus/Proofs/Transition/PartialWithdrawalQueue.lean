@@ -169,11 +169,7 @@ theorem addValidator_departureQueues {fork : Fork} {s t : BeaconState preset for
     {extras : DepositExtras}
     (ok : addValidatorToRegistry s key credentials amount extras = .ok t) :
     departureQueues electra t = departureQueues electra s := by
-  have altair : .altair ≤ fork := Nat.le_trans (by decide) electra
-  simp only [addValidatorToRegistry, altair, ↓reduceDIte,
-    addValidatorToRegistryAltair, liftAccessor_ok, bind_ok_iff,
-    pure, Except.pure, Except.ok.injEq] at ok
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := ok
+  obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok ok
   rfl
 
 /-- Applying a deposit keeps both departure queues. -/
@@ -219,8 +215,8 @@ theorem attestation_departureQueues {fork : Fork} {s t : BeaconState preset fork
     rw [run.result_writes]
     rfl
   rw [last, departureQueues_increase electra run.raisedOk]
-  unfold setEpochParticipation
-  split <;> rfl
+  rw [setEpochParticipation_eq]
+  rfl
 
 /-- Changing withdrawal credentials leaves both departure queues unchanged. -/
 theorem credentials_departureQueues {fork : Fork} {s t : BeaconState preset fork}
@@ -471,7 +467,7 @@ theorem justification_departureQueues {fork : Fork} {s t : BeaconState preset fo
     departureQueues electra t = departureQueues electra s := by
   obtain rfl | ⟨_, _, _, weighed⟩ := processJustificationAndFinalization_ok ok
   · rfl
-  · obtain ⟨_, _, _, rest⟩ := weighJustificationAndFinalization_checkpoints weighed
+  · have rest := weighJustificationAndFinalization_frame weighed
     rw [← rest]
     rfl
 

@@ -46,12 +46,12 @@ def isLegacyPubkey (key : Vector UInt8 48) : Bool :=
 /-- The XMSS key derived from a BLS key, as for an unregistered validator or builder. -/
 def computeLegacyXmssPubkey (key : Vector UInt8 48) : XMSSPubkey :=
   -- Keccak-256 of the 48-byte BLS key followed by the byte 0x00.
-  ⟨keccak256 ((packBytes key).push LEGACY_XMSS_PUBKEY_DOMAIN)⟩
+  ⟨keccak256 ((bytesOfVector key).push LEGACY_XMSS_PUBKEY_DOMAIN)⟩
 
 /-- The VRF root derived from a BLS key, as for an unregistered validator. -/
 def computeLegacyVrfRoot (key : Vector UInt8 48) : Bytes32 :=
   -- Keccak-256 of the 48-byte BLS key followed by the byte 0x01.
-  keccak256 ((packBytes key).push LEGACY_VRF_ROOT_DOMAIN)
+  keccak256 ((bytesOfVector key).push LEGACY_VRF_ROOT_DOMAIN)
 
 /-- The XMSS key named by a deposit's 48-byte public key field. -/
 def computeDepositPubkey (key : Vector UInt8 48) : XMSSPubkey :=

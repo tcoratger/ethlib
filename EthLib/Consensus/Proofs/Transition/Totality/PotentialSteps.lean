@@ -338,7 +338,7 @@ theorem initiateValidatorExit_facts {s t : BeaconState preset fork} {i : Validat
     initiateValidatorExit_ok ok
   · exact ⟨rfl, rfl, rfl, rfl, fun _ _ => rfl, fun old read => ⟨old, read, rfl, rfl⟩,
       Nat.le_refl _⟩
-  obtain ⟨left, earliest, rfl⟩ := exitQueue_eq queue
+  obtain ⟨left, earliest, rfl⟩ := exitEpochAndUpdateChurnAtFork_eq queue
   obtain ⟨inside, rfl⟩ := setValidator_ok set
   obtain ⟨_, stored⟩ := Array.getElem?_eq_some_iff.mp (getValidator_eq_ok_iff.mp found)
   refine ⟨rfl, rfl, rfl, by simp [BeaconState.putValidator,
@@ -875,7 +875,7 @@ theorem consolidationRequest_potential {epoch : Nat} {s t : BeaconState preset f
     -- From Electra, credentials with an address cap the stake at the least balance to activate.
     have small : validator.effectiveBalance.toNat ≤ preset.MIN_ACTIVATION_BALANCE.toNat := by
       have bound := shape.capped validator member
-      simp only [withdrawalMaxEffectiveBalance, electra, ↓reduceIte, getMaxEffectiveBalance,
+      simp only [maxEffectiveBalanceAtFork, electra, ↓reduceIte, getMaxEffectiveBalance,
         not_compounding_of_eth1 eth1, Bool.false_eq_true] at bound
       exact UInt64.le_iff_toNat_le.mp bound
     exact switchToCompounding_potential accepted.found unslashed far small switched epoch
@@ -1006,32 +1006,14 @@ theorem addValidatorToRegistry_potential {s t : BeaconState preset fork}
     t.slashings = s.slashings ∧ t.pendingDeposits = s.pendingDeposits ∧
       supplyPotential t epoch ≤ supplyPotential s epoch + amount.toNat := by
   have slashings : t.slashings = s.slashings := by
-    unfold addValidatorToRegistry at ok
-    split at ok
-    · simp only [addValidatorToRegistryAltair, liftAccessor_ok, bind_ok_iff, pure, Except.pure,
-        Except.ok.injEq] at ok
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := ok
-      rfl
-    · split at ok
-      · cases ok
-        rfl
-      · cases ok
+    obtain ⟨_, rfl⟩ := addValidatorToRegistry_ok ok
+    rfl
   -- The balance at the new position is the amount.
   have fresh : t.balances.data[s.validators.data.size]? = some amount := by
-    unfold addValidatorToRegistry at ok
-    split at ok
-    · simp only [addValidatorToRegistryAltair, liftAccessor_ok, bind_ok_iff, pure, Except.pure,
-        Except.ok.injEq] at ok
-      obtain ⟨index, indexOk, _, _, _, balancesOk, _, _, _, _, _, _, rfl⟩ := ok
-      have atEnd := (getIndexForNewValidator_ok_iff.mp indexOk).2
-      show _ = _
-      rw [setOrAppendList_getElem? balancesOk, ite_eq_left atEnd.symm]
-    · split at ok
-      · cases ok
-        show (s.balances.data.push amount)[s.validators.data.size]? = some amount
-        unfold BalancesMatch at matched
-        rw [← matched, Array.getElem?_push_size]
-      · cases ok
+    obtain ⟨run, rfl⟩ := addValidatorToRegistry_ok ok
+    show _ = _
+    -- With one balance for each validator, the new balance goes at the end of the registry.
+    rw [run.balancesOk, ite_eq_left (run.position_eq_size matched).symm]
   have pushed := addValidatorToRegistry_validators_eq_push ok
   refine ⟨slashings, addValidatorToRegistry_pendingDeposits ok, ?_⟩
   rw [supplyPotential_eq, supplyPotential_eq, pushed, Array.size_push, List.range_succ,
@@ -1208,8 +1190,8 @@ theorem attestation_potential {s t : BeaconState preset fork} {parentSlot : Slot
           run.updated).slashings = s.slashings ∧
         (setEpochParticipation s (attestation.data.target.epoch == getCurrentEpoch s)
           run.updated).pendingDeposits = s.pendingDeposits := by
-      unfold setEpochParticipation
-      split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+      rw [setEpochParticipation_eq]
+      exact ⟨rfl, rfl, rfl, rfl⟩
     obtain ⟨validators, slashings, pending, bound⟩ := increaseBalance_potential run.raisedOk epoch
     have summed := balanceSum_increaseBalance run.raisedOk
     have start := supplyPotential_congr flags.1 flags.2.1 flags.2.2.1 flags.2.2.2 epoch

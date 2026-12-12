@@ -363,7 +363,7 @@ theorem transfer_prepareFirstFrame {chainId : Nat} {message : Message fork}
       (message.target = none → first.message.codeAddress = message.codeAddress) := by
   cases htarget : message.target with
   | none =>
-    obtain ⟨-, -, -, rfl⟩ := prepareFirstFrame_create_eq_ok htarget h
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
     exact ⟨rfl, rfl, rfl, fun _ => rfl⟩
   | some _ =>
     obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htarget h

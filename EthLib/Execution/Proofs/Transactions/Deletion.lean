@@ -51,7 +51,7 @@ theorem substate_prepareFirstFrame {chainId : Nat} {message : Message fork}
       first.message.currentTarget = message.currentTarget := by
   cases htarget : message.target with
   | none =>
-    obtain ⟨-, -, -, rfl⟩ := prepareFirstFrame_create_eq_ok htarget h
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
     exact ⟨rfl, rfl, htarget, rfl⟩
   | some _ =>
     obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htarget h
@@ -67,7 +67,7 @@ theorem refundCounter_prepareFirstFrame {chainId : Nat} {message : Message fork}
     first.substate.refundCounter = substate.refundCounter := by
   cases htarget : message.target with
   | none =>
-    obtain ⟨-, -, -, rfl⟩ := prepareFirstFrame_create_eq_ok htarget h
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
     rfl
   | some _ =>
     obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htarget h
@@ -83,21 +83,12 @@ theorem frame_prepareFirstFrame {chainId : Nat} {message : Message fork}
     first.substate.frame = substate.frame := by
   cases htarget : message.target with
   | none =>
-    obtain ⟨-, -, -, rfl⟩ := prepareFirstFrame_create_eq_ok htarget h
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_create_steps htarget h
     rfl
   | some _ =>
-    obtain ⟨_, -, _, _, _, -, -, -, ⟨-, rfl⟩ | ⟨_, _, _, -, -, -, rfl⟩⟩ :=
-      prepareFirstFrame_call_eq_ok htarget h <;>
-    rfl
-
-/-- The output of a frame has the state of that frame.
-
-A frame that succeeds writes its pending code hashes first. -/
-theorem state_ofFrame (evm : Evm fork Meter) (refund : Nat) (touched : Std.ExtTreeSet Address) :
-    (CallOutput.ofFrame evm refund touched).state =
-      if evm.error.isSome then evm.state else evm.state.writePendingCode fork := by
-  unfold CallOutput.ofFrame
-  split <;> rfl
+    obtain ⟨run, rfl⟩ := prepareFirstFrame_call_steps htarget h
+    -- With or without a delegate, the frame keeps the approval context.
+    exact run.result_of (fun _ => rfl) fun _ _ _ => rfl
 
 /-- Before Hegotá, the output of a frame has the state of that frame. -/
 theorem state_ofFrame_of_lt (hfork : fork < .hegota) (evm : Evm fork Meter) (refund : Nat)

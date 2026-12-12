@@ -8,7 +8,6 @@ import EthLib.Consensus.Proofs.Transition.Totality.EpochBounds
 import EthLib.Consensus.Proofs.Transition.ForkBoundary
 import EthLib.Consensus.Proofs.Transition.Totality.RegistryLoadBlock
 import EthLib.Consensus.Proofs.Containers.State
-import EthLib.Consensus.Proofs.Transition.RegistryLifecycle
 
 /-!
 # Proofs: the states of a store run on along its chains of blocks
@@ -204,7 +203,7 @@ theorem Store.ForwardReachableWith.relation_of_checkpointPrefix_with {checks : S
   swap
   · refine ⟨base, ?_, reachable.relation_of_getAncestor_with R refl trans edge'
       anchorSlot reached.blockStatesFromParents walk stateFound baseFound⟩
-    simp [lookaheadState, below, pure, Except.pure]
+    exact lookaheadState_eq_ok_iff.mpr (.inr ⟨UInt64.not_lt.mp below, rfl⟩)
   rcases Store.getAncestor_last found walk with ⟨le, rfl⟩ | ⟨child, childBlock, childFound,
       -, above, parentRoot, childWalk⟩
   · have := reachable.slot_le_of_blockState anchorSlot found baseFound
@@ -227,7 +226,7 @@ theorem Store.ForwardReachableWith.relation_of_checkpointPrefix_with {checks : S
     (fromPrefix prefixOk (message ▸ UInt64.le_of_lt above) transition)
     (reachable.relation_of_getAncestor_with R refl trans edge' anchorSlot
       reached.blockStatesFromParents childWalk stateFound childStateFound)⟩
-  simp [lookaheadState, below, prefixOk, Except.mapError]
+  exact lookaheadState_eq_ok_iff.mpr (.inl ⟨below, prefixOk⟩)
 
 /-- Construct the actual checkpoint prefix and compose a relation through its descendants. -/
 theorem Store.ForwardReachableWith.relation_of_checkpointPrefix {checks : SignatureChecks}
@@ -286,8 +285,8 @@ theorem Store.ForwardReachableWith.relation_of_checkpointState {checks : Signatu
     fromPrefix anchorSlot target found startOk atOrAfter baseFound stateFound
   have cached : lookaheadState config checks base start = .ok checkpointState := by
     rcases fromBlock with ⟨le, rfl⟩ | ⟨below, checks', rfl, slotsOk⟩
-    · simp [lookaheadState, UInt64.not_lt.mpr le, pure, Except.pure]
-    · simp [lookaheadState, below, slotsOk, Except.mapError]
+    · exact lookaheadState_eq_ok_iff.mpr (.inr ⟨le, rfl⟩)
+    · exact lookaheadState_eq_ok_iff.mpr (.inl ⟨below, slotsOk⟩)
   exact (Except.ok.inj (prefixOk.symm.trans cached)) ▸ related
 
 /-- In a store built with one setting of the checks, a checkpoint state runs on to a block state.
@@ -412,11 +411,7 @@ theorem registryWithinLimit_of_anchorRoom {anchor state : BeaconState preset for
 
 /-- From Gloas, a step that keeps the fork adds at most one epoch of pending deposits per epoch.
 
-A slot runs no upgrade, since the fork is kept.
-
-A block adds no validator: from Gloas it has no legacy deposits, and its deposit requests queue.
-
-Builder deposits join the registry of builders, not that of validators. -/
+Such a step is a chain step, whose bound applies. -/
 private theorem step_validators_size_le_of_gloas {checks : SignatureChecks}
     {m y : ForkedBeaconState preset}
     (step : Step config checks m y) (gloas : .glamsterdam ≤ m.fork) (same : y.fork ≤ m.fork) :
@@ -424,27 +419,12 @@ private theorem step_validators_size_le_of_gloas {checks : SignatureChecks}
       y.state.validators.data.size ≤ m.state.validators.data.size +
         ((getCurrentEpoch y.state).toNat - (getCurrentEpoch m.state).toNat) *
           preset.MAX_PENDING_DEPOSITS_PER_EPOCH.toNat := by
-  cases step with
-  | slot ok =>
-    obtain ⟨advanced, advancedOk, upgraded⟩ := bind_ok_iff.mp ok
-    have kept := processUpgrades_eq_of_fork_le upgraded same
-    subst kept
-    refine ⟨?_, advanceSlot_validators_size_le advancedOk⟩
-    rw [getCurrentEpoch_toNat, getCurrentEpoch_toNat, advanceSlot_slot advancedOk]
-    exact Nat.div_le_div_right (Nat.le_succ _)
-  | block engine signed _ ok =>
-    obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps ok
-    have blockOk := blockRun.processedOk
-    have grow := processBlock_validators_size_le blockOk
-    have none : blockDepositCount signed.message.body = 0 := by
-      unfold blockDepositCount
-      exact dite_eq_right_of_eq_false (eq_false (Nat.not_lt_of_le gloas))
-    have sameEpoch : getCurrentEpoch _ = getCurrentEpoch _ :=
-      congrArg (computeEpochAtSlot preset) (processBlock_slot blockOk)
-    -- The result of the run is the state after the block.
-    dsimp only [ApplySignedBlockRun.result] at sameEpoch ⊢
-    rw [sameEpoch]
-    exact ⟨Nat.le_refl _, by omega⟩
+  have chain := step.chainStep
+  obtain ⟨_, _⟩ := m
+  obtain ⟨_, _⟩ := y
+  -- The fork never moves back, so both ends are at the same fork.
+  obtain rfl := Fork.ctorIdx_injective (Nat.le_antisymm same chain.fork_le)
+  exact ChainStep.validators_size_le_of_gloas gloas chain
 
 /-- From Gloas, a run that keeps its fork adds at most one epoch of pending deposits per epoch. -/
 theorem run_validators_size_le_of_gloas {checks : SignatureChecks}
@@ -465,38 +445,6 @@ theorem run_validators_size_le_of_gloas {checks : SignatureChecks}
     obtain ⟨second, two⟩ :=
       step_validators_size_le_of_gloas step (Nat.le_trans gloas low) (Nat.le_trans same low)
     exact ⟨first.trans second, growth_trans first second one two⟩
-
-/-- At every fork before PQ, a step leaves the validators it appends with no assigned epoch.
-
-Before Gloas a block appends them in its operations.
-
-From Gloas a block appends none: it has no legacy deposits, and its deposit requests queue.
-
-Its builder deposits register builders, not validators.
-
-A slot appends them in the pending deposits of its epoch step; from PQ one may exit at once.
-
-The upgrade to PQ also makes each validator that did not register exit. -/
-theorem Step.new_validators_unassigned_any_fork {checks : SignatureChecks}
-    {m n : ForkedBeaconState preset} (step : Step config checks m n) (beforePq : n.fork < .pq) :
-    ∀ (i : Nat) (w : Validator), m.state.validators.data.size ≤ i →
-      n.state.validators.data[i]? = some w →
-      w.activationEpoch = FAR_FUTURE_EPOCH ∧ w.exitEpoch = FAR_FUTURE_EPOCH := by
-  by_cases early : n.fork < .glamsterdam
-  · exact step.new_validators_unassigned early
-  cases step with
-  | slot ok => exact advanceSlotAcross_new_validators_unassigned ok beforePq
-  | block engine signed due ok =>
-    intro i w large found
-    have gloas : Fork.glamsterdam ≤ _ := Nat.le_of_not_lt early
-    obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps ok
-    have grow := processBlock_validators_size_le blockRun.processedOk
-    have none : blockDepositCount signed.message.body = 0 := by
-      unfold blockDepositCount
-      exact dite_eq_right_of_eq_false (eq_false (Nat.not_lt_of_le gloas))
-    have inside := (Array.getElem?_eq_some_iff.mp found).1
-    dsimp only [ApplySignedBlockRun.result] at inside large
-    omega
 
 /-- From Gloas, a run from the anchor that ends within the horizon ends within the limit.
 

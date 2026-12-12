@@ -219,9 +219,9 @@ private theorem applyTransactions_tracks {env : BlockEnvironment fork} {P : Bloc
           next.body.builder.Tracks base next.body.block) ∧
         next.body.builder.index = (before.body.beginIndex (m + 1)).builder.index := by
       rcases applyBodyTransaction_cases hnext with ⟨-, hnext⟩ | ⟨frame, rfl, -, hnext⟩
-      · obtain ⟨included, run, hIncluded, hRun, -, -, hJoin⟩ := applyTransaction_eq_ok hnext
+      · obtain ⟨txRun, rfl⟩ := applyTransaction_steps hnext
         exact BodyState.join_keeps
-          (hkeep.transaction _ _ _ _ _ hP hTx hIncluded hRun) hJoin
+          (hkeep.transaction _ _ _ _ _ hP hTx txRun.includedOk txRun.outOk) txRun.bodyOk
       · obtain ⟨included, run, hIncluded, hRun, hJoin, -⟩ := applyFrameTransaction_eq_ok hnext
         exact BodyState.join_keeps
           (hkeep.frameTransaction _ _ _ _ _ hP hTx hIncluded hRun) hJoin
@@ -268,14 +268,14 @@ private theorem readRequests_tracks {env : BlockEnvironment fork} {P : BlockStat
 /-- A block state reads each account and word as it did after a step that wrote nothing.
 
 It keeps each wipe too. -/
-private theorem onBlock_pure {block block' : BlockState}
-    (h : onBlock block (fun tx => .ok tx) = .ok block') :
+private theorem runAsTransaction_pure {block block' : BlockState}
+    (h : runAsTransaction block (fun tx => .ok tx) = .ok block') :
     (∀ address, (TransactionState.ofBlock block').getAccount address =
       (TransactionState.ofBlock block).getAccount address) ∧
     (∀ address key, (TransactionState.ofBlock block').getStorage address key =
       (TransactionState.ofBlock block).getStorage address key) ∧
     ClearsLe block block' := by
-  obtain ⟨tx, htx, rfl⟩ := onBlock_eq_ok h
+  obtain ⟨tx, htx, rfl⟩ := runAsTransaction_eq_ok h
   cases htx
   exact ⟨State.TransactionState.getAccount_ofBlock_incorporateTxIntoBlock _,
     State.TransactionState.getStorage_incorporateTxIntoBlock _,
@@ -358,7 +358,7 @@ theorem applyBody_tracks {config : ChainConfig} {env : BlockEnvironment fork}
   -- From Paris the rewards write nothing.
   have hRewards := run.rewardedOk
   simp only [payRewards_of_paris_le hParis] at hRewards
-  obtain ⟨hacc, hsto, hclears⟩ := onBlock_pure hRewards
+  obtain ⟨hacc, hsto, hclears⟩ := runAsTransaction_pure hRewards
   -- Each block state of the body has its wipes among those at the end, which `W` allows.
   have w₄ : WipesIn W run.requested.block := WipesIn.of_clearsLe hwipes hclears
   have w₃ : WipesIn W run.withdrawn.block := w₄.of_clearsLe hR.1

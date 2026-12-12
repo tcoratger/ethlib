@@ -43,8 +43,10 @@ theorem getElem?_zero_of_isValidDelegation {code : ByteArray}
     (h : isValidDelegation code = true) : code[0]? = some 0xef := by
   simp only [isValidDelegation, Bool.and_eq_true, decide_eq_true_eq] at h
   have h0 := congrArg (·[0]?) h.2
-  simp only [EthLib.Base.byteArray_getElem?_extract, h.1, DELEGATION_SIZE] at h0
-  simpa [DELEGATION_MARKER] using h0
+  simp only [EthLib.Base.byteArray_getElem?_eq_data, ByteArray.data_extract,
+    Array.getElem?_extract] at h0
+  simp [DELEGATION_MARKER] at h0
+  simpa [EthLib.Base.byteArray_getElem?_eq_data] using h0.2
 
 /-- No account with nonce 0 has the code hash of a delegation indicator.
 
@@ -766,17 +768,11 @@ theorem RebuildState.selfdestructTransfer {block : BlockState} {tx tx' : Transac
     (h : selfdestructTransfer fork tx originator beneficiary = .ok tx') :
     RebuildState fork block tx' ∧ KeepsNonceOrCode tx tx' := by
   refine ⟨?_, keepsNonceOrCode_selfdestructTransfer h⟩
-  unfold Evm.selfdestructTransfer at h
-  dsimp only at h
-  split at h
-  · obtain ⟨moved, hm, h⟩ := Base.bind_ok_iff.mp h
-    have v1 := (valid.moveEther hm).1
-    split at h
-    · exact (v1.setAccountBalance h).1
-    · cases h
-      exact v1
-  · obtain ⟨credited, hc, h⟩ := Base.bind_ok_iff.mp h
-    exact ((valid.createEther hc).1.setAccountBalance h).1
+  rcases selfdestructTransfer_eq_ok h with
+    ⟨-, moved, hm, ⟨-, h⟩ | ⟨-, rfl⟩⟩ | ⟨-, credited, hc, h⟩
+  · exact ((valid.moveEther hm).1.setAccountBalance h).1
+  · exact (valid.moveEther hm).1
+  · exact ((valid.createEther hc).1.setAccountBalance h).1
 
 /-- Consuming the nonce domain of a frame transaction keeps the rebuild property.
 
@@ -850,14 +846,9 @@ theorem RebuildState.prepareCreation (hfork : .spuriousDragon ≤ fork) {block :
     RebuildState fork block prepared ∧ KeepsNonceOrCode tx prepared ∧
       1 ≤ (prepared.getAccount address).nonce := by
   have hk := keepsNonceOrCode_prepareCreation h
-  unfold Evm.prepareCreation at h
-  simp only [show fork ≥ .spuriousDragon from hfork, ↓reduceIte] at h
-  have hinc := Base.mapError_ok_iff.mp h
+  have hinc := incrementNonce_eq_of_prepareCreation hfork h
   obtain ⟨v2, -, -⟩ := (valid.destroyStorage_markAccountCreated hdep).incrementNonce hinc
-  obtain ⟨hself, -⟩ := TransactionState.getAccount_incrementNonce hinc
-  refine ⟨v2, hk, ?_⟩
-  rw [hself]
-  exact Nat.succ_le_of_lt (Nat.succ_pos _)
+  exact ⟨v2, hk, nonce_prepareCreation hfork h⟩
 
 /-- Setting the code of an account with a positive nonce keeps the rebuild property.
 
@@ -1102,8 +1093,7 @@ theorem RebuildState.startState {block : BlockState} {tx : TransactionState}
     RebuildState fork block (startState fork message tx) ∧
       KeepsNonceOrCode tx (startState fork message tx) := by
   refine ⟨?_, keepsNonceOrCode_startState message tx⟩
-  unfold Evm.startState
-  split
+  rcases startState_cases message tx with ⟨-, hs⟩ | ⟨-, hs⟩ <;> rw [hs]
   · exact (valid.touchAccount message.currentTarget).1
   · exact valid
 
@@ -1114,8 +1104,7 @@ theorem RebuildState.rollbackOnError {block : BlockState} {snapshot : Transactio
     RebuildState fork block (rollbackOnError snapshot ended).state ∧
       KeepsNonceOrCode snapshot (rollbackOnError snapshot ended).state := by
   refine ⟨?_, keepsNonceOrCode_rollbackOnError hk (vended.parent.trans vsnap.parent.symm)⟩
-  unfold Evm.rollbackOnError
-  split
+  rcases rollbackOnError_cases snapshot ended with ⟨-, hr⟩ | ⟨-, hr⟩ <;> rw [hr]
   · exact vsnap.restoreTxState vended
   · exact vended
 
@@ -1393,8 +1382,9 @@ private theorem rebuildStep_selfdestructStep {block : BlockState} {evm after : E
     RebuildStep.of_sameWrites sw hp hpaid_static.message hpaid_static.code
       (by rw [hpaid_state]; rfl)
   rcases hend with ⟨refund, finished⟩ | ⟨error, rfl⟩
-  · obtain ⟨-, state, hst, rfl⟩ := finishSelfdestruct_eq_ok finished
-    exact ⟨fun vevm => ((hpaid.1 vevm).selfdestructTransfer hst).1, hpaid.2.1, hpaid.2.2⟩
+  · obtain ⟨run, rfl⟩ := finishSelfdestruct_steps finished
+    exact ⟨fun vevm => ((hpaid.1 vevm).selfdestructTransfer run.stateOk).1, hpaid.2.1,
+      hpaid.2.2⟩
   · exact hpaid.trans (rebuildStep_exceptionalHalt paid error)
 
 /-- The record of an indicator of EIP-7851 keeps the rebuild property.

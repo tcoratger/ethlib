@@ -535,12 +535,20 @@ def reqresp_is_valid_response(
     items: ResponseItems,
     name: str = "mainnet",
     genesis_validators_root: bytes | None = None,
+    config: dict[str, Any] | None = None,
 ) -> bool:
     """Whether the items of a response are valid for the SSZ request of a protocol ID at a fork."""
     # The root of the genesis validators counts only for light clients, whose digests it sets.
+    # The configuration of the name holds, with the replacements that `config` gives.
     native_items: list[tuple[int | bytes, ...]] = list(items)
     return _native.consensus_reqresp_response_valid(
-        name, fork, protocol, request, native_items, genesis_validators_root
+        name,
+        config,
+        fork,
+        protocol,
+        request,
+        native_items,
+        genesis_validators_root,
     )
 
 
@@ -1740,6 +1748,7 @@ def api_prefer_local_v3(
 def api_capped_bid_value(bid: dict[str, Any]) -> int:
     """The Gwei value of a candidate bid, its execution payment capped, saturated at 2**64 - 1."""
     # A bid has the keys signer, value, execution_payment and terms.
+    # It also has the keys fee_recipient, gas_limit and parent_gas_limit of its payload.
     # Its terms have the keys builder_pubkeys, max_execution_payment, min_bid, builder_boost_factor.
     return _native.consensus_api_capped_bid_value(bid)
 
@@ -1749,10 +1758,15 @@ def api_bid_accepted(bid: dict[str, Any]) -> bool:
     return _native.consensus_api_bid_accepted(bid)
 
 
-def api_select_payload(local_value: int, bids: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+def api_select_payload(
+    fee_recipient: bytes, target_gas_limit: int, local_value: int, bids: Sequence[dict[str, Any]]
+) -> dict[str, Any] | None:
     """The bid that the v4 block production rule commits to, or None for the local payload."""
+    # Only a bid that pays the fee recipient and steps its gas limit toward the target competes.
     # The local value is in Wei, as the execution layer gives it; bid values are in Gwei.
-    return _native.consensus_api_select_payload(local_value, list(bids))
+    return _native.consensus_api_select_payload(
+        fee_recipient, target_gas_limit, local_value, list(bids)
+    )
 
 
 def api_builder_config_terms(data: bytes, slot: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:

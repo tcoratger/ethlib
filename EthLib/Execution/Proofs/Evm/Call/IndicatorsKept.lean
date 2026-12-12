@@ -221,8 +221,8 @@ private theorem stepRules_sameCodes :
   tstore _ _ _ := sameCodes_of_eq (fun _ => rfl) (fun _ => rfl)
   log _ hs _ _ _ := by rw [hs]; exact .refl _
   selfdestruct _ _ h := by
-    obtain ⟨-, st, hst, rfl⟩ := finishSelfdestruct_eq_ok h
-    exact sameCodes_selfdestructTransfer hst
+    obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
+    exact sameCodes_selfdestructTransfer run.stateOk
   incrementNonce _ _ _ h := sameCodes_incrementNonce h
   selfDelegate _ evm delegate _ _ _ _ := sameCodes_selfDelegateState evm.state _ delegate
   incorporate h := by rw [state_incorporateChild]; exact h

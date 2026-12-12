@@ -298,7 +298,7 @@ def viewOf (verifiers : Evm.ProofVerifiers) (inputs : ViewInputs) : Result Chain
       networkId := networkId
       genesis := genesis
       mergeForkBlock := mergeForkBlock
-      setup := setup
+      kzgSetup := setup
       verifiers := verifiers }
     return view
 

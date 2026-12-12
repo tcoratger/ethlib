@@ -100,10 +100,10 @@ private theorem exit_transport {idx : ValidatorIndex}
     getValidatorAt_eq_ok_iff.mp (by rwa [← getValidator_eq_getValidatorAt])
   rcases exits with ⟨started, rfl⟩ | ⟨far, queued, x, y, queue, summed, written⟩
   · exact ⟨v, read, .inl ⟨started, rfl⟩, fun _ _ _ h => h⟩
-  · have validators := (exitQueue_validators_removed queue).1
+  · have validators := (exitEpochAndUpdateChurnAtFork_validators_removed queue).1
     rw [setValidator_eq_setValidatorAt] at written
     obtain ⟨atIdx, others⟩ := setAt_transport written
-    refine ⟨v, read, .inr ⟨far, x, y, atIdx, summed, exitQueue_lt_removed queue⟩, ?_⟩
+    refine ⟨v, read, .inr ⟨far, x, y, atIdx, summed, exitEpochAndUpdateChurnAtFork_lt_removed queue⟩, ?_⟩
     intro j distinct u readU
     apply others j distinct
     rw [validators]

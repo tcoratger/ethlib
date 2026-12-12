@@ -45,15 +45,10 @@ private theorem payloadInputs_queueCompoundingExcess {fork : Fork}
     {state after : BeaconState preset fork} {electra : .pectra ≤ fork} {index : Nat}
     (computed : queueCompoundingExcess state electra index = .ok after) :
     PayloadInputs state after := by
-  unfold queueCompoundingExcess at computed
-  split at computed
-  · split at computed
-    · obtain ⟨_, rfl⟩ := queueExcessActiveBalance_writes (liftAccessor_ok.mp computed)
-      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    · cases computed
-      exact PayloadInputs.refl _
-  · cases computed
-    exact PayloadInputs.refl _
+  rcases queueCompoundingExcess_cases computed with rfl | ⟨_, -, -, queueOk⟩
+  · exact PayloadInputs.refl _
+  · obtain ⟨_, rfl⟩ := queueExcessActiveBalance_writes queueOk
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Each upgrade keeps the latest block header. -/
 private theorem latestBlockHeader_upgradeNext {pre : ForkedBeaconState preset}
@@ -323,6 +318,54 @@ theorem processSlotsAcross_latestBlockRoot {forked after : ForkedBeaconState pre
   obtain ⟨root, hashed, read⟩ := advanceSlotsAcross_latestBlockRoot count advanced
   rw [reached.2] at read
   exact ⟨root, hashed, read⟩
+
+/-- A step of a chain keeps the slot, or moves to the next slot and records a root.
+
+A step that keeps the slot leaves the latest block header at that slot.
+
+A step to the next slot records the root of that header at the slot before the new one. -/
+theorem ChainStep.latestBlockHeader_cases {before last : ForkedBeaconState preset}
+    (step : ChainStep config checks before last) :
+    (last.state.slot = before.state.slot ∧
+        last.state.latestBlockHeader.slot = last.state.slot) ∨
+      (last.state.slot.toNat = before.state.slot.toNat + 1 ∧ ∃ root,
+        readCircular last.state.blockRoots.elements (last.state.slot - 1) = .ok root ∧
+          hashTreeRoot last.state.latestBlockHeader = .ok root) := by
+  cases step with
+  | slot computed =>
+    -- A slot step moves to the next slot.
+    obtain ⟨next, ⟨root, hashed, read⟩, -⟩ := advanceSlotAcross_cases computed
+    exact .inr ⟨next, root, read, hashed⟩
+  | @block fork pre post engine signed validateResult applied =>
+    -- A block step keeps the slot and leaves the header of its block.
+    obtain ⟨blockRun, rfl⟩ := applySignedBlock_steps applied
+    obtain ⟨atSlot, -, -⟩ := processBlock_parentRoot blockRun.processedOk
+    obtain ⟨_, -, header⟩ := latestBlockHeader_processBlock blockRun.processedOk
+    have slot := processBlock_slot blockRun.processedOk
+    exact .inl ⟨slot, by simp only [header, slot, atSlot]⟩
+
+/-- Along a chain, a state after the slot of its latest block header records that header's root.
+
+It records the root at the slot before its own.
+
+Its slot is after that of a header, so it is at least 1 and the slot before does not wrap.
+
+It assumes the same of the first state. -/
+theorem latestBlockHeader_recorded_of_chainSteps {first last : ForkedBeaconState preset}
+    (steps : Relation.ReflTransGen (ChainStep config checks) first last)
+    (recorded : first.state.latestBlockHeader.slot < first.state.slot → ∃ root,
+      readCircular first.state.blockRoots.elements (first.state.slot - 1) = .ok root ∧
+        hashTreeRoot first.state.latestBlockHeader = .ok root)
+    (newer : last.state.latestBlockHeader.slot < last.state.slot) :
+    ∃ root, readCircular last.state.blockRoots.elements (last.state.slot - 1) = .ok root ∧
+      hashTreeRoot last.state.latestBlockHeader = .ok root := by
+  obtain rfl | ⟨before, -, step⟩ := steps.cases_tail
+  · exact recorded newer
+  -- The last step did not keep the slot, which would leave the header at the slot of the state.
+  · rcases step.latestBlockHeader_cases with ⟨-, same⟩ | ⟨-, recorded⟩
+    · rw [same] at newer
+      exact absurd newer (UInt64.lt_irrefl _)
+    · exact recorded
 
 /-- A state of a run that hashes to the zero root. -/
 private def ZeroPreimage (config : Config) (checks : SignatureChecks)

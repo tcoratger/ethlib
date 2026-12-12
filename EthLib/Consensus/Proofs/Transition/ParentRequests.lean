@@ -78,7 +78,7 @@ theorem signingRecordsKept_initiateValidatorExit {state after : BeaconState pres
     initiateValidatorExit_ok computed
   · exact SigningRecordsKept.refl _
   -- The exit queue moves no validator.
-  · have same := (exitQueue_validators_removed queue).1
+  · have same := (exitEpochAndUpdateChurnAtFork_validators_removed queue).1
     exact fun position prev located => signingRecordsKept_setValidator
       ((getValidator_of_validators_eq same index).trans read) set ⟨rfl, rfl, rfl⟩ position prev
       (by rw [same]; exact located)
@@ -198,7 +198,7 @@ private theorem withinBudget_of {budget raised scoreBound : Nat}
     (size : after.validators.data.size = state.validators.data.size)
     (balancesSize : after.balances.data.size = state.balances.data.size)
     (capped : ∀ validator ∈ after.validators.data,
-      validator.effectiveBalance ≤ withdrawalMaxEffectiveBalance preset fork validator)
+      validator.effectiveBalance ≤ maxEffectiveBalanceAtFork preset fork validator)
     (funded : stakeSum after + pendingDepositSum after ≤ raised)
     (slashings : after.slashings = state.slashings)
     (scores : after.inactivityScores = state.inactivityScores)
@@ -274,13 +274,13 @@ private theorem PayloadCarried.mono {scoreBound budget raised : Nat}
 /-- From Gloas the churn of exits is at most a budget of the state.
 
 The least churn and one increment must be within the budget, and the budget must fit in 64 bits. -/
-theorem exitChurnLimit_le_of_withinBudget {budget scoreBound : Nat}
+theorem exitChurnLimitAtFork_le_of_withinBudget {budget scoreBound : Nat}
     {state : BeaconState preset fork} {churn : Gwei} (gloas : .glamsterdam ≤ fork)
     (holds : WithinBudget budget scoreBound state) (fits : budget < 2 ^ 64)
     (minChurn : config.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA.toNat ≤ budget)
     (incrementLe : preset.EFFECTIVE_BALANCE_INCREMENT.toNat ≤ budget)
-    (computed : exitChurnLimit config state = .ok churn) : churn.toNat ≤ budget := by
-  unfold exitChurnLimit at computed
+    (computed : exitChurnLimitAtFork config state = .ok churn) : churn.toNat ≤ budget := by
+  unfold exitChurnLimitAtFork at computed
   rw [ite_eq_left gloas] at computed
   obtain ⟨total, totalOk, -, rfl⟩ := getExitChurnLimit_ok_iff.mp computed
   obtain ⟨other, otherOk, -, small⟩ := getTotalActiveBalance_exists_ok holds.within
@@ -323,10 +323,11 @@ private theorem PayloadCarried.exitChurn {scoreBound budget : Nat}
     (computed : computeExitEpochAndUpdateChurn config state electra amount = .ok out) :
     PayloadCarried scoreBound first budget out.1 := by
   obtain ⟨run, rfl⟩ := computeExitEpochAndUpdateChurn_steps computed
-  have churnLe := exitChurnLimit_le_of_withinBudget gloas carried.holds room.fits room.minChurn
+  have churnLe :=
+    exitChurnLimitAtFork_le_of_withinBudget gloas carried.holds room.fits room.minChurn
     room.incrementLe run.perEpochChurnOk
   have oldLe := (carried.holds.carried electra).2
-  obtain ⟨-, spent, last⟩ := churnQueue_spend run.placed
+  obtain ⟨-, spent, last⟩ := placeInChurnQueue_spend run.placed
   have availableLe : (if state.earliestExitEpoch electra < max (state.earliestExitEpoch electra)
       run.firstEpoch then run.perEpochChurn else state.exitBalanceToConsume electra).toNat ≤
         budget := by
@@ -351,8 +352,8 @@ private theorem PayloadCarried.setValidator {scoreBound budget : Nat}
     (carried : PayloadCarried scoreBound first budget state)
     (found : getValidator state index = .ok old) (set : state.setValidator index new = .ok after)
     (effective : new.effectiveBalance = old.effectiveBalance)
-    (cap : old.effectiveBalance ≤ withdrawalMaxEffectiveBalance preset fork old →
-      new.effectiveBalance ≤ withdrawalMaxEffectiveBalance preset fork new) :
+    (cap : old.effectiveBalance ≤ maxEffectiveBalanceAtFork preset fork old →
+      new.effectiveBalance ≤ maxEffectiveBalanceAtFork preset fork new) :
     PayloadCarried scoreBound first budget after := by
   obtain ⟨inside, rfl⟩ := setValidator_ok set
   have read := getValidator_eq_ok_iff.mp found
@@ -369,7 +370,7 @@ private theorem PayloadCarried.setValidator {scoreBound budget : Nat}
       Option.some.inj ((List.getElem?_eq_getElem inBounds).symm.trans listed)
     rw [same, effective]
   have capped : ∀ validator ∈ (state.putValidator index.toNat inside new).validators.data,
-      validator.effectiveBalance ≤ withdrawalMaxEffectiveBalance preset fork validator := by
+      validator.effectiveBalance ≤ maxEffectiveBalanceAtFork preset fork validator := by
     intro validator member
     simp only [BeaconState.putValidator, Serialization.Ssz.RootedForkList.data_set] at member
     rcases Array.mem_or_eq_of_mem_set member with member | rfl
@@ -436,11 +437,12 @@ private theorem PayloadCarried.exit {scoreBound budget : Nat}
       carried.of_eq rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     have churned : computeExitEpochAndUpdateChurn config (removeValidatorPqRegistration state index)
         electra old.effectiveBalance = .ok (queued, exitEpoch) := by
-      unfold exitQueue at queue
+      unfold exitEpochAndUpdateChurnAtFork at queue
       rw [dite_eq_left electra] at queue
       exact queue
     have found' : getValidator queued index = .ok old := by
-      rw [getValidator_of_validators_eq (exitQueue_validators_removed queue).1 index]
+      rw [getValidator_of_validators_eq
+        (exitEpochAndUpdateChurnAtFork_validators_removed queue).1 index]
       exact found
     exact (removed.exitChurn gloas room churned).setValidator found' set rfl fun capped => capped
 
@@ -585,13 +587,13 @@ private theorem PayloadCarried.switch {scoreBound budget : Nat}
   have capOld := carried.holds.capped run.validator
     (Array.mem_of_getElem? (getValidator_eq_ok_iff.mp run.validatorOk))
   have low : run.validator.effectiveBalance ≤ preset.MIN_ACTIVATION_BALANCE := by
-    unfold withdrawalMaxEffectiveBalance getMaxEffectiveBalance at capOld
+    unfold maxEffectiveBalanceAtFork getMaxEffectiveBalance at capOld
     rw [ite_eq_left electra, notCompounding] at capOld
     simpa using capOld
   -- The new credentials allow at least the activation balance.
   have switched := carried.setValidator run.validatorOk run.switchedOk rfl fun _ => by
     show run.validator.effectiveBalance ≤ _
-    unfold withdrawalMaxEffectiveBalance getMaxEffectiveBalance
+    unfold maxEffectiveBalanceAtFork getMaxEffectiveBalance
     rw [ite_eq_left electra]
     split
     · exact UInt64.le_trans low caps

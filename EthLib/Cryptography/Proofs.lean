@@ -69,7 +69,12 @@ public import EthLib.Cryptography.Proofs.MontgomeryCurve
 public import EthLib.Cryptography.Proofs.X25519.Field
 public import EthLib.Cryptography.Proofs.X25519.Ladder
 public import EthLib.Cryptography.Proofs.X25519.Agreement
+public import EthLib.Cryptography.Proofs.X25519.SmallOrder
+public import EthLib.Cryptography.Proofs.X25519.Twist
 public import EthLib.Cryptography.Proofs.ChaCha20Poly1305
+public import EthLib.Cryptography.Proofs.Octets
+public import EthLib.Cryptography.Proofs.ChaCha20Poly1305.Rfc8439
+public import EthLib.Cryptography.Proofs.Hash.Scrypt.Rfc7914
 public import EthLib.Cryptography.Proofs.Keystore
 public import EthLib.Cryptography.Proofs.Bip39
 public import EthLib.Cryptography.Proofs.MillerFunction
