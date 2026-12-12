@@ -72,13 +72,13 @@ private theorem stepRules_createdRel : StepRules fork (CreatedRel (fork := fork)
   trans hab hbc := ⟨hab.1.trans hbc.1, fun h => hbc.2 (hab.2 h)⟩
   static h :=
     ⟨stepRules_readsLe.static h, CreatedRead.of_readsLe (stepRules_readsLe.static h) h.created⟩
-  sstore evm key value state h :=
-    ⟨stepRules_readsLe.sstore evm key value state h,
-      CreatedRead.of_readsLe (stepRules_readsLe.sstore evm key value state h)
+  sstore evm key value state h hr :=
+    ⟨stepRules_readsLe.sstore evm key value state h hr,
+      CreatedRead.of_readsLe (stepRules_readsLe.sstore evm key value state h hr)
         (TransactionState.createdAccounts_setStorage h)⟩
-  tstore evm address key value :=
-    ⟨stepRules_readsLe.tstore evm address key value,
-      CreatedRead.of_readsLe (stepRules_readsLe.tstore evm address key value) rfl⟩
+  tstore evm key value :=
+    ⟨stepRules_readsLe.tstore evm key value,
+      CreatedRead.of_readsLe (stepRules_readsLe.tstore evm key value) rfl⟩
   log _ hs _ _ _ := by
     unfold CreatedRel
     rw [hs]
@@ -91,6 +91,10 @@ private theorem stepRules_createdRel : StepRules fork (CreatedRel (fork := fork)
     ⟨stepRules_readsLe.incrementNonce evm state hn h,
       CreatedRead.of_readsLe (stepRules_readsLe.incrementNonce evm state hn h)
         (TransactionState.createdAccounts_modifyState h)⟩
+  selfDelegate hf evm delegate code hc hd hz :=
+    ⟨stepRules_readsLe.selfDelegate hf evm delegate code hc hd hz,
+      CreatedRead.of_readsLe (stepRules_readsLe.selfDelegate hf evm delegate code hc hd hz)
+        (selfDelegateState_fields _ _ _).2.2.2.1⟩
   incorporate h := by
     unfold CreatedRel
     rw [state_incorporateChild]
@@ -122,7 +126,8 @@ private theorem processMessage_createdRead [LawfulGasMeter Meter] (n : Nat) :
     ?_ (fun _ _ => rules.sameContext ⟨rfl, rfl, rfl, rfl⟩)
     (fun h _ => rules.static (staticStep_runPrecompile h)) ?_ ?_ n
   · intro evm result _ h
-    have k := rules.step h
+    have k := rules.step_of_approve (fun _ ha => ⟨readsLe_approveStep ha,
+      CreatedRead.of_readsLe (readsLe_approveStep ha) (createdAccounts_approveStep ha)⟩) h
     cases result with
     | next after => exact k
     | child caller message resume =>

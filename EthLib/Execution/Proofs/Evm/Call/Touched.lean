@@ -60,11 +60,15 @@ theorem stepRules_touchedLe (hfork : .paris ≤ fork) :
       TouchedSubset b.substate.touchedAccounts a.substate.touchedAccounts) where
   trans hab hbc x hx := hab x (hbc x hx)
   static h x hx := h.touched ▸ hx
-  sstore _ _ _ _ _ _ hx := hx
-  tstore _ _ _ _ _ hx := hx
+  sstore _ _ _ _ _ _ _ hx := hx
+  tstore _ _ _ _ hx := hx
   log _ _ hsub _ _ x hx := by rw [hsub] at hx; exact hx
   selfdestruct _ _ h x hx := touchedAccounts_finishSelfdestruct hfork h ▸ hx
   incrementNonce _ _ _ _ _ hx := hx
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact fun _ hx => hx
   incorporate _ x hx := by rw [touchedAccounts_incorporateChild hfork] at hx; exact hx
 
 /-- From Paris, every call and creation that returns a frame touches no new account.
@@ -82,7 +86,8 @@ theorem touchedAccounts_processMessage_induction [LawfulGasMeter Meter] (hfork :
       (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
         TouchedSubset ended.val.substate.touchedAccounts substate.touchedAccounts) :=
-  (stepRules_touchedLe hfork).processMessage
+  (stepRules_touchedLe hfork).processMessage_of_approve
+    (fun h x hx => by rwa [(approveStep_writes h).1] at hx)
     (M := fun _ _ substate _ ended =>
       TouchedSubset ended.substate.touchedAccounts substate.touchedAccounts)
     (fun {_ state _ _ _ _ ended} hentry hrun x hx => by

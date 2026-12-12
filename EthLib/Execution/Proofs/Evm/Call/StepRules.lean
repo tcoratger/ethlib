@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Execution.Proofs.Evm.Call.StaticMessage
+public import EthLib.Execution.Proofs.Evm.Instructions.SetSelfDelegate
 
 /-!
 # Proofs: a relation of frames that each write keeps holds for every step and every message
@@ -9,7 +10,7 @@ Many facts about a message are relations between two frames, such as a block tha
 
 Most steps keep the state and the substate up to the records of their reads.
 
-Only a few writes change more: storage, transient storage, a log, SELFDESTRUCT and a nonce.
+Only a few writes change more: storage, transient storage, a log, SELFDESTRUCT, nonces, indicators.
 
 A relation that holds of each of these holds of every step, every run and every message.
 -/
@@ -38,22 +39,30 @@ structure FrameStepRules (fork : Fork) (R : Evm fork Meter → Evm fork Meter �
 
   Of the substate, it sees the touched accounts, the accounts to delete, the logs and the refund.
 
+  It also sees the payer of the approval context.
+
   It cannot see the gas, the memory or the stack. -/
   static : ∀ {a b}, StaticStep a b → R a b
   /-- A write of storage that adds its refund to the refund counter keeps the relation.
 
   The word is in the storage of the account of the frame, the only storage that SSTORE writes.
 
-  The refund comes from the original, the current and the new word of the slot. -/
+  The refund comes from the original, the current and the new word of the slot.
+
+  SSTORE has read the slot before it writes it, so the read is recorded. -/
   sstore : ∀ (evm : Evm fork Meter) (key : Bytes32) (value : U256) (state : TransactionState),
     evm.state.setStorage evm.message.currentTarget key value = .ok state →
+    key ∈ evm.state.storageReads.getD evm.message.currentTarget ∅ →
     R evm (advance { evm with
       state, substate := { evm.substate with refundCounter := (evm.substate.refundCounter +
         sstoreRefund fork (evm.state.getStorageOriginal evm.message.currentTarget key)
           (evm.state.getStorage evm.message.currentTarget key) value) } })
-  /-- A write of transient storage keeps the relation. -/
-  tstore : ∀ (evm : Evm fork Meter) (address : Address) (key : Bytes32) (value : U256),
-    R evm (advance { evm with state := evm.state.setTransientStorage address key value })
+  /-- A write of transient storage keeps the relation.
+
+  TSTORE writes only the transient storage of the account of the frame. -/
+  tstore : ∀ (evm : Evm fork Meter) (key : Bytes32) (value : U256),
+    R evm (advance { evm with
+      state := evm.state.setTransientStorage evm.message.currentTarget key value })
   /-- A step that appends a log keeps the relation.
 
   It must keep the message, the code and the state. -/
@@ -68,6 +77,20 @@ structure FrameStepRules (fork : Fork) (R : Evm fork Meter → Evm fork Meter �
   incrementNonce : ∀ (evm : Evm fork Meter) (state : TransactionState),
     (evm.state.getAccount evm.message.currentTarget).nonce ≠ MAX_NONCE →
     evm.state.incrementNonce fork evm.message.currentTarget = .ok state → R evm { evm with state }
+  /-- From Hegotá, the record of an indicator of EIP-7851 by SETSELFDELEGATE keeps the relation.
+
+  The account of the frame holds a delegation indicator.
+
+  The record stores the indicator of the delegate under its hash.
+
+  It then records that hash as pending for the account of the frame.
+
+  The delegate is not the zero address, for which SETSELFDELEGATE halts. -/
+  selfDelegate : .hegota ≤ fork →
+    ∀ (evm : Evm fork Meter) (delegate : Address) (code : ByteArray),
+    evm.state.getCode (evm.state.getAccount evm.message.currentTarget).codeHash = .ok code →
+    isDelegation fork code = true → delegate ≠ NULL_ADDRESS →
+    R evm { evm with state := selfDelegateState evm.state evm.message.currentTarget delegate }
 
 /-- The rules for a relation `R` of two frames to hold of every step other than SELFDESTRUCT.
 
@@ -113,12 +136,20 @@ theorem stepRules_messageCode :
     StepRules fork (fun a b : Evm fork Meter => b.message = a.message ∧ b.code = a.code) where
   trans hab hbc := ⟨hbc.1.trans hab.1, hbc.2.trans hab.2⟩
   static h := ⟨h.message, h.code⟩
-  sstore _ _ _ _ _ := ⟨rfl, rfl⟩
-  tstore _ _ _ _ := ⟨rfl, rfl⟩
+  sstore _ _ _ _ _ _ := ⟨rfl, rfl⟩
+  tstore _ _ _ := ⟨rfl, rfl⟩
   log _ _ _ hm hc := ⟨hm, hc⟩
   selfdestruct _ _ h := ⟨message_finishSelfdestruct h, code_finishSelfdestruct h⟩
   incrementNonce _ _ _ _ := ⟨rfl, rfl⟩
+  selfDelegate _ _ _ _ _ _ _ := ⟨rfl, rfl⟩
   incorporate _ := ⟨message_incorporateChild _ _, code_incorporateChild _ _⟩
+
+/-- APPROVE never succeeds in a frame of no frame transaction. -/
+theorem approveStep_ne_ok_of_plain {evm after : Evm fork Meter}
+    (plain : evm.message.txEnv.frame = none) (h : approveStep evm = .ok after) : False := by
+  obtain ⟨-, -, -, -, view, hv⟩ := approveStep_eq_ok h
+  rw [plain] at hv
+  cases hv
 
 namespace FrameStepRules
 
@@ -156,16 +187,26 @@ theorem sstoreStep (rules : FrameStepRules fork R) {evm after : Evm fork Meter}
     · obtain ⟨e4, h4, h⟩ := Base.bind_ok_iff.mp h
       obtain ⟨e5, h5, h⟩ := Base.bind_ok_iff.mp h
       have m5 : StaticStep e2 e5 :=
-        ha.trans (.of_sameContext ((sameContext_refillStateGas _ _).trans
-          ((chargeGas_sameContext h4).trans (chargeStateGas_sameContext h5))))
+        ((ha.trans (staticStep_refillSlotStateGas _ _ _ _)).trans
+          (.of_sameContext (chargeGas_sameContext h4))).trans (staticStep_chargeSlotStateGas h5)
       split at h
       · simp [throw, throwThe, MonadExceptOf.throw] at h
       · obtain ⟨st, hst, h⟩ := Base.bind_ok_iff.mp h
         cases h
         have hm : e2.message.currentTarget = e5.message.currentTarget := m5.message.symm ▸ rfl
         rw [hm] at hst
+        -- The read of the slot comes before the write, and the steps between keep it.
+        have mr : StaticStep (recordStorageRead (accessStorageKey e2 e2.message.currentTarget
+            (U256.toBeBytes k)).2 e2.message.currentTarget (U256.toBeBytes k)) e5 :=
+          ((staticStep_refillSlotStateGas _ _ _ _).trans
+            (.of_sameContext (chargeGas_sameContext h4))).trans (staticStep_chargeSlotStateGas h5)
+        have hread : U256.toBeBytes k ∈
+            e5.state.storageReads.getD e5.message.currentTarget ∅ := by
+          rw [← hm]
+          refine mr.tracker.storageReads _ _ ?_
+          simp [Evm.recordStorageRead, State.TransactionState.recordStorageRead]
         -- The steps between the read of the slot and the write add only reads.
-        have hw := rules.sstore _ _ _ _ (Base.mapError_ok_iff.mp hst)
+        have hw := rules.sstore _ _ _ _ (Base.mapError_ok_iff.mp hst) hread
         rw [m5.tracker.getStorage, m5.tracker.getStorageOriginal, ← hm] at hw
         exact rules.trans (rules.static (c2.trans m5)) hw
     · exact rules.static ((c2.trans ha).trans (staticStep_exceptionalHalt _ _))
@@ -180,15 +221,34 @@ theorem tstoreStep (rules : FrameStepRules fork R) {evm after : Evm fork Meter}
   · simp [throw, throwThe, MonadExceptOf.throw] at h
   · cases h
     exact rules.trans (rules.sameContext ((popWord_sameContext h1).trans
-      ((popWord_sameContext h2).trans (chargeGas_sameContext h3)))) (rules.tstore _ _ _ _)
+      ((popWord_sameContext h2).trans (chargeGas_sameContext h3)))) (rules.tstore _ _ _)
+
+/-- A successful SETSELFDELEGATE, which exists from Hegotá, keeps the relation. -/
+theorem setselfdelegateStep (rules : FrameStepRules fork R) {evm after : Evm fork Meter}
+    (hfork : .hegota ≤ fork) (h : Evm.setselfdelegateStep fork evm = .ok after) : R evm after := by
+  obtain ⟨-, word, e1, e2, code, e3, h1, h2, hc, hd, hz, h3, rfl⟩ := setselfdelegateStep_eq_ok h
+  -- The pop and the charges keep the context.
+  have c3 : SameContext evm e3 :=
+    (popWord_sameContext h1).trans ((chargeGas_sameContext h2).trans (chargeGas_sameContext h3))
+  have e23 := chargeGas_sameContext h3
+  -- The record of the indicator, then the end of the frame.
+  have key := rules.selfDelegate hfork e3 (toAddressMasked word) code
+    (by rw [e23.state, e23.message]; exact Base.mapError_ok_iff.mp hc) hd hz
+  exact rules.trans (rules.static (.of_sameContext c3)) (rules.trans key
+    (rules.static (.of_sameContext ⟨rfl, rfl, rfl, rfl⟩)))
 
 /-- Each successful instruction that gives the next frame keeps the relation.
 
-Its opcode must not be SELFDESTRUCT. -/
-theorem instruction (rules : FrameStepRules fork R) {op : Op}
+Its opcode must be one of the fork, and not SELFDESTRUCT.
+
+A successful APPROVE from the frame must keep the relation: it writes the state, by EIP-8141.
+
+APPROVE is an instruction from Hegotá on, so that case may assume the fork is Hegotá or later. -/
+theorem instruction_of_approveSince (rules : FrameStepRules fork R) {op : Op}
     {run : Evm fork Meter → Except EvmError (Evm fork Meter)} {evm after : Evm fork Meter}
-    (ordinary : op ≠ .selfdestruct) (hrun : instruction fork op = some run)
-    (h : run evm = .ok after) : R evm after := by
+    (hsince : op.since ≤ fork) (ordinary : op ≠ .selfdestruct)
+    (approve : .hegota ≤ fork → ∀ after, approveStep evm = .ok after → R evm after)
+    (hrun : instruction fork op = some run) (h : run evm = .ok after) : R evm after := by
   unfold Evm.instruction at hrun
   rcases orElse_eq_some hrun with hf | hrun
   · exact rules.sameContext (stackOnlyStep_sameContext hf h)
@@ -211,13 +271,52 @@ theorem instruction (rules : FrameStepRules fork R) {op : Op}
       simp only [Option.some.injEq, reduceCtorEq] at hf <;> subst hf
     · exact rules.sameContext (tloadStep_sameContext h)
     · exact rules.tstoreStep h
-  rcases orElse_eq_some hrun with hf | hf
+  rcases orElse_eq_some hrun with hf | hrun
   · cases op <;> simp only [logOpStep, Option.some.injEq, reduceCtorEq] at hf
     subst hf
     obtain ⟨log, -, -, hm, hc, hs, hsub⟩ := logStep_eq_ok h
     exact rules.log log hs hsub hm hc
+  rcases orElse_eq_some hrun with hf | hrun
   · cases op <;> simp only [selfdestructOpStep, Option.some.injEq, reduceCtorEq] at hf
     exact absurd rfl ordinary
+  rcases orElse_eq_some hrun with hf | hf
+  · by_cases hop : op = .approve
+    · subst hop
+      simp only [frameStep] at hf
+      split at hf
+      · rename_i hfork
+        cases hf
+        exact approve hfork _ h
+      · cases hf
+    · exact rules.sameContext (frameStep_sameContext hf hop h)
+  · cases op <;> simp only [setselfdelegateOpStep, Option.some.injEq, reduceCtorEq] at hf
+    subst hf
+    exact rules.setselfdelegateStep hsince h
+
+/-- Each successful instruction that gives the next frame keeps the relation.
+
+Its opcode must be one of the fork, and not SELFDESTRUCT.
+
+A successful APPROVE from the frame must keep the relation: it writes the state, by EIP-8141. -/
+theorem instruction_of_approve (rules : FrameStepRules fork R) {op : Op}
+    {run : Evm fork Meter → Except EvmError (Evm fork Meter)} {evm after : Evm fork Meter}
+    (hsince : op.since ≤ fork) (ordinary : op ≠ .selfdestruct)
+    (approve : ∀ after, approveStep evm = .ok after → R evm after)
+    (hrun : instruction fork op = some run) (h : run evm = .ok after) : R evm after :=
+  rules.instruction_of_approveSince hsince ordinary (fun _ => approve) hrun h
+
+/-- Each successful instruction that gives the next frame keeps the relation.
+
+Its opcode must be one of the fork, and not SELFDESTRUCT.
+
+The transaction must not be a frame transaction, where APPROVE writes the state by EIP-8141. -/
+theorem instruction (rules : FrameStepRules fork R) {op : Op}
+    {run : Evm fork Meter → Except EvmError (Evm fork Meter)} {evm after : Evm fork Meter}
+    (hsince : op.since ≤ fork) (ordinary : op ≠ .selfdestruct)
+    (plain : evm.message.txEnv.frame = none)
+    (hrun : instruction fork op = some run) (h : run evm = .ok after) : R evm after :=
+  rules.instruction_of_approve hsince ordinary
+    (fun _ ha => (approveStep_ne_ok_of_plain plain ha).elim) hrun h
 
 /-! ## The calls and the creations -/
 
@@ -287,7 +386,7 @@ theorem finishCall (rules : FrameStepRules fork R)
   · cases h
   dsimp only at h
   have pre : StaticStep evm (callerFrame evm expandBy) :=
-    ⟨.recordAccountRead _ _, rfl, rfl, rfl, rfl, rfl, rfl, .refl _, rfl⟩
+    ⟨.recordAccountRead _ _, rfl, rfl, rfl, rfl, rfl, rfl, .refl _, rfl, rfl⟩
   split at h
   · obtain ⟨after, hs, rfl⟩ := Base.map_ok_iff.mp h
     exact (rules.static ((pre.trans (.of_sameContext (sameContext_refillStateGas _ _))).trans
@@ -305,6 +404,9 @@ theorem callStep (rules : FrameStepRules fork R)
   obtain ⟨⟨call, e1⟩, h1, h⟩ := Base.bind_ok_iff.mp h
   have c1 := (staticStep_popCallOperands h1).1
   dsimp only at h
+  split at h
+  · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+    cases h
   split at h
   · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
     cases h
@@ -392,20 +494,26 @@ theorem messageInstruction (rules : FrameStepRules fork R)
   · exact rules.callStep inc h
   · exact rules.createStep inc h
 
-/-- Every successful step of every frame runs SELFDESTRUCT or keeps the relation.
+/-- Each successful step of a frame runs SELFDESTRUCT or keeps the relation.
 
 A step that runs SELFDESTRUCT gives the next frame by the instruction of SELFDESTRUCT.
 
 Any other step keeps the relation.
 
+A successful APPROVE from the frame must keep the relation: it writes the state, by EIP-8141.
+
 A message that it sends must end as `C` says.
 
-What `C` says must relate the caller to itself once it takes in the frame that ends the message. -/
-theorem step (rules : FrameStepRules fork R)
+What `C` says must relate the caller to itself once it takes in the frame that ends the message.
+
+APPROVE is an instruction from Hegotá on, so that case may assume the fork is Hegotá or later. -/
+theorem step_of_approveSince (rules : FrameStepRules fork R)
     {C : Evm fork Meter → Message fork → Evm fork Meter → Prop}
     (inc : ∀ {caller message child}, C caller message child →
       R caller (incorporateChild fork caller child)) {evm : Evm fork Meter}
-    {result : StepResult fork Meter} (h : step fork evm = .ok result) :
+    {result : StepResult fork Meter}
+    (approve : .hegota ≤ fork → ∀ after, approveStep evm = .ok after → R evm after)
+    (h : step fork evm = .ok result) :
     (RunsSelfdestruct evm ∧ ∃ after, result = .next after ∧ selfdestructStep fork evm = .ok after) ∨
       (¬RunsSelfdestruct evm ∧ result.Keeps R C evm) := by
   unfold Evm.step Evm.stepWith at h
@@ -416,6 +524,8 @@ theorem step (rules : FrameStepRules fork R)
     split at h
     · cases h
     · rename_i op decoded
+      split at h
+      · cases h
       split at h
       · rename_i run hop
         cases hr : run evm with
@@ -431,7 +541,10 @@ theorem step (rules : FrameStepRules fork R)
             subst hop
             exact .inl ⟨⟨within, decoded⟩, after, rfl, hr⟩
           · refine .inr ⟨fun ⟨_, hd⟩ => hsd (Option.some.inj (decoded.symm.trans hd)), ?_⟩
-            exact rules.instruction hsd hop hr
+            have hsince : op.since ≤ fork := by
+              simp only [Op.ofByte, Option.filter_eq_some_iff] at decoded
+              simpa using decoded.2
+            exact rules.instruction_of_approveSince hsince hsd approve hop hr
       · rename_i hnone
         split at h
         · rename_i hcall
@@ -447,6 +560,47 @@ theorem step (rules : FrameStepRules fork R)
     subst h
     exact .inr ⟨fun ⟨within, _⟩ => outside within,
       rules.sameContext (controlFlowStep_sameContext (op := .stop) rfl rfl)⟩
+
+/-- Each successful step of a frame runs SELFDESTRUCT or keeps the relation.
+
+A step that runs SELFDESTRUCT gives the next frame by the instruction of SELFDESTRUCT.
+
+Any other step keeps the relation.
+
+A successful APPROVE from the frame must keep the relation: it writes the state, by EIP-8141.
+
+A message that it sends must end as `C` says.
+
+What `C` says must relate the caller to itself once it takes in the frame that ends the message. -/
+theorem step_of_approve (rules : FrameStepRules fork R)
+    {C : Evm fork Meter → Message fork → Evm fork Meter → Prop}
+    (inc : ∀ {caller message child}, C caller message child →
+      R caller (incorporateChild fork caller child)) {evm : Evm fork Meter}
+    {result : StepResult fork Meter}
+    (approve : ∀ after, approveStep evm = .ok after → R evm after)
+    (h : step fork evm = .ok result) :
+    (RunsSelfdestruct evm ∧ ∃ after, result = .next after ∧ selfdestructStep fork evm = .ok after) ∨
+      (¬RunsSelfdestruct evm ∧ result.Keeps R C evm) :=
+  rules.step_of_approveSince inc (fun _ => approve) h
+
+/-- Each successful step of a frame of no frame transaction runs SELFDESTRUCT or keeps the relation.
+
+A step that runs SELFDESTRUCT gives the next frame by the instruction of SELFDESTRUCT.
+
+Any other step keeps the relation.
+
+A message that it sends must end as `C` says.
+
+What `C` says must relate the caller to itself once it takes in the frame that ends the message. -/
+theorem step (rules : FrameStepRules fork R)
+    {C : Evm fork Meter → Message fork → Evm fork Meter → Prop}
+    (inc : ∀ {caller message child}, C caller message child →
+      R caller (incorporateChild fork caller child)) {evm : Evm fork Meter}
+    {result : StepResult fork Meter} (plain : evm.message.txEnv.frame = none)
+    (h : step fork evm = .ok result) :
+    (RunsSelfdestruct evm ∧ ∃ after, result = .next after ∧ selfdestructStep fork evm = .ok after) ∨
+      (¬RunsSelfdestruct evm ∧ result.Keeps R C evm) :=
+  rules.step_of_approve inc (fun _ ha => (approveStep_ne_ok_of_plain plain ha).elim) h
 
 /-- A successful SELFDESTRUCT keeps the relation, when the end of each one does. -/
 theorem selfdestructStep (rules : FrameStepRules fork R)
@@ -472,14 +626,28 @@ theorem lift (rules : OrdinaryStepRules fork R) {evm evm' : Evm fork Meter}
     result.Keeps R (fun caller _ child => R caller child) evm :=
   rules.toFrameStepRules.lift h r
 
-/-- Every successful step of every frame runs SELFDESTRUCT or keeps the relation.
+/-- Each successful step of a frame runs SELFDESTRUCT or keeps the relation.
+
+A successful APPROVE from the frame must keep the relation: it writes the state, by EIP-8141.
+
+A message that it sends must end in a frame related to its caller. -/
+theorem step_of_approve (rules : OrdinaryStepRules fork R) {evm : Evm fork Meter}
+    {result : StepResult fork Meter}
+    (approve : ∀ after, approveStep evm = .ok after → R evm after)
+    (h : step fork evm = .ok result) :
+    (RunsSelfdestruct evm ∧ ∃ after, result = .next after ∧ selfdestructStep fork evm = .ok after) ∨
+      (¬RunsSelfdestruct evm ∧ result.Keeps R (fun caller _ child => R caller child) evm) :=
+  rules.toFrameStepRules.step_of_approve (fun hc => rules.incorporate hc) approve h
+
+/-- Each successful step of a frame of no frame transaction runs SELFDESTRUCT or keeps the relation.
 
 A message that it sends must end in a frame related to its caller. -/
 theorem step (rules : OrdinaryStepRules fork R) {evm : Evm fork Meter}
-    {result : StepResult fork Meter} (h : step fork evm = .ok result) :
+    {result : StepResult fork Meter} (plain : evm.message.txEnv.frame = none)
+    (h : step fork evm = .ok result) :
     (RunsSelfdestruct evm ∧ ∃ after, result = .next after ∧ selfdestructStep fork evm = .ok after) ∨
       (¬RunsSelfdestruct evm ∧ result.Keeps R (fun caller _ child => R caller child) evm) :=
-  rules.toFrameStepRules.step (fun hc => rules.incorporate hc) h
+  rules.toFrameStepRules.step (fun hc => rules.incorporate hc) plain h
 
 end OrdinaryStepRules
 
@@ -492,14 +660,16 @@ theorem and {S : Evm fork Meter → Evm fork Meter → Prop} (r : StepRules fork
     (s : StepRules fork S) : StepRules fork (fun a b => R a b ∧ S a b) where
   trans hab hbc := ⟨r.trans hab.1 hbc.1, s.trans hab.2 hbc.2⟩
   static h := ⟨r.static h, s.static h⟩
-  sstore evm key value state h :=
-    ⟨r.sstore evm key value state h, s.sstore evm key value state h⟩
-  tstore evm address key value := ⟨r.tstore evm address key value, s.tstore evm address key value⟩
+  sstore evm key value state h hr :=
+    ⟨r.sstore evm key value state h hr, s.sstore evm key value state h hr⟩
+  tstore evm key value := ⟨r.tstore evm key value, s.tstore evm key value⟩
   log log hs hsub hm hc := ⟨r.log log hs hsub hm hc, s.log log hs hsub hm hc⟩
   selfdestruct beneficiary refund h :=
     ⟨r.selfdestruct beneficiary refund h, s.selfdestruct beneficiary refund h⟩
   incrementNonce evm state hn h :=
     ⟨r.incrementNonce evm state hn h, s.incrementNonce evm state hn h⟩
+  selfDelegate hf evm delegate code hc hd hz :=
+    ⟨r.selfDelegate hf evm delegate code hc hd hz, s.selfDelegate hf evm delegate code hc hd hz⟩
   incorporate h := ⟨r.incorporate h.1, s.incorporate h.2⟩
 
 /-- A successful SELFDESTRUCT keeps the relation. -/
@@ -509,70 +679,160 @@ theorem selfdestructStep (rules : StepRules fork R) {evm after : Evm fork Meter}
 
 /-- Every successful step of every frame keeps the relation.
 
+A successful APPROVE from the frame must keep the relation: it writes the state, by EIP-8141.
+
+APPROVE is an instruction from Hegotá on, so that case may assume the fork is Hegotá or later.
+
 A message that the step sends must end in a frame related to its caller. -/
-theorem step (rules : StepRules fork R) {evm : Evm fork Meter} {result : StepResult fork Meter}
+theorem step_of_approveSince (rules : StepRules fork R) {evm : Evm fork Meter}
+    {result : StepResult fork Meter}
+    (approve : .hegota ≤ fork → ∀ after, approveStep evm = .ok after → R evm after)
     (h : step fork evm = .ok result) :
     result.Keeps R (fun caller _ child => R caller child) evm := by
-  rcases rules.toOrdinaryStepRules.step h with ⟨-, after, rfl, hsd⟩ | ⟨-, keeps⟩
+  rcases rules.toFrameStepRules.step_of_approveSince (fun hc => rules.incorporate hc) approve h
+    with ⟨-, after, rfl, hsd⟩ | ⟨-, keeps⟩
   · exact rules.selfdestructStep hsd
   · exact keeps
 
+/-- Every successful step of every frame keeps the relation.
+
+A successful APPROVE from the frame must keep the relation: it writes the state, by EIP-8141.
+
+A message that the step sends must end in a frame related to its caller. -/
+theorem step_of_approve (rules : StepRules fork R) {evm : Evm fork Meter}
+    {result : StepResult fork Meter}
+    (approve : ∀ after, approveStep evm = .ok after → R evm after)
+    (h : step fork evm = .ok result) :
+    result.Keeps R (fun caller _ child => R caller child) evm :=
+  rules.step_of_approveSince (fun _ => approve) h
+
+/-- Every successful step of every frame of no frame transaction keeps the relation.
+
+A message that the step sends must end in a frame related to its caller. -/
+theorem step (rules : StepRules fork R) {evm : Evm fork Meter} {result : StepResult fork Meter}
+    (plain : evm.message.txEnv.frame = none) (h : step fork evm = .ok result) :
+    result.Keeps R (fun caller _ child => R caller child) evm :=
+  rules.step_of_approve (fun _ ha => (approveStep_ne_ok_of_plain plain ha).elim) h
+
 /-! ## A run of a frame and a message -/
+
+omit [GasMeter Meter] in
+/-- A result that keeps a relation and the message keeps the relation and the transaction. -/
+theorem keeps_txEnv {C : Evm fork Meter → Message fork → Evm fork Meter → Prop}
+    {evm : Evm fork Meter} {result : StepResult fork Meter} (r : result.Keeps R C evm)
+    (m : result.Keeps (fun a b => b.message = a.message) (fun _ _ _ => True) evm) :
+    result.Keeps (fun a b => R a b ∧ b.message.txEnv = a.message.txEnv) C evm := by
+  cases result with
+  | next after => exact ⟨r, by rw [show after.message = evm.message from m]⟩
+  | child caller message resume =>
+    refine ⟨⟨r.1, by rw [m.1]⟩, fun child after hres hc => ⟨r.2 child after hres hc, ?_⟩⟩
+    rw [m.2 child after hres trivial]
+
+/-- Every successful step of every frame keeps the message and the code.
+
+APPROVE keeps them too. -/
+theorem step_keepsMessageCode {evm : Evm fork Meter} {result : StepResult fork Meter}
+    (h : Evm.step fork evm = .ok result) :
+    result.Keeps (fun a b : Evm fork Meter => b.message = a.message ∧ b.code = a.code)
+      (fun caller _ child => child.message = caller.message ∧ child.code = caller.code) evm :=
+  stepRules_messageCode.step_of_approve
+    (fun _ ha => ⟨(approveStep_eq_ok ha).2.1, (approveStep_eq_ok ha).2.2.1⟩) h
+
+/-- Every successful step of every frame keeps the message. -/
+theorem step_keepsMessage {evm : Evm fork Meter} {result : StepResult fork Meter}
+    (h : Evm.step fork evm = .ok result) :
+    result.Keeps (fun a b => b.message = a.message) (fun _ _ _ => True) evm := by
+  have rules := stepRules_messageCode (fork := fork) (Meter := Meter)
+  rcases rules.toFrameStepRules.step_of_approve (C := fun _ _ _ => True)
+      (fun _ => ⟨message_incorporateChild _ _, code_incorporateChild _ _⟩)
+      (fun _ ha => ⟨(approveStep_eq_ok ha).2.1, (approveStep_eq_ok ha).2.2.1⟩) h with
+    ⟨-, after, rfl, hsd⟩ | ⟨-, keeps⟩
+  · exact (rules.selfdestructStep hsd).1
+  · cases result with
+    | next after => exact keeps.1
+    | child caller message resume =>
+      exact ⟨keeps.1.1, fun child after hres t => (keeps.2 child after hres t).1⟩
 
 /-- A successful run of a frame keeps the relation.
 
-The runner must end each message that it runs in a frame related to the caller. -/
-theorem runFrame [LawfulGasMeter Meter] (rules : StepRules fork R) {bound : Nat}
-    {runChild : MessageRunner fork Meter bound}
+The runner must end each message that it runs in a frame related to the caller.
+
+The frame of the transaction must satisfy `Q`, which no frame of the run changes.
+
+A successful APPROVE from a frame under `Q` must keep the relation.
+
+It writes the state, by EIP-8141.
+
+APPROVE is an instruction from Hegotá on, so that case may assume the fork is Hegotá or later. -/
+theorem runFrame_of_approveSinceOn [LawfulGasMeter Meter] (rules : StepRules fork R)
+    {Q : Option FrameView → Prop}
+    (approve : ∀ {evm after : Evm fork Meter}, .hegota ≤ fork → Q evm.message.txEnv.frame →
+      approveStep evm = .ok after → R evm after)
+    {bound : Nat} {runChild : MessageRunner fork Meter bound}
+    (runs : RunnerEnsures (fun caller _ child => R caller child) runChild)
+    {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound}
+    (hq : Q evm.message.txEnv.frame)
+    (h : Evm.runFrame (Evm.step fork) (step_decreases fork) bound runChild evm within = .ok after) :
+    R evm after :=
+  (rel_runFrame (R := fun a b => R a b ∧ b.message.txEnv = a.message.txEnv)
+    (Inv := fun e => Q e.message.txEnv.frame)
+    (fun e => ⟨rules.refl e, rfl⟩) (fun hab hbc => ⟨rules.trans hab.1 hbc.1, hbc.2.trans hab.2⟩)
+    (fun ha hr => hr.2 ▸ ha)
+    (fun _ _ _ => ⟨rules.static (staticStep_exceptionalHalt _ _), rfl⟩)
+    (fun hinv _ h => keeps_txEnv
+      (rules.step_of_approveSince (fun hfork _ ha => approve hfork hinv ha) h)
+      (step_keepsMessage h))
+    (fun _ _ _ _ _ => runs _ _ _ _) hq h).1
+
+/-- A successful run of a frame keeps the relation.
+
+The runner must end each message that it runs in a frame related to the caller.
+
+The frame of the transaction must satisfy `Q`, which no frame of the run changes.
+
+A successful APPROVE from a frame under `Q` must keep the relation.
+
+It writes the state, by EIP-8141. -/
+theorem runFrame_of_approveOn [LawfulGasMeter Meter] (rules : StepRules fork R)
+    {Q : Option FrameView → Prop}
+    (approve : ∀ {evm after : Evm fork Meter}, Q evm.message.txEnv.frame →
+      approveStep evm = .ok after → R evm after)
+    {bound : Nat} {runChild : MessageRunner fork Meter bound}
+    (runs : RunnerEnsures (fun caller _ child => R caller child) runChild)
+    {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound}
+    (hq : Q evm.message.txEnv.frame)
+    (h : Evm.runFrame (Evm.step fork) (step_decreases fork) bound runChild evm within = .ok after) :
+    R evm after :=
+  rules.runFrame_of_approveSinceOn (fun _ hq ha => approve hq ha) runs hq h
+
+/-- A successful run of a frame keeps the relation.
+
+The runner must end each message that it runs in a frame related to the caller.
+
+A successful APPROVE must keep the relation: it writes the state, by EIP-8141. -/
+theorem runFrame_of_approve [LawfulGasMeter Meter] (rules : StepRules fork R)
+    (approve : ∀ {evm after : Evm fork Meter}, approveStep evm = .ok after → R evm after)
+    {bound : Nat} {runChild : MessageRunner fork Meter bound}
     (runs : RunnerEnsures (fun caller _ child => R caller child) runChild)
     {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound}
     (h : Evm.runFrame (Evm.step fork) (step_decreases fork) bound runChild evm within = .ok after) :
     R evm after :=
-  rel_runFrame (Inv := fun _ => True) rules.refl rules.trans (fun _ _ => trivial)
-    (fun _ _ _ => rules.static (staticStep_exceptionalHalt _ _)) (fun _ _ h => rules.step h)
-    (fun _ _ _ _ _ => runs _ _ _ _) trivial h
+  rules.runFrame_of_approveOn (Q := fun _ => True) (fun _ ha => approve ha) runs trivial h
 
-/-- Every successful call and creation satisfies a relation `M` of messages.
+/-- A successful run of a frame keeps the relation.
 
-The rules for steps do not cover the start of a call or the deposit of code.
+The runner must end each message that it runs in a frame related to the caller.
 
-So the relation `M` must handle both of them. -/
-theorem processMessage [LawfulGasMeter Meter] (rules : StepRules fork R)
-    {M : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
-    -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
-    (call : ∀ {message : Message fork} {state entry : TransactionState}
-      {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
-      -- That frame starts from the state and the substate that the message enters.
-      Entered fork message state substate entry entrySubstate →
-      R (startFrame message entry entrySubstate meter) ended →
-      M message state substate meter (rollbackOnError state ended))
-    -- A creation must satisfy `M` when the call of its init code does, after its deposit of code.
-    (create : ∀ {message : Message fork} {state prepared : TransactionState}
-      {substate : Substate} {meter : Meter} {evm after : Evm fork Meter},
-      prepareCreation fork state message.currentTarget = .ok prepared →
-      M message prepared substate meter evm → depositCode fork state evm = .ok after →
-      M message state substate meter after)
-    -- A message that satisfies `M` must end in a frame related to the frame that sends it.
-    (ends : ∀ {caller : Evm fork Meter} {message : Message fork} {ended : Evm fork Meter},
-      ChildRel M caller message ended → R caller ended)
-    (n : Nat) :
-    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
-      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
-      ∀ ended, Evm.processMessage fork message state substate meter held = .ok ended →
-        M message state substate meter ended.val) ∧
-    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
-      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
-      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
-        M message state substate meter ended.val) :=
-  -- The proof instantiates the strong induction on the gas of the message.
-  --
-  -- That induction treats calls and creations together.
-  processMessage_rel (Inv := fun _ => True) rules.refl rules.trans (fun _ _ => trivial)
-    (fun _ _ _ => rules.static (staticStep_exceptionalHalt _ _))
-    (fun _ h => (rules.step h).of_child ends)
-    (fun _ _ => rules.sameContext ⟨rfl, rfl, rfl, rfl⟩)
-    (fun h _ => rules.static (staticStep_runPrecompile h))
-    (fun hentry hrun => call hentry (hrun trivial)) create n
+The transaction must not be a frame transaction, where APPROVE writes the state by EIP-8141. -/
+theorem runFrame [LawfulGasMeter Meter] (rules : StepRules fork R) {bound : Nat}
+    {runChild : MessageRunner fork Meter bound}
+    (runs : RunnerEnsures (fun caller _ child => R caller child) runChild)
+    {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound}
+    (plain : evm.message.txEnv.frame = none)
+    (h : Evm.runFrame (Evm.step fork) (step_decreases fork) bound runChild evm within = .ok after) :
+    R evm after :=
+  rules.runFrame_of_approveOn (Q := (· = none))
+    (fun hq ha => (approveStep_ne_ok_of_plain hq ha).elim) runs plain h
 
 end StepRules
 
@@ -582,7 +842,7 @@ end StepRules
 theorem accessDelegation_code {evm after : Evm fork Meter} {address : Address} {known : Nat}
     {callee : Callee} (h : accessDelegation evm address known = .ok (callee, after))
     {code : ByteArray} (hc : evm.state.getCode (evm.state.getAccount address).codeHash = .ok code)
-    (hnone : (if fork ≥ .pectra then delegatedAddress code else none) = none) :
+    (hnone : (if fork ≥ .pectra then delegatedAddress fork code else none) = none) :
     callee.code = code := by
   unfold accessDelegation at h
   obtain ⟨read, hread, h⟩ := Base.bind_ok_iff.mp h
@@ -594,8 +854,13 @@ theorem accessDelegation_code {evm after : Evm fork Meter} {address : Address} {
   dsimp only at h
   split at h
   · rename_i delegate hdelegate
-    rw [hnone] at hdelegate
-    cases hdelegate
+    by_cases hv : fork ≥ .pectra ∧ (!isProtocolVerifier fork address) = true
+    · simp only [hv] at hdelegate
+      simp only [hv.1, ↓reduceIte] at hnone
+      rw [hnone] at hdelegate
+      cases hdelegate
+    · simp only [hv, ↓reduceIte] at hdelegate
+      cases hdelegate
   · cases h
     rfl
 
@@ -604,7 +869,7 @@ theorem accessDelegation_code {evm after : Evm fork Meter} {address : Address} {
 It is asked only of a code that names no delegate at the fork. -/
 def CallsCode (state : TransactionState) (message : Message fork) : Prop :=
   ∀ code, state.getCode (state.getAccount message.currentTarget).codeHash = .ok code →
-    (if fork ≥ .pectra then delegatedAddress code else none) = none → message.code = code
+    (if fork ≥ .pectra then delegatedAddress fork code else none) = none → message.code = code
 
 omit [GasMeter Meter] in
 /-- A message that runs the code of a frame after a static step runs that of the frame before. -/
@@ -672,7 +937,7 @@ private theorem sends_finishCall {kind : CallKind} {call : CallOperands}
       (evm.state.getAccount call.address).codeHash ≠ State.EMPTY_CODE_HASH)
     (hread : call.address ∈ evm.state.accountReads)
     (hcode : ∀ code, evm.state.getCode (evm.state.getAccount call.address).codeHash = .ok code →
-      (if fork ≥ .pectra then delegatedAddress code else none) = none → callee.code = code)
+      (if fork ≥ .pectra then delegatedAddress fork code else none) = none → callee.code = code)
     (h : finishCall kind call callee subCall newAccount expandBy evm = .ok result) :
     Sends evm result := by
   unfold Evm.finishCall finishCallUsing at h
@@ -680,7 +945,7 @@ private theorem sends_finishCall {kind : CallKind} {call : CallOperands}
   · cases h
   dsimp only at h
   have pre : StaticStep evm (callerFrame evm expandBy) :=
-    ⟨.recordAccountRead _ _, rfl, rfl, rfl, rfl, rfl, rfl, .refl _, rfl⟩
+    ⟨.recordAccountRead _ _, rfl, rfl, rfl, rfl, rfl, rfl, .refl _, rfl, rfl⟩
   split at h
   · obtain ⟨after, -, rfl⟩ := Base.map_ok_iff.mp h
     trivial
@@ -733,6 +998,9 @@ private theorem sends_callStep {kind : CallKind} {evm : Evm fork Meter}
   obtain ⟨⟨call, e1⟩, h1, h⟩ := Base.bind_ok_iff.mp h
   have c1 := (staticStep_popCallOperands h1).1
   dsimp only at h
+  split at h
+  · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+    cases h
   split at h
   · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
     cases h
@@ -835,6 +1103,8 @@ private theorem sends_step {evm : Evm fork Meter} {result : StepResult fork Mete
     split at h
     · cases h
     · split at h
+      · cases h
+      split at h
       · cases hr : ‹Evm fork Meter → Except EvmError (Evm fork Meter)› evm with
         | error => simp [hr, Functor.map, Except.map] at h
         | ok after =>
@@ -857,6 +1127,45 @@ theorem step_eq_child_resume {evm caller : Evm fork Meter} {message : Message fo
       resume = resumeCall fork caller newAccount outputStart outputSize) ∨
     ∃ newAccount address, resume = resumeCreate fork caller newAccount address :=
   (sends_step h).1
+
+/-- A step that sends a message runs a call instruction or a creation on its frame. -/
+theorem step_eq_child_cases {evm caller : Evm fork Meter} {message : Message fork}
+    {resume : Evm fork Meter → Except EvmError (Evm fork Meter)}
+    (h : step fork evm = .ok (.child caller message resume)) :
+    (∃ kind, callStep kind evm = .ok (.child caller message resume)) ∨
+      ∃ create2, createStep create2 evm = .ok (.child caller message resume) := by
+  unfold Evm.step Evm.stepWith at h
+  dsimp (config := { zeta := false }) only [id] at h
+  split at h
+  · dsimp only at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      split at h
+      · obtain ⟨_, -, hc⟩ := Base.map_ok_iff.mp h; cases hc
+      · split at h
+        · rename_i hrun
+          rcases messageInstruction_eq_some hrun with ⟨_, rfl⟩ | ⟨_, rfl⟩
+          · exact .inl ⟨_, h⟩
+          · exact .inr ⟨_, h⟩
+        · cases h
+  · obtain ⟨_, -, hc⟩ := Base.map_ok_iff.mp h; cases hc
+
+/-- A successful step that sends a message keeps the relation.
+
+APPROVE never sends a message, so this holds in a frame transaction too. -/
+theorem FrameStepRules.step_child {R : Evm fork Meter → Evm fork Meter → Prop}
+    (rules : FrameStepRules fork R)
+    {C : Evm fork Meter → Message fork → Evm fork Meter → Prop}
+    (inc : ∀ {caller message child}, C caller message child →
+      R caller (incorporateChild fork caller child)) {evm caller : Evm fork Meter}
+    {message : Message fork} {resume : Evm fork Meter → Except EvmError (Evm fork Meter)}
+    (h : Evm.step fork evm = .ok (.child caller message resume)) :
+    (StepResult.child caller message resume).Keeps R C evm := by
+  rcases step_eq_child_cases h with ⟨_, h⟩ | ⟨_, h⟩
+  · exact rules.callStep inc h
+  · exact rules.createStep inc h
 
 /-- A message that a step sends has the block and the transaction of the frame that sends it. -/
 theorem env_of_step_eq_child {evm caller : Evm fork Meter} {message : Message fork}
@@ -899,6 +1208,8 @@ theorem callStep_target_ne {kind : CallKind} {evm caller : Evm fork Meter}
   rw [Evm.callStep_eq] at h
   obtain ⟨⟨call, e1⟩, -, h⟩ := Base.bind_ok_iff.mp h
   dsimp only at h
+  split at h
+  · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
   split at h
   · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
   obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
@@ -951,6 +1262,17 @@ theorem step_eq_child_currentRead {evm caller : Evm fork Meter} {message : Messa
     message.currentTarget ∈ caller.state.accountReads :=
   (sends_step h).2.2.2.1
 
+/-- A step that sends a message runs code. -/
+theorem code_size_ne_zero_of_step_child {evm caller : Evm fork Meter} {message : Message fork}
+    {resume : Evm fork Meter → Except EvmError (Evm fork Meter)}
+    (h : step fork evm = .ok (.child caller message resume)) : evm.code.size ≠ 0 := by
+  unfold Evm.step Evm.stepWith at h
+  dsimp (config := { zeta := false }) only [id] at h
+  split at h
+  · omega
+  · simp only [stopStep, Functor.map, Except.map, Except.ok.injEq] at h
+    cases h
+
 /-- The frame that resumes after a message has the context of the caller that takes in the child.
 
 So it has the message, the state, the substate and the code of that caller. -/
@@ -968,5 +1290,316 @@ theorem sameContext_of_step_eq_child {evm caller child after : Evm fork Meter}
     cases h
     refine SameContext.trans ?_ ((pushWord_sameContext h1).trans ⟨rfl, rfl, rfl, rfl⟩)
     constructor <;> split <;> rfl
+
+
+namespace FrameStepRules
+
+variable {R : Evm fork Meter → Evm fork Meter → Prop}
+
+/-- Each successful call and creation satisfies a relation of messages.
+
+The transaction must have a frame under `Q`.
+
+The end of each successful SELFDESTRUCT must keep the relation.
+
+The rules for steps do not cover the start of a call or the deposit of code.
+
+So the relation `M` must handle both of them.
+
+A successful APPROVE from a frame under `Q` must keep the relation.
+
+It writes the state, by EIP-8141.
+
+APPROVE is an instruction from Hegotá on, so that case may assume the fork is Hegotá or later. -/
+theorem processMessage_of_incorporateSince [LawfulGasMeter Meter] (rules : FrameStepRules fork R)
+    (selfdestruct : ∀ {evm after : Evm fork Meter} (beneficiary : Address) (refund : Nat),
+      finishSelfdestruct fork beneficiary refund evm = .ok after → R evm after)
+    {Q : Option FrameView → Prop}
+    (approve : ∀ {evm after : Evm fork Meter}, .hegota ≤ fork → Q evm.message.txEnv.frame →
+      approveStep evm = .ok after → R evm after)
+    {M : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
+    -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
+    (call : ∀ {message : Message fork} {state entry : TransactionState}
+      {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
+      -- That frame starts from the state and the substate that the message enters.
+      Entered fork message state substate entry entrySubstate →
+      R (startFrame message entry entrySubstate meter) ended →
+      M message state substate meter (rollbackOnError state ended))
+    -- A creation must satisfy `M` when the call of its init code does, after its deposit of code.
+    (create : ∀ {message : Message fork} {state prepared : TransactionState}
+      {substate : Substate} {meter : Meter} {evm after : Evm fork Meter},
+      prepareCreation fork state message.currentTarget = .ok prepared →
+      M message prepared substate meter evm → depositCode fork state evm = .ok after →
+      M message state substate meter after)
+    -- A caller must be related to itself once it takes in a frame that ends a message under `M`.
+    (ends : ∀ {caller : Evm fork Meter} {message : Message fork} {ended : Evm fork Meter},
+      ChildRel M caller message ended → R caller (incorporateChild fork caller ended))
+    (n : Nat) :
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, Evm.processMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) ∧
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) := by
+  -- The relation of messages holds of each message whose transaction has a frame under `Q`.
+  let M' : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop :=
+    fun message state substate meter ended =>
+      Q message.txEnv.frame → M message state substate meter ended
+  -- The proof instantiates the strong induction on the gas of the message.
+  --
+  -- That induction treats calls and creations together, and keeps the transaction of a frame.
+  refine processMessage_rel (R := fun a b => R a b ∧ b.message.txEnv = a.message.txEnv)
+    (Inv := fun e => Q e.message.txEnv.frame) (M := M')
+    (fun e => ⟨rules.refl e, rfl⟩) (fun hab hbc => ⟨rules.trans hab.1 hbc.1, hbc.2.trans hab.2⟩)
+    (fun ha hr => hr.2 ▸ ha)
+    (fun _ _ _ => ⟨rules.static (staticStep_exceptionalHalt _ _), rfl⟩) ?_
+    (fun _ _ => ⟨rules.sameContext ⟨rfl, rfl, rfl, rfl⟩, rfl⟩)
+    (fun h _ => ⟨rules.static (staticStep_runPrecompile h),
+      by rw [(staticStep_runPrecompile h).message]⟩)
+    (fun hentry hrun hf => call hentry (hrun hf).1) (fun hp hm hd hf => create hp (hm hf) hd) n
+  intro evm result hinv h
+  -- A message that a step sends has the transaction of the frame, so its frame is under `Q`.
+  have sends := sends_step h
+  have r : result.Keeps R (ChildRel M') evm := by
+    rcases rules.step_of_approveSince
+        (C := fun caller message child => Q message.txEnv.frame ∧
+          ChildRel M caller message child)
+        (fun hc => ends hc.2) (fun hfork _ ha => approve hfork hinv ha) h with
+      ⟨-, after, rfl, hsd⟩ | ⟨-, keeps⟩
+    · exact rules.selfdestructStep selfdestruct hsd
+    · cases result with
+      | next after => exact keeps
+      | child caller message resume =>
+        have hframe : Q message.txEnv.frame := by
+          rw [sends.2.2.2.2.2.2.1]
+          exact hinv
+        exact ⟨keeps.1, fun child after hres hc => keeps.2 child after hres ⟨hframe, hc hframe⟩⟩
+  exact StepRules.keeps_txEnv r (StepRules.step_keepsMessage h)
+
+/-- Each successful call and creation satisfies a relation of messages.
+
+The transaction must have a frame under `Q`.
+
+The end of each successful SELFDESTRUCT must keep the relation.
+
+The rules for steps do not cover the start of a call or the deposit of code.
+
+So the relation `M` must handle both of them.
+
+A successful APPROVE from a frame under `Q` must keep the relation.
+
+It writes the state, by EIP-8141. -/
+theorem processMessage_of_incorporate [LawfulGasMeter Meter] (rules : FrameStepRules fork R)
+    (selfdestruct : ∀ {evm after : Evm fork Meter} (beneficiary : Address) (refund : Nat),
+      finishSelfdestruct fork beneficiary refund evm = .ok after → R evm after)
+    {Q : Option FrameView → Prop}
+    (approve : ∀ {evm after : Evm fork Meter}, Q evm.message.txEnv.frame →
+      approveStep evm = .ok after → R evm after)
+    {M : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
+    -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
+    (call : ∀ {message : Message fork} {state entry : TransactionState}
+      {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
+      -- That frame starts from the state and the substate that the message enters.
+      Entered fork message state substate entry entrySubstate →
+      R (startFrame message entry entrySubstate meter) ended →
+      M message state substate meter (rollbackOnError state ended))
+    -- A creation must satisfy `M` when the call of its init code does, after its deposit of code.
+    (create : ∀ {message : Message fork} {state prepared : TransactionState}
+      {substate : Substate} {meter : Meter} {evm after : Evm fork Meter},
+      prepareCreation fork state message.currentTarget = .ok prepared →
+      M message prepared substate meter evm → depositCode fork state evm = .ok after →
+      M message state substate meter after)
+    -- A caller must be related to itself once it takes in a frame that ends a message under `M`.
+    (ends : ∀ {caller : Evm fork Meter} {message : Message fork} {ended : Evm fork Meter},
+      ChildRel M caller message ended → R caller (incorporateChild fork caller ended))
+    (n : Nat) :
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, Evm.processMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) ∧
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) :=
+  rules.processMessage_of_incorporateSince selfdestruct (fun _ hq ha => approve hq ha) call create
+    ends n
+
+end FrameStepRules
+
+namespace StepRules
+
+variable {R : Evm fork Meter → Evm fork Meter → Prop}
+
+/-- Each successful call and creation satisfies a relation of messages.
+
+The transaction must have a frame under `Q`.
+
+The rules for steps do not cover the start of a call or the deposit of code.
+
+So the relation `M` must handle both of them.
+
+A successful APPROVE from a frame under `Q` must keep the relation.
+
+It writes the state, by EIP-8141.
+
+APPROVE is an instruction from Hegotá on, so that case may assume the fork is Hegotá or later. -/
+theorem processMessage_of_approveSinceOn [LawfulGasMeter Meter] (rules : StepRules fork R)
+    {Q : Option FrameView → Prop}
+    (approve : ∀ {evm after : Evm fork Meter}, .hegota ≤ fork → Q evm.message.txEnv.frame →
+      approveStep evm = .ok after → R evm after)
+    {M : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
+    -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
+    (call : ∀ {message : Message fork} {state entry : TransactionState}
+      {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
+      -- That frame starts from the state and the substate that the message enters.
+      Entered fork message state substate entry entrySubstate →
+      R (startFrame message entry entrySubstate meter) ended →
+      M message state substate meter (rollbackOnError state ended))
+    -- A creation must satisfy `M` when the call of its init code does, after its deposit of code.
+    (create : ∀ {message : Message fork} {state prepared : TransactionState}
+      {substate : Substate} {meter : Meter} {evm after : Evm fork Meter},
+      prepareCreation fork state message.currentTarget = .ok prepared →
+      M message prepared substate meter evm → depositCode fork state evm = .ok after →
+      M message state substate meter after)
+    -- A message that satisfies `M` must end in a frame related to the frame that sends it.
+    (ends : ∀ {caller : Evm fork Meter} {message : Message fork} {ended : Evm fork Meter},
+      ChildRel M caller message ended → R caller ended)
+    (n : Nat) :
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, Evm.processMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) ∧
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) :=
+  rules.toFrameStepRules.processMessage_of_incorporateSince rules.selfdestruct approve call create
+    (fun hc => rules.incorporate (ends hc)) n
+
+/-- Each successful call and creation satisfies a relation of messages.
+
+The transaction must have a frame under `Q`.
+
+The rules for steps do not cover the start of a call or the deposit of code.
+
+So the relation `M` must handle both of them.
+
+A successful APPROVE from a frame under `Q` must keep the relation.
+
+It writes the state, by EIP-8141. -/
+theorem processMessage_of_approveOn [LawfulGasMeter Meter] (rules : StepRules fork R)
+    {Q : Option FrameView → Prop}
+    (approve : ∀ {evm after : Evm fork Meter}, Q evm.message.txEnv.frame →
+      approveStep evm = .ok after → R evm after)
+    {M : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
+    -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
+    (call : ∀ {message : Message fork} {state entry : TransactionState}
+      {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
+      -- That frame starts from the state and the substate that the message enters.
+      Entered fork message state substate entry entrySubstate →
+      R (startFrame message entry entrySubstate meter) ended →
+      M message state substate meter (rollbackOnError state ended))
+    -- A creation must satisfy `M` when the call of its init code does, after its deposit of code.
+    (create : ∀ {message : Message fork} {state prepared : TransactionState}
+      {substate : Substate} {meter : Meter} {evm after : Evm fork Meter},
+      prepareCreation fork state message.currentTarget = .ok prepared →
+      M message prepared substate meter evm → depositCode fork state evm = .ok after →
+      M message state substate meter after)
+    -- A message that satisfies `M` must end in a frame related to the frame that sends it.
+    (ends : ∀ {caller : Evm fork Meter} {message : Message fork} {ended : Evm fork Meter},
+      ChildRel M caller message ended → R caller ended)
+    (n : Nat) :
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, Evm.processMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) ∧
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        Q message.txEnv.frame → M message state substate meter ended.val) :=
+  rules.processMessage_of_approveSinceOn (fun _ hq ha => approve hq ha) call create ends n
+
+/-- Every successful call and creation satisfies a relation of messages.
+
+The rules for steps do not cover the start of a call or the deposit of code.
+
+So the relation `M` must handle both of them.
+
+A successful APPROVE must keep the relation: it writes the state, by EIP-8141. -/
+theorem processMessage_of_approve [LawfulGasMeter Meter] (rules : StepRules fork R)
+    (approve : ∀ {evm after : Evm fork Meter}, approveStep evm = .ok after → R evm after)
+    {M : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
+    -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
+    (call : ∀ {message : Message fork} {state entry : TransactionState}
+      {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
+      -- That frame starts from the state and the substate that the message enters.
+      Entered fork message state substate entry entrySubstate →
+      R (startFrame message entry entrySubstate meter) ended →
+      M message state substate meter (rollbackOnError state ended))
+    -- A creation must satisfy `M` when the call of its init code does, after its deposit of code.
+    (create : ∀ {message : Message fork} {state prepared : TransactionState}
+      {substate : Substate} {meter : Meter} {evm after : Evm fork Meter},
+      prepareCreation fork state message.currentTarget = .ok prepared →
+      M message prepared substate meter evm → depositCode fork state evm = .ok after →
+      M message state substate meter after)
+    -- A message that satisfies `M` must end in a frame related to the frame that sends it.
+    (ends : ∀ {caller : Evm fork Meter} {message : Message fork} {ended : Evm fork Meter},
+      ChildRel M caller message ended → R caller ended)
+    (n : Nat) :
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, Evm.processMessage fork message state substate meter held = .ok ended →
+        M message state substate meter ended.val) ∧
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        M message state substate meter ended.val) :=
+  have both := rules.processMessage_of_approveOn (Q := fun _ => True) (fun _ ha => approve ha)
+    call create ends n
+  ⟨fun message state substate meter held hn ended h =>
+      both.1 message state substate meter held hn ended h trivial,
+    fun message state substate meter held hn ended h =>
+      both.2 message state substate meter held hn ended h trivial⟩
+
+/-- Each successful call and creation of no frame transaction satisfies a relation of messages.
+
+The rules for steps do not cover the start of a call or the deposit of code.
+
+So the relation `M` must handle both of them.
+
+APPROVE writes the state in a frame transaction, by EIP-8141, so those are left out. -/
+theorem processMessage [LawfulGasMeter Meter] (rules : StepRules fork R)
+    {M : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
+    -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
+    (call : ∀ {message : Message fork} {state entry : TransactionState}
+      {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
+      -- That frame starts from the state and the substate that the message enters.
+      Entered fork message state substate entry entrySubstate →
+      R (startFrame message entry entrySubstate meter) ended →
+      M message state substate meter (rollbackOnError state ended))
+    -- A creation must satisfy `M` when the call of its init code does, after its deposit of code.
+    (create : ∀ {message : Message fork} {state prepared : TransactionState}
+      {substate : Substate} {meter : Meter} {evm after : Evm fork Meter},
+      prepareCreation fork state message.currentTarget = .ok prepared →
+      M message prepared substate meter evm → depositCode fork state evm = .ok after →
+      M message state substate meter after)
+    -- A message that satisfies `M` must end in a frame related to the frame that sends it.
+    (ends : ∀ {caller : Evm fork Meter} {message : Message fork} {ended : Evm fork Meter},
+      ChildRel M caller message ended → R caller ended)
+    (n : Nat) :
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, Evm.processMessage fork message state substate meter held = .ok ended →
+        message.txEnv.frame = none → M message state substate meter ended.val) ∧
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        message.txEnv.frame = none → M message state substate meter ended.val) :=
+  rules.processMessage_of_approveOn (Q := (· = none))
+    (fun hq ha => (approveStep_ne_ok_of_plain hq ha).elim) call create ends n
+
+end StepRules
 
 end EthLib.Execution.Evm

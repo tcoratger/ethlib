@@ -63,6 +63,8 @@ private theorem depth_callStep {kind : CallKind} {evm caller : Evm fork Meter}
   dsimp only at h
   split at h
   · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
+  split at h
+  · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
   obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
   rcases keepReads_eq_ok h with h | ⟨_, hc⟩
   · obtain ⟨⟨callee, e4⟩, -, h⟩ := Base.bind_ok_iff.mp h
@@ -143,6 +145,8 @@ theorem depth_le_of_step_eq_child {evm caller : Evm fork Meter} {message : Messa
     split at h
     · cases h
     · split at h
+      · cases h
+      split at h
       · obtain ⟨_, -, hc⟩ := Base.map_ok_iff.mp h
         cases hc
       · split at h
@@ -222,14 +226,14 @@ private theorem process_inv (Q : Message fork → Prop) (inv : σ → Prop)
       launched.2).2⟩)
     (fun {evm after} g running hs => by
       -- The next frame keeps the message, aligned memory and no more potential.
-      have kept : after.message = evm.message := (stepRules_messageCode.step hs).1
+      have kept : after.message = evm.message := (StepRules.step_keepsMessageCode hs).1
       have k := potentialKept_step running hs g.2.1
       exact ⟨kept ▸ g.1, k.1, kept ▸ Nat.le_trans k.2 g.2.2⟩)
     (fun {evm caller message resume child after} g running hs ended hres => by
       -- The caller resumes with its own message, within its gas once the child ends within its own.
       have kept : after.message = evm.message := by
         rw [(sameContext_of_step_eq_child hs hres).message, message_incorporateChild]
-        exact (stepRules_messageCode.step hs).1.1
+        exact (StepRules.step_keepsMessageCode hs).1.1
       have k := (potentialKept_step running hs).2 child after hres ended g.2.1
       exact ⟨kept ▸ g.1, k.1, kept ▸ Nat.le_trans k.2 g.2.2⟩)
     (fun g _ hs _ => ⟨closed _ _ _ _ g.1 g.2.2 hs, Nat.le_of_eq (LawfulGasMeter.gasHeld_start _ _)⟩)

@@ -80,8 +80,10 @@ theorem staticStep_payCall {kind : CallKind} {call : CallOperands}
   · exact StaticStep.of_sameContext (chargeGas_sameContext h1)
 
 /-- No delegation indicator is empty, so the empty code delegates nowhere. -/
-theorem delegatedAddress_empty : delegatedAddress ByteArray.empty = none := by
-  simp [delegatedAddress, isValidDelegation, DELEGATION_SIZE]
+theorem delegatedAddress_empty {fork : EthLib.Base.Fork} :
+    delegatedAddress fork ByteArray.empty = none := by
+  simp [delegatedAddress, isDelegation, isValidDelegation, isEcdsaDisabledDelegation,
+    DELEGATION_SIZE]
 
 /-- A callee that holds code comes from an account whose code hash is not the empty one.
 
@@ -112,7 +114,7 @@ theorem accessDelegation_codeHash_ne {evm after : Evm fork Meter} {address : Add
 theorem staticStep_skipCall {evm after : Evm fork Meter} {gas reservoir : Nat}
     (h : skipCall evm gas reservoir = .ok after) : StaticStep evm after := by
   obtain ⟨stack, -, rfl⟩ := skipCall_eq_ok h
-  exact ⟨.refl _, rfl, rfl, rfl, rfl, rfl, rfl, .refl _, rfl⟩
+  exact ⟨.refl _, rfl, rfl, rfl, rfl, rfl, rfl, .refl _, rfl, rfl⟩
 
 /-- The caller that takes in a child has the state of the child. -/
 theorem state_incorporateChild (caller child : Evm fork Meter) :

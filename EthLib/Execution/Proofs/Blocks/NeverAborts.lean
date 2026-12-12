@@ -14,7 +14,11 @@ The transition fails in three ways: the block is invalid, the run aborts, or the
 
 An error of the state is a missing account, a missing code, a short balance or an overflow.
 
-Five hypotheses exclude every abort and every error of the state.
+Four hypotheses exclude every abort and every error of the state.
+
+From the provisional fork, a fifth one asks for the nonce manager of EIP-8250.
+
+It applies when a frame transaction has nonce keys.
 
 One of them bounds every nonce by `2^64 - 1`, as [EIP-2681][e2681] does.
 
@@ -31,12 +35,21 @@ open EthLib.Execution.Transactions (Transaction)
 
 variable {fork : Fork}
 
-/-- Before Hegotá, the transition of a block fails only with an error that makes it invalid.
+/-- A block fails only with an error that makes it invalid, on a state that holds what it needs.
 
 A root or a parent with a field of `2^64` bytes or more also counts as an invalid block. -/
 theorem stateTransition_eq_error_invalid {chain : BlockChain} {block : Block fork Transaction}
-    -- The fork is before Hegotá, whose rules are not yet specified.
-    {checkSeal : Bool} {e : BlockError} (before : fork < .hegota)
+    {checkSeal : Bool} {e : BlockError}
+    -- From the provisional fork, a frame transaction with nonce keys needs the nonce manager.
+    --
+    -- Without it, its approval writes a slot of an account that does not exist, and aborts.
+    (nonceManager : .provisional ≤ fork →
+      (∃ frame, .frame frame ∈ block.transactions ∧ frame.nonceKeys ≠ []) →
+      NonceManagerReady ⟨chain.state, ∅, ∅, ∅, ∅⟩)
+    -- From Hegotá, no indicator of EIP-7851 has the hash of the empty code.
+    --
+    -- It is an assumption on Keccak-256, which fails only for an explicit collision.
+    (nonempty : .hegota ≤ fork → Transactions.IndicatorsNotEmpty)
     -- Every nonce of the state is at most `2^64 - 1`, by EIP-2681.
     --
     -- The state holds the code of every account.
@@ -44,7 +57,8 @@ theorem stateTransition_eq_error_invalid {chain : BlockChain} {block : Block for
     -- The supply plus the ether that the block creates leaves room for every credit.
     (room : SupplyRoom fork (chain.state.supply + createdWei block))
     -- The numbers of the header that an instruction pushes as words are below `2^256`.
-    (hwords : ∀ hashes, (blockEnvironment chain.config hashes block.header).WordsFit)
+    (hwords : ∀ hashes, (blockEnvironment chain.config hashes block.header
+        chain.parentFork none chain.verifiers).WordsFit)
     (h : stateTransition chain block checkSeal = .error e) :
     -- The transition neither aborts nor fails with an error of the state.
     (∀ error, e ≠ .aborted error) ∧ (∀ error, e ≠ .state error) ∧
@@ -58,8 +72,8 @@ theorem stateTransition_eq_error_invalid {chain : BlockChain} {block : Block for
     intro error
     cases error with
     | noAccount a =>
-      exact stateTransition_ne_noAccount chain block checkSeal a |>.imp (· ∘ (· ▸ h))
-        (· ∘ (· ▸ h))
+      exact stateTransition_ne_noAccount chain block nonceManager nonempty checkSeal a |>.imp
+        (· ∘ (· ▸ h)) (· ∘ (· ▸ h))
     | missingCode c =>
       exact stateTransition_ne_missingCode chain block checkSeal available c |>.imp
         (· ∘ (· ▸ h)) (· ∘ (· ▸ h))
@@ -73,12 +87,12 @@ theorem stateTransition_eq_error_invalid {chain : BlockChain} {block : Block for
     fun index codeHash he => ?_⟩
   -- Under the hypotheses, an abort can only be an error of the state, which cannot occur.
   · subst he
-    obtain ⟨s, rfl⟩ := stateTransition_aborted before hfit hwords h
+    obtain ⟨s, rfl⟩ := stateTransition_aborted hfit hwords h
     exact (noState s).1 rfl
   · subst he
     exact stateTransition_systemCallFailed h
   · subst he
-    exact stateTransition_ne_invalidTransaction_missingCode chain block checkSeal available index
-      codeHash h
+    exact stateTransition_ne_invalidTransaction_missingCode chain block checkSeal
+      available index codeHash h
 
 end EthLib.Execution.Blocks

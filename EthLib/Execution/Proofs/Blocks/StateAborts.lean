@@ -74,8 +74,14 @@ private theorem systemCall_join_eq_error {env : BlockEnvironment fork} {body : B
 
 /-- The system calls at the start of a block abort only with an error of the state. -/
 private theorem startSystemCalls_eq_error {env : BlockEnvironment fork} {parentHash : Hash32}
-    {body : BodyState} {e : EvmError} (hfit : body.block.NoncesFit) (hwords : env.WordsFit)
-    (h : startSystemCalls env parentHash body = .error e) : ∃ error, e = .state error := by
+    {body0 : BodyState} {e : EvmError} (hfit0 : body0.block.NoncesFit) (hwords : env.WordsFit)
+    (h : startSystemCalls env parentHash body0 = .error e) : ∃ error, e = .state error := by
+  rw [startSystemCalls_unfold] at h
+  -- The nonces of EIP-8253 fail only with an error of the state.
+  rcases Base.bind_eq_error h with h | ⟨body, hBump, h⟩
+  · obtain ⟨error, -, rfl⟩ := mapError_eq_error h
+    exact ⟨error, rfl⟩
+  have hfit : body.block.NoncesFit := bumpBody_noncesFit hfit0 (mapError_ok_iff.mp hBump)
   have second : ∀ mid : BodyState, mid.block.NoncesFit →
       (if Fork.pectra ≤ fork then do
         let out ← systemCall env mid.block HISTORY_STORAGE_ADDRESS ⟨parentHash.toArray⟩
@@ -85,7 +91,6 @@ private theorem startSystemCalls_eq_error {env : BlockEnvironment fork} {parentH
     split at h
     · exact systemCall_join_eq_error fit hwords h
     · cases h
-  rw [startSystemCalls_unfold] at h
   dsimp only at h
   split at h
   · rcases Base.bind_eq_error h with h | ⟨out, hout, h⟩
@@ -103,11 +108,11 @@ private theorem startSystemCalls_eq_error {env : BlockEnvironment fork} {parentH
 
 /-! ## The body of a block -/
 
-/-- Before Hegotá, the leaves of a block body within the bound abort only with errors of the state.
+/-- The leaves of a block body within the bound abort only with errors of the state.
 
 The numbers that the block pushes as words must fit them. -/
 private theorem leaves (config : ChainConfig) (env : BlockEnvironment fork)
-    (block : Block fork Transaction) (before : fork < .hegota) (hwords : env.WordsFit) :
+    (block : Block fork Transaction) (hwords : env.WordsFit) :
     -- Each step of the body keeps the bound, so each of them runs on a block state within it.
     BodyLeaves config env block StateAbort BlockState.NoncesFit BlockState.NoncesFit
       (fun _ => True) where
@@ -118,8 +123,9 @@ private theorem leaves (config : ChainConfig) (env : BlockEnvironment fork)
   start_inv _ _ fit h := startSystemCalls_noncesFit fit h
   inclusion _ _ _ _ _ _ _ h := by cases h
   -- A transaction on a block state within the bound aborts only with an error of the state.
+  frameRejected _ _ h := by cases h
   process _ _ _ fit included _ h :=
-    stateAbort_aborted (Transactions.processTransaction_eq_error before fit hwords included h)
+    stateAbort_aborted (Transactions.processTransaction_eq_error fit hwords included h)
   transaction_inv _ _ _ _ fit h := applyTransaction_noncesFit fit h
   join _ _ _ _ _ _ h := by cases h
   withdraw _ _ _ _ _ _ h := by cases h
@@ -138,36 +144,51 @@ private theorem leaves (config : ChainConfig) (env : BlockEnvironment fork)
     BodyState.noncesFit_join joined (systemCall_noncesFit fit called)
   rewards _ _ _ _ _ h := by cases h
 
+/-- The frame transactions of a block body within the bound abort only with errors of the state.
+
+The numbers that the block pushes as words must fit them. -/
+private theorem frameLeaves (env : BlockEnvironment fork) (block : Block fork Transaction)
+    (hwords : env.WordsFit) :
+    FrameLeaves env block StateAbort BlockState.NoncesFit (fun _ => True) where
+  inclusion _ _ _ _ _ _ _ _ _ h := by cases h
+  invalid _ _ _ _ _ _ _ _ _ _ _ h := by cases h
+  aborted _ _ _ _ _ fit hcheck _ he :=
+    stateAbort_aborted (Transactions.processFrameTransaction_eq_error fit hwords hcheck he)
+  out _ _ _ _ _ _ _ _ _ := trivial
+  inv _ _ _ _ _ _ fit h := applyFrameTransaction_noncesFit fit h
+
 /-! ## The body and the transition -/
 
-/-- Before Hegotá, the body of a block aborts only with an error of the state.
+/-- The body of a block aborts only with an error of the state.
 
 Every nonce of the block state that it starts from must be at most `2^64 - 1`.
 
 The numbers that the block pushes as words must fit them. -/
 theorem applyBody_aborted {config : ChainConfig} {env : BlockEnvironment fork}
-    {block : Block fork Transaction} {start : BlockState} {e : EvmError} (before : fork < .hegota)
+    {block : Block fork Transaction} {start : BlockState} {e : EvmError}
     (hfit : start.NoncesFit) (hwords : env.WordsFit)
     (h : applyBody config env block start = .error (.aborted e)) :
     ∃ error, e = .state error :=
-  (leaves config env block before hwords).errorsMeet_applyBody hfit _ h e rfl
+  (leaves config env block hwords).errorsMeet_applyBody
+    (frameLeaves env block hwords) hfit _ h e rfl
 
-/-- Before Hegotá, the transition of a block aborts only with an error of the state.
+/-- The transition of a block aborts only with an error of the state.
 
 Every nonce of the state before the block must be at most `2^64 - 1`.
 
 The numbers of the header that the block pushes as words must fit them. -/
 theorem stateTransition_aborted {chain : BlockChain} {block : Block fork Transaction}
     -- Every nonce of the state before the block is at most `2^64 - 1`, the bound of EIP-2681.
-    {checkSeal : Bool} {e : EvmError} (before : fork < .hegota) (hfit : chain.state.NoncesFit)
-    (hwords : ∀ hashes, (blockEnvironment chain.config hashes block.header).WordsFit)
+    {checkSeal : Bool} {e : EvmError}
+    (hfit : chain.state.NoncesFit)
+    (hwords : ∀ hashes, (blockEnvironment chain.config hashes block.header
+        chain.parentFork none chain.verifiers).WordsFit)
     (h : stateTransition chain block checkSeal = .error (.aborted e)) :
     ∃ error, e = .state error := by
   have meets : ErrorsMeet StateAbort (stateTransition chain block checkSeal) :=
     errorsMeet_stateTransition (fun _ ha _ x hx => absurd hx (ha x))
-      -- From Hegotá on, a block also aborts because its fork is not yet specified.
-      (fun hle => absurd hle (Nat.not_le_of_lt before))
-      fun hashes => (leaves _ _ _ before (hwords hashes)).errorsMeet_applyBody
+      fun hashes => (leaves _ _ _ (hwords hashes)).errorsMeet_applyBody
+        (frameLeaves _ _ (hwords hashes))
         ((State.BlockState.noncesFit_ofState_iff _).mpr hfit)
   exact meets _ h e rfl
 

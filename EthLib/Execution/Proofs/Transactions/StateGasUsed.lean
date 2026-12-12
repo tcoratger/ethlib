@@ -2,6 +2,7 @@ module
 
 public import EthLib.Execution.Proofs.Evm.Call.SlotSurplusRun
 public import EthLib.Execution.Proofs.Transactions.StateGas
+public import EthLib.Execution.Proofs.Transactions.StorageAt
 
 /-!
 # Proofs: the gas left of a transaction from Glamsterdam is at most its gas limit
@@ -167,6 +168,80 @@ private theorem prepareFirstFrame_slots {Meter : Type} [GasMeter Meter] {chainId
       · obtain rfl : target = t := Option.some.inj ht
         exact hheld hsz
 
+/-- An authorization that sets the code of its authority keeps each nonce or code.
+
+The authority ends with a positive nonce, whatever code it held. -/
+private theorem hasNonceOrCode_delegate {state state' : TransactionState} {authority : Address}
+    {auth : Authorization} {refund : Nat}
+    (h : delegate fork state authority auth = .ok (state', refund)) (other : Address)
+    (hnc : HasNonceOrCode state other) : HasNonceOrCode state' other := by
+  obtain ⟨coded, hcode, h⟩ := bind_ok_iff.mp h
+  obtain ⟨bumped, hnonce, h⟩ := bind_ok_iff.mp h
+  cases h
+  by_cases hne : other = authority
+  · subst hne
+    obtain ⟨hself, -⟩ := TransactionState.getAccount_incrementNonce hnonce
+    left
+    rw [hself]
+    exact Nat.succ_le_of_lt (Nat.succ_pos _)
+  · obtain ⟨-, hother⟩ := TransactionState.getAccount_setCode hcode
+    exact (keepsNonceOrCode_incrementNonce hnonce).2 other
+      ((HasNonceOrCode.congr (by unfold TransactionState.getAccount; rw [hother other hne])).mpr
+        hnc)
+
+/-- One authorization keeps each nonce or code. -/
+private theorem hasNonceOrCode_applyAuthorization {Meter : Type} [GasMeter Meter] {chainId : Nat}
+    {done done' : Delegations Meter} {auth : Authorization}
+    (h : applyAuthorization fork chainId done auth = .ok done') (other : Address)
+    (hnc : HasNonceOrCode done.state other) : HasNonceOrCode done'.state other := by
+  rcases applyAuthorization_cases h with rfl | ⟨authority, -, -, ⟨-, rfl⟩ |
+    ⟨-, paid, state, refund, hpay, hdelegate, rfl⟩⟩
+  · exact hnc
+  · exact ((SameWrites.recordAccountRead _ _).keepsNonceOrCode rfl).2 other hnc
+  · obtain ⟨hstate, -, -⟩ := state_payAuthorization hpay
+    rw [hstate] at hdelegate
+    exact hasNonceOrCode_delegate hdelegate other
+      (((SameWrites.recordAccountRead _ _).keepsNonceOrCode rfl).2 other hnc)
+
+/-- A list of authorizations keeps each nonce or code. -/
+private theorem hasNonceOrCode_foldlM_applyAuthorization {Meter : Type} [GasMeter Meter]
+    {chainId : Nat} :
+    ∀ {auths : List Authorization} {start done : Delegations Meter},
+      auths.foldlM (applyAuthorization fork chainId) start = .ok done →
+      ∀ other, HasNonceOrCode start.state other → HasNonceOrCode done.state other :=
+  fun {_ _ _} => foldlM_ok_rel (fun a b : Delegations Meter =>
+      ∀ other, HasNonceOrCode a.state other → HasNonceOrCode b.state other)
+    (fun _ _ h => h) (fun one two other h => two other (one other h))
+    (fun _ _ _ h other hnc => hasNonceOrCode_applyAuthorization h other hnc)
+
+/-- The first frame of a message keeps each nonce or code. -/
+theorem hasNonceOrCode_prepareFirstFrame {Meter : Type} [GasMeter Meter]
+    {chainId : Nat} {message : Message fork} {state : TransactionState} {substate : Substate}
+    {auths : List Authorization} {paid : Std.ExtTreeSet Address} {first : FirstFrame fork Meter}
+    (h : prepareFirstFrame (Meter := Meter) chainId message state substate auths paid =
+      .ok first) (other : Address) (hnc : HasNonceOrCode state other) :
+    HasNonceOrCode first.state other := by
+  cases htgt : message.target with
+  | none =>
+    obtain ⟨_, rfl⟩ := prepareFirstFrame_create_steps htgt h
+    exact ((SameWrites.recordAccountRead _ _).keepsNonceOrCode rfl).2 other hnc
+  | some target =>
+    obtain ⟨done, hdone, s1, _, code, hs1, -, hread, hframe⟩ :=
+      prepareFirstFrame_call_eq_ok htgt h
+    have hdone' := hasNonceOrCode_foldlM_applyAuthorization
+      (start := ⟨state, _, 0, _, paid, ∅⟩) hdone other hnc
+    have h1 : HasNonceOrCode s1 other := by
+      rw [hs1]
+      split
+      · exact ((SameWrites.recordAccountRead _ _).keepsNonceOrCode rfl).2 other hdone'
+      · exact hdone'
+    have h2 : HasNonceOrCode (s1.recordAccountRead target) other :=
+      ((SameWrites.recordAccountRead _ _).keepsNonceOrCode rfl).2 other h1
+    rcases hframe with ⟨-, rfl⟩ | ⟨delegate, _, _, -, -, -, rfl⟩
+    · exact h2
+    · exact (((SameWrites.recordAccountRead (s1.recordAccountRead target) delegate)
+        |>.keepsNonceOrCode rfl).2 other h2 :)
+
 /-! ## The net state gas of the message -/
 
 /-- From Glamsterdam, the message of a transaction uses a net state gas of at least zero.
@@ -210,6 +285,10 @@ theorem processMessageCall_stateGasUsed_nonneg
   have hzero : (nonceOrCodeFreshSlots first.state).card = 0 := by
     rw [hfresh, Finset.subset_empty] at hslots
     simp [nonceOrCodeFreshSlots, nonceOrCodeSlots, hslots]
+  -- So it has no stuck slot either.
+  have hstuck : (stuckFreshSlots fork first.message.txEnv first.message.currentTarget
+      first.state).card = 0 :=
+    Nat.le_zero.mp (hzero ▸ Finset.card_le_card (stuckFreshSlots_subset _ _ _))
   -- A frame that pays for its slots from that meter then uses a net state gas of at least 0.
   have finish : ∀ (evm : Evm fork StateGasMeter) (refund : Nat) touched,
       MessagePays first.message first.state first.substate first.meter evm →
@@ -219,9 +298,14 @@ theorem processMessageCall_stateGasUsed_nonneg
     have hs : (CallOutput.ofFrame evm refund touched).stateGasUsed =
         StateGasMeter.stateGasUsed evm.gas := stateGasUsed_ofFrame evm refund touched
     rw [hs]
-    rw [hzero] at hpays
+    rw [hzero, hstuck] at hpays
+    -- The stuck slots at the end are some of its fresh slots.
+    have hle := Finset.card_le_card (stuckFreshSlots_subset first.message.txEnv
+      first.message.currentTarget evm.state)
     have hcount : (0 : Int) ≤ GasCosts.STORAGE_SET_STATE_GAS *
-        (((nonceOrCodeFreshSlots evm.state).card : Int) - ((0 : Nat) : Int)) :=
+        ((((nonceOrCodeFreshSlots evm.state).card : Int) -
+            (stuckFreshSlots fork first.message.txEnv first.message.currentTarget
+              evm.state).card) - (((0 : Nat) : Int) - ((0 : Nat) : Int))) :=
       Int.mul_nonneg (Int.natCast_nonneg _) (by omega)
     omega
   -- Its run pays state gas for each slot that it makes fresh.
@@ -263,7 +347,8 @@ theorem processTransaction_gasLeft_le_of_glamsterdam {env : BlockEnvironment for
           ((State.TransactionState.ofBlock block).getAccount included.sender).nonce tx =
         .ok target ∧
       buyGas env (State.TransactionState.ofBlock block) included.sender tx = .ok bought ∧
-      transactionMessage env ⟨included.sender, included.gasPrice, fun _ => tx.blobHashes, some⟩
+      transactionMessage env
+          ⟨included.sender, included.gasPrice, fun _ => tx.blobHashes, some, none⟩
           included.sender target gas.execution tx = .ok message ∧
       processMessageCall (Meter := StateGasMeter) env.chainId.toNat
           { message with reservoir := gas.reservoir } bought
@@ -271,7 +356,7 @@ theorem processTransaction_gasLeft_le_of_glamsterdam {env : BlockEnvironment for
           (paidWrites included.sender target tx) = .ok output ∧
       output.gasLeft + output.reservoir ≤ tx.gas.toNat - included.intrinsicGas := by
   obtain ⟨target, bought, message, output, hTarget, hBought, hMessage, hOutput, -, -⟩ :=
-    processTransaction_gasUsed_of_glamsterdam hGlam (processTransaction_lt_hegota h) h
+    processTransaction_gasUsed_of_glamsterdam hGlam h
   refine ⟨target, bought, message, output, hTarget, hBought, hMessage, hOutput, ?_⟩
   -- The paid state has no fresh slot, since buying gas writes no word of the storage.
   have hfresh : bought.freshSlots = ∅ := by
@@ -290,8 +375,7 @@ theorem processTransaction_gasLeft_le_of_glamsterdam {env : BlockEnvironment for
     unfold messageTarget at hTarget
     rw [ht] at hTarget
     exact Except.ok.inj hTarget
-  have hnonneg := processMessageCall_stateGasUsed_nonneg hGlam hfresh hrecipient
-    hOutput
+  have hnonneg := processMessageCall_stateGasUsed_nonneg hGlam hfresh hrecipient hOutput
   -- The run leaves at most what it is given, the gas limit less the intrinsic gas.
   have hsum := allocateGas_add fork tx included.intrinsicGas
   have hmg := gas_transactionMessage hMessage

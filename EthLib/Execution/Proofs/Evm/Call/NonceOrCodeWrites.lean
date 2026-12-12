@@ -190,6 +190,38 @@ theorem keepsNonceOrCode_incrementNonce {tx tx' : TransactionState} {address : A
   · exact (HasNonceOrCode.congr (by unfold TransactionState.getAccount; rw [hother other hne])).mpr
       hnc
 
+/-- An adoption of a nonempty code hash, or at an account with a nonce, keeps each nonce or code.
+
+It changes only the code hash of its account, which keeps its nonce. -/
+theorem keepsNonceOrCode_adoptCode_of {tx : TransactionState} {address : Address}
+    {codeHash : EthLib.Base.Hash32}
+    (h : codeHash ≠ EMPTY_CODE_HASH ∨ 1 ≤ (tx.getAccount address).nonce) :
+    KeepsNonceOrCode tx (tx.adoptCode address codeHash) := by
+  refine ⟨nonceLe_adoptCode tx address codeHash, fun other hnc => ?_⟩
+  by_cases ho : other = address
+  · subst ho
+    unfold HasNonceOrCode TransactionState.getAccount at hnc ⊢
+    unfold TransactionState.getAccount at h
+    rw [TransactionState.getAccountOptional_adoptCode_self]
+    cases hacc : tx.getAccountOptional other with
+    | none =>
+      rw [hacc] at hnc
+      exact hnc
+    | some account =>
+      rw [hacc] at h
+      rcases h with hne | hn
+      · exact .inr hne
+      · exact .inl hn
+  · unfold HasNonceOrCode TransactionState.getAccount
+    rw [TransactionState.getAccountOptional_adoptCode_of_ne tx codeHash ho]
+    exact hnc
+
+/-- An adoption of a code hash that is not empty lowers no nonce and keeps each nonce or code. -/
+theorem keepsNonceOrCode_adoptCode {tx : TransactionState} {address : Address}
+    {codeHash : EthLib.Base.Hash32} (hne : codeHash ≠ EMPTY_CODE_HASH) :
+    KeepsNonceOrCode tx (tx.adoptCode address codeHash) :=
+  keepsNonceOrCode_adoptCode_of (.inl hne)
+
 /-- New code at an account with a nonce keeps each nonce or code. -/
 theorem keepsNonceOrCode_setCode {tx tx' : TransactionState} {address : Address}
     -- A creation from Spurious Dragon meets the nonce hypothesis.
@@ -221,6 +253,20 @@ theorem keepsNonceOrCode_setCode_of_not_hasNonceOrCode {tx tx' : TransactionStat
   · subst hne
     exact absurd hnc hplain
   · exact (HasNonceOrCode.congr (by unfold TransactionState.getAccount; rw [hother other hne])).mpr
+      hnc
+
+/-- New code whose hash is not that of the empty code keeps each nonce or code.
+
+The account of the write then has code, and every other account stays. -/
+theorem keepsNonceOrCode_setCode_of_ne_empty {tx tx' : TransactionState} {address : Address}
+    {code : ByteArray} (hne : Cryptography.Hash.Keccak.keccak256 code ≠ EMPTY_CODE_HASH)
+    (h : tx.setCode fork address code = .ok tx') : KeepsNonceOrCode tx tx' := by
+  obtain ⟨hself, hother⟩ := TransactionState.getAccount_setCode h
+  refine ⟨nonceLe_setCode h, fun other hnc => ?_⟩
+  by_cases heq : other = address
+  · subst heq
+    exact .inr (by rw [hself]; exact hne)
+  · exact (HasNonceOrCode.congr (by unfold TransactionState.getAccount; rw [hother other heq])).mpr
       hnc
 
 /-! ## The writes of a message -/

@@ -38,8 +38,8 @@ No write removes an account from that set, so a frame keeps its marks until it e
 theorem stepRules_toDeleteLe : StepRules fork (ToDeleteLe (fork := fork) (Meter := Meter)) where
   trans hab hbc x hx := hbc x (hab x hx)
   static h x hx := h.toDelete ▸ hx
-  sstore _ _ _ _ _ _ hx := hx
-  tstore _ _ _ _ _ hx := hx
+  sstore _ _ _ _ _ _ _ hx := hx
+  tstore _ _ _ _ hx := hx
   log _ _ hsub _ _ x hx := by rw [hsub]; exact hx
   selfdestruct _ _ h := by
     obtain ⟨_, rfl⟩ := finishSelfdestruct_steps h
@@ -49,7 +49,18 @@ theorem stepRules_toDeleteLe : StepRules fork (ToDeleteLe (fork := fork) (Meter 
     · exact Std.ExtTreeSet.mem_insert.mpr (.inr hx)
     · exact hx
   incrementNonce _ _ _ _ _ hx := hx
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact fun _ hx => hx
   incorporate _ _ hx := mem_accountsToDelete_incorporateChild.mpr (.inl hx)
+
+/-- A successful APPROVE keeps every account to delete. -/
+theorem toDeleteLe_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    ToDeleteLe evm after := by
+  intro x hx
+  rw [(approveStep_writes h).1]
+  exact hx
 
 /-- Every call and creation that returns a frame keeps the accounts to delete of its start.
 
@@ -67,7 +78,7 @@ theorem toDeleteLe_processMessage_induction [LawfulGasMeter Meter] (n : Nat) :
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
         ∀ address ∈ substate.accountsToDelete,
           address ∈ ended.val.substate.accountsToDelete) :=
-  stepRules_toDeleteLe.processMessage
+  stepRules_toDeleteLe.processMessage_of_approve toDeleteLe_approveStep
     (M := fun _ _ substate _ ended =>
       ∀ address ∈ substate.accountsToDelete, address ∈ ended.substate.accountsToDelete)
     (fun {message state _ substate _ _ ended} hentry hd x hx => by

@@ -35,6 +35,8 @@ theorem callStep_child_depth {kind : CallKind} {evm caller : Evm fork Meter}
   dsimp only at h
   split at h
   · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
+  split at h
+  · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
   obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
   rcases keepReads_eq_ok h with h | ⟨_, hc⟩
   · obtain ⟨⟨callee, e4⟩, -, h⟩ := Base.bind_ok_iff.mp h
@@ -74,29 +76,6 @@ theorem createStep_child_depth {create2 : Bool} {evm caller : Evm fork Meter}
     · cases h; rfl
     · obtain ⟨_, -, hc⟩ := Base.bind_ok_iff.mp h; cases hc
   · cases hc
-
-omit [LawfulGasMeter Meter] in
-/-- A step that sends a message runs a call instruction or a creation on its frame. -/
-private theorem step_eq_child_cases {evm caller : Evm fork Meter} {message : Message fork}
-    {resume : Evm fork Meter → Except EvmError (Evm fork Meter)}
-    (h : step fork evm = .ok (.child caller message resume)) :
-    (∃ kind, callStep kind evm = .ok (.child caller message resume)) ∨
-      ∃ create2, createStep create2 evm = .ok (.child caller message resume) := by
-  unfold Evm.step Evm.stepWith at h
-  dsimp (config := { zeta := false }) only [id] at h
-  split at h
-  · dsimp only at h
-    split at h
-    · cases h
-    · split at h
-      · obtain ⟨_, -, hc⟩ := Base.map_ok_iff.mp h; cases hc
-      · split at h
-        · rename_i hrun
-          rcases messageInstruction_eq_some hrun with ⟨_, rfl⟩ | ⟨_, rfl⟩
-          · exact .inl ⟨_, h⟩
-          · exact .inr ⟨_, h⟩
-        · cases h
-  · obtain ⟨_, -, hc⟩ := Base.map_ok_iff.mp h; cases hc
 
 /-- A message of all but one 64th of what is left after a price of at least 100 fits the bound.
 
@@ -209,6 +188,8 @@ private theorem callStep_child_gas (hfork : .berlin ≤ fork)
   dsimp only at h
   split at h
   · cases h
+  split at h
+  · cases h
   rcases hacc : accessAddress e1 call.address with ⟨cold, e2⟩
   have p2 : Pays 0 e1 e2 := by
     have := accessAddress_pays e1 call.address
@@ -311,7 +292,7 @@ theorem depth_of_step_eq_child {evm caller : Evm fork Meter}
     {message : Message fork} {resume : Evm fork Meter → Except EvmError (Evm fork Meter)}
     (h : step fork evm = .ok (.child caller message resume)) :
     message.depth = evm.message.depth + 1 := by
-  rw [← (stepRules_messageCode.step h).1.1]
+  rw [← (StepRules.step_keepsMessageCode h).1.1]
   rcases step_eq_child_cases h with ⟨_, h⟩ | ⟨_, h⟩
   · exact callStep_child_depth h
   · exact createStep_child_depth h

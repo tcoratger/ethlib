@@ -55,15 +55,18 @@ theorem receiptInfo_eq_ok {r : BlockRecord} {config : ChainConfig}
       info.gasUsed = receipt.cumulativeGasUsed - before ∧ info.logsBloom = receipt.bloom ∧
       info.logs.map (·.log) = receipt.logs ∧
       info.logs.map (·.logIndex) = (List.range receipt.logs.length).map (firstLog + ·) ∧
-      info.outcome = outcomeOf receipt.outcome ∧
+      receipt.outcome?.map outcomeOf = some info.outcome ∧
       info.effectiveGasPrice = effectiveGasPrice r.baseFee tx := by
   unfold receiptInfo logInfos at h
+  obtain ⟨outcome, hout, h⟩ := bind_ok_iff.mp h
+  have hout' : receipt.outcome?.map outcomeOf = some outcome := by
+    cases receipt <;> simp_all [Receipt.outcome?, receiptOutcome]
   obtain ⟨ti, hti, h⟩ := bind_ok_iff.mp h
   obtain ⟨sender, hash, -, -, rfl⟩ := transactionInfo_eq_ok.mp hti
   cases hto : tx.to <;> simp only [hto] at h <;>
     obtain ⟨address, -, h⟩ := bind_ok_iff.mp h <;> cases Except.ok.inj h
   all_goals
-    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, rfl, rfl⟩
+    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, hout', rfl⟩
     · simp [List.map_map, Function.comp_def]
     · simpa [List.map_map, Function.comp_def] using map_zipIdx_snd receipt.logs (firstLog + ·)
 
@@ -120,6 +123,7 @@ theorem receiptInfo_contractAddress {r : BlockRecord} {config : ChainConfig}
         .ok (info.contractAddress.getD default)) ∧
       (tx.to = none → info.contractAddress.isSome) := by
   unfold receiptInfo logInfos at h
+  obtain ⟨outcome, -, h⟩ := bind_ok_iff.mp h
   obtain ⟨ti, hti, h⟩ := bind_ok_iff.mp h
   obtain ⟨sender, hash, -, -, rfl⟩ := transactionInfo_eq_ok.mp hti
   rcases hto : tx.to with _ | a
@@ -139,6 +143,7 @@ private theorem receiptInfo_transactionInfo {r : BlockRecord} {config : ChainCon
     {info : ReceiptInfo} (h : r.receiptInfo config index before firstLog tx receipt = .ok info) :
     ∃ ti, r.transactionInfo index tx = .ok ti ∧ info.sender = ti.sender := by
   unfold receiptInfo at h
+  obtain ⟨outcome, -, h⟩ := bind_ok_iff.mp h
   obtain ⟨ti, hti, h⟩ := bind_ok_iff.mp h
   cases hto : tx.to <;> simp only [hto] at h <;>
     obtain ⟨address, -, h⟩ := bind_ok_iff.mp h <;> cases Except.ok.inj h
@@ -162,6 +167,7 @@ theorem receiptInfo_blob {r : BlockRecord} {config : ChainConfig}
           else 0)
       | _ => none := by
   unfold receiptInfo at h
+  obtain ⟨outcome, -, h⟩ := bind_ok_iff.mp h
   obtain ⟨ti, -, h⟩ := bind_ok_iff.mp h
   cases hto : tx.to <;> simp only [hto] at h <;>
     obtain ⟨address, -, h⟩ := bind_ok_iff.mp h <;> cases Except.ok.inj h
@@ -213,6 +219,7 @@ theorem receiptInfos_eq_ok {r : BlockRecord} {config : ChainConfig} {infos : Lis
 Computing the address of a creation never fails, since each nonce is below `2^256`. -/
 private theorem exists_receiptInfo {r : BlockRecord} (config : ChainConfig)
     (index before firstLog : Nat) {tx : Transaction} (receipt : Receipt r.fork)
+    (hr : receipt.isFrame = false)
     (hs : ∃ sender, recoverSender r.fork tx = .ok sender)
     (hh : ∃ hash, transactionHash tx = .ok hash) :
     ∃ info, r.receiptInfo config index before firstLog tx receipt = .ok info := by
@@ -221,15 +228,19 @@ private theorem exists_receiptInfo {r : BlockRecord} (config : ChainConfig)
   have hti := (transactionInfo_eq_ok (index := index)).mpr ⟨sender, hash, hs, hh, rfl⟩
   obtain ⟨address, ha⟩ := Evm.createAddress_ok sender (BitVec.isLt tx.nonce)
   unfold receiptInfo
-  cases tx.to with
-  | none =>
-    simp [hti, ha, bind, Except.bind, pure, Except.pure, Functor.map, Except.map, Except.mapError]
-  | some _ => simp [hti, bind, Except.bind, pure, Except.pure]
+  cases receipt with
+  | frame => cases hr
+  | regular outcome gas bloom logs =>
+    cases tx.to with
+    | none =>
+      simp [receiptOutcome, hti, ha, bind, Except.bind, pure, Except.pure, Functor.map,
+        Except.map, Except.mapError]
+    | some _ => simp [receiptOutcome, hti, bind, Except.bind, pure, Except.pure]
 
 /-- From any index, receipt objects are built when each transaction has a hash and a sender. -/
 private theorem exists_receiptInfosFrom {r : BlockRecord} (config : ChainConfig) :
     ∀ {l : List (Transaction × Receipt r.fork)} (index before firstLog : Nat),
-      (∀ p ∈ l, (∃ sender, recoverSender r.fork p.1 = .ok sender) ∧
+      (∀ p ∈ l, p.2.isFrame = false ∧ (∃ sender, recoverSender r.fork p.1 = .ok sender) ∧
         ∃ hash, transactionHash p.1 = .ok hash) →
       ∃ infos, r.receiptInfosFrom config index before firstLog l = .ok infos := by
   intro l
@@ -238,8 +249,8 @@ private theorem exists_receiptInfosFrom {r : BlockRecord} (config : ChainConfig)
   | cons x l ih =>
     intro index before firstLog hl
     obtain ⟨tx, receipt⟩ := x
-    obtain ⟨hs, hh⟩ := hl (tx, receipt) List.mem_cons_self
-    obtain ⟨info, hinfo⟩ := exists_receiptInfo config index before firstLog receipt hs hh
+    obtain ⟨hr, hs, hh⟩ := hl (tx, receipt) List.mem_cons_self
+    obtain ⟨info, hinfo⟩ := exists_receiptInfo config index before firstLog receipt hr hs hh
     obtain ⟨infos, hinfos⟩ := ih (index + 1) receipt.cumulativeGasUsed
       (firstLog + receipt.logs.length) fun p hp => hl p (List.mem_cons_of_mem _ hp)
     exact ⟨info :: infos, by
@@ -247,19 +258,27 @@ private theorem exists_receiptInfosFrom {r : BlockRecord} (config : ChainConfig)
 
 /-- The receipt objects of a block are built exactly when two conditions hold.
 
-- The block has as many receipts as transactions.
+- The block has as many receipts as transactions, and none is a frame receipt.
 - Each transaction has a hash, and its signature names a sender at the fork of the block.
 
 Creations add no condition: each nonce is below `2^256`, so its address is always computed. -/
 theorem exists_receiptInfos_eq_ok_iff {r : BlockRecord} {config : ChainConfig} :
     (∃ infos, r.receiptInfos config = .ok infos) ↔
-      r.block.transactions.length = r.receipts.length ∧ ∀ tx ∈ r.block.transactions,
+      r.block.transactions.length = r.receipts.length ∧
+        (∀ p ∈ r.receipts, p.2.isFrame = false) ∧ ∀ tx ∈ r.block.transactions,
         (∃ sender, recoverSender r.fork tx = .ok sender) ∧
           ∃ hash, transactionHash tx = .ok hash := by
   constructor
   · rintro ⟨infos, h⟩
     obtain ⟨hlen, hl, hall⟩ := receiptInfos_eq_ok h
-    refine ⟨hl, fun tx htx => ?_⟩
+    refine ⟨hl, fun p hp => ?_, fun tx htx => ?_⟩
+    · obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hp
+      obtain ⟨tx, receipt, -, hrk, hri⟩ := hall k (by omega)
+      rw [List.getElem?_eq_getElem hk, Option.map_some, Option.some.injEq] at hrk
+      rw [hrk]
+      unfold receiptInfo at hri
+      obtain ⟨_, hout, -⟩ := bind_ok_iff.mp hri
+      cases receipt <;> simp_all [Receipt.isFrame, receiptOutcome]
     obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem htx
     obtain ⟨tx, receipt, htx', -, hri⟩ := hall k (by omega)
     rw [List.getElem?_eq_getElem hk, Option.some.injEq] at htx'
@@ -267,10 +286,13 @@ theorem exists_receiptInfos_eq_ok_iff {r : BlockRecord} {config : ChainConfig} :
     obtain ⟨ti, hti, -⟩ := receiptInfo_transactionInfo hri
     obtain ⟨sender, hash, hs, hh, -⟩ := transactionInfo_eq_ok.mp hti
     exact ⟨⟨sender, hs⟩, hash, hh⟩
-  · rintro ⟨hl, hall⟩
+  · rintro ⟨hl, hrs, hall⟩
     unfold receiptInfos
     simp only [hl, ↓reduceIte]
-    exact exists_receiptInfosFrom config 0 0 0 fun ⟨tx, _⟩ hp => hall tx (List.of_mem_zip hp).1
+    refine exists_receiptInfosFrom config 0 0 0 fun ⟨tx, receipt⟩ hp => ?_
+    obtain ⟨htx, hrm⟩ := List.of_mem_zip hp
+    obtain ⟨p, hp', rfl⟩ := List.mem_map.mp hrm
+    exact ⟨hrs p hp', hall tx htx⟩
 
 /-- The logs of some objects are numbered in order from the first log. -/
 private theorem logIndex_receiptInfosFrom {r : BlockRecord} {config : ChainConfig} :
@@ -409,8 +431,10 @@ theorem effectiveGasPrice_description {baseFee : Nat} {tx : Transaction}
         -- The priority part is the least of two amounts.
         --
         -- They are the maximum fee minus the base fee, and the maximum priority fee.
-        baseFee + min ((t.maxFeePerGas.toNat : Int) - baseFee) t.maxPriorityFeePerGas.toNat := by
-  rcases tx with t | t | t | t | t <;>
+        baseFee + min ((t.maxFeePerGas.toNat : Int) - baseFee) t.maxPriorityFeePerGas.toNat
+      -- A frame transaction has no price per gas of its own here.
+      | .frame _ => 0 := by
+  rcases tx with t | t | t | t | t | t <;>
     simp only [Transaction.maxFeePerGas] at h <;>
     simp only [effectiveGasPrice, effectiveGasPrice.feeMarket] <;> omega
 
@@ -420,8 +444,6 @@ private theorem processTransaction_buyGas {fork : Fork} {env : Evm.BlockEnvironm
     {out : TransactionOutput} (h : processTransaction env block included tx = .ok out) :
     ∃ bought, buyGas env (.ofBlock block) included.sender tx = .ok bought := by
   rw [processTransaction_unfold] at h
-  split at h
-  · cases h
   split at h
   · obtain ⟨_, bought, _, _, _, -, hb, -⟩ := runTransaction_eq_ok h
     exact ⟨bought, hb⟩
@@ -486,15 +508,17 @@ Its base fee is at most the maximum fee of each of its transactions. -/
 theorem Valid.baseFee_le_maxFeePerGas {v : ChainView} {checkSeal : Bool}
     (hv : v.Valid checkSeal) {i : Nat} (hi : i + 1 < v.canonical.length) :
     ∀ tx ∈ v.canonical[i + 1].block.transactions,
+      (v.canonical[i + 1].fork < .hegota ∨ tx.isFrame = false) →
       v.canonical[i + 1].baseFee ≤ tx.maxFeePerGas := by
-  intro tx htx
+  intro tx htx regular
   obtain ⟨index, hindex, hget⟩ := List.getElem_of_mem htx
   obtain ⟨hashes, -, -, before, next, -, -, -, -, hnext⟩ :=
-    hv.applyTransaction_at hi (List.getElem?_eq_some_iff.mpr ⟨hindex, hget⟩)
+    hv.applyTransaction_at hi (List.getElem?_eq_some_iff.mpr ⟨hindex, hget⟩) regular
   obtain ⟨txRun, -⟩ := Blocks.applyTransaction_steps hnext
   have h1 := checkInclusion_baseFee_le txRun.includedOk
   have h2 := checkInclusion_gasPrice_le txRun.includedOk
   have hbf := BlockRecord.baseFee_eq_baseFeeOf v.canonical[i + 1] v.config hashes
+    (v.chainAt i (by omega)).parentFork none v.verifiers
   rw [hbf]
   exact Nat.le_trans h1 h2
 
@@ -538,16 +562,20 @@ theorem Valid.effectiveGasPrice_receiptInfos {v : ChainView} {checkSeal : Bool}
       | .legacy t | .accessList t => t.gasPrice.toNat
       | .feeMarket t | .blob t | .setCode t => v.canonical[i + 1].baseFee +
           min ((t.maxFeePerGas.toNat : Int) - v.canonical[i + 1].baseFee)
-            t.maxPriorityFeePerGas.toNat := by
+            t.maxPriorityFeePerGas.toNat
+      | .frame _ => 0 := by
   obtain ⟨hk', hinfo'⟩ := List.getElem?_eq_some_iff.mp hinfo
   obtain ⟨-, -, hall⟩ := BlockRecord.receiptInfos_eq_ok h
   obtain ⟨tx', receipt, htx', -, hri⟩ := hall k hk'
   rw [htx] at htx'
   cases htx'
   obtain ⟨-, -, -, -, -, -, -, -, hprice⟩ := BlockRecord.receiptInfo_eq_ok hri
+  obtain ⟨ti, hti, -⟩ := BlockRecord.receiptInfo_transactionInfo hri
+  obtain ⟨sender, hash, hs, -, -⟩ := BlockRecord.transactionInfo_eq_ok.mp hti
   cases hinfo'
   rw [hprice]
-  exact effectiveGasPrice_description (hv.baseFee_le_maxFeePerGas hi tx (List.mem_of_getElem? htx))
+  exact effectiveGasPrice_description (hv.baseFee_le_maxFeePerGas hi tx (List.mem_of_getElem? htx)
+    (.inr (Transactions.recoverSender_not_frame hs)))
 
 /-- In a valid view, take a canonical block after the lowest, and a receipt object of it.
 
@@ -561,13 +589,16 @@ theorem Valid.buyGas_receiptInfos {v : ChainView} {checkSeal : Bool}
       recentHashes (v.chainAt i (by omega)).recent = .ok hashes ∧
       daoTransfer v.config v.canonical[i + 1].fork v.canonical[i + 1].block.header.number
         ⟨v.canonical[i].state, ∅, ∅, ∅, ∅⟩ = .ok state ∧
-      startSystemCalls (blockEnvironment v.config hashes v.canonical[i + 1].block.header)
+      startSystemCalls (blockEnvironment v.config hashes v.canonical[i + 1].block.header
+          (v.chainAt i (by omega)).parentFork none v.verifiers)
         v.canonical[i + 1].block.header.parentHash (.init state) = .ok body ∧
       -- The run of the block reached its transaction after those before it.
-      applyTransactions (blockEnvironment v.config hashes v.canonical[i + 1].block.header) body
+      applyTransactions (blockEnvironment v.config hashes v.canonical[i + 1].block.header
+          (v.chainAt i (by omega)).parentFork none v.verifiers) body
         (v.canonical[i + 1].block.transactions.take k) = .ok before ∧
       -- On the state that the transaction starts from, the sender can buy its gas.
-      buyGas (blockEnvironment v.config hashes v.canonical[i + 1].block.header)
+      buyGas (blockEnvironment v.config hashes v.canonical[i + 1].block.header
+          (v.chainAt i (by omega)).parentFork none v.verifiers)
         (.ofBlock before.block) info.sender tx = .ok bought ∧
       -- Buying lowers the balance by exactly the gas limit times the object's effective gas price.
       --
@@ -588,7 +619,7 @@ theorem Valid.buyGas_receiptInfos {v : ChainView} {checkSeal : Bool}
   rw [hti2] at hsender
   dsimp only at hsender
   obtain ⟨hashes, state, body, before, next, hrec, hdao, hstart, hbefore, hnext⟩ :=
-    hv.applyTransaction_at hi htx
+    hv.applyTransaction_at hi htx (.inr (Transactions.recoverSender_not_frame hs))
   obtain ⟨txRun, -⟩ := Blocks.applyTransaction_steps hnext
   have hincs : txRun.included.sender = sender := by
     obtain ⟨run, hrun⟩ := checkInclusion_steps txRun.includedOk
@@ -599,14 +630,19 @@ theorem Valid.buyGas_receiptInfos {v : ChainView} {checkSeal : Bool}
   rw [hsender]
   refine ⟨hashes, state, body, before, bought, hrec, hdao, hstart, hbefore, hbought, ?_⟩
   have hbase := BlockRecord.baseFee_eq_baseFeeOf v.canonical[i + 1] v.config hashes
+    (v.chainAt i (by omega)).parentFork none v.verifiers
   have hfee : tx.gas.toNat * info.effectiveGasPrice +
       (info.blob.map fun (used, price) => used * price).getD 0 =
       tx.gas.toNat * effectiveGasPrice (baseFeeOf (blockEnvironment v.config hashes
-        v.canonical[i + 1].block.header)) tx +
+        v.canonical[i + 1].block.header (v.chainAt i (by omega)).parentFork none v.verifiers)) tx +
       Fees.BlobBaseFee.calculateTotalBlobGas tx * blobGasPriceOf (blockEnvironment v.config hashes
-        v.canonical[i + 1].block.header) := by
+        v.canonical[i + 1].block.header (v.chainAt i (by omega)).parentFork none v.verifiers) := by
+    obtain ⟨run, -⟩ := checkInclusion_steps txRun.includedOk
+    have hnf := validateTransaction_not_frame run.intrinsicGasOk
     rw [hprice, hbase, hblob]
-    rcases tx with t | t | t | t | t <;>
+    rcases tx with t | t | t | t | t | t
+    case frame => simp [Transaction.isFrame] at hnf
+    all_goals
       simp [Fees.BlobBaseFee.calculateTotalBlobGas, Fees.BlobBaseFee.GAS_PER_BLOB,
         blobGasPriceOf, blockEnvironment, Evm.BlockEnvironment.blobBaseFee]
   obtain ⟨hle, hbal, -⟩ := buyGas_sender hfee hbought
@@ -656,35 +692,65 @@ theorem Valid.length_receipts {v : ChainView} {checkSeal : Bool} (hv : v.Valid c
 
 /-- In a valid view, take a canonical block after the lowest.
 
+Before Hegotá, or when it holds no frame transaction, none of its receipts is a frame receipt. -/
+theorem Valid.receipts_not_frame {v : ChainView} {checkSeal : Bool} (hv : v.Valid checkSeal)
+    {i : Nat} (hi : i + 1 < v.canonical.length)
+    (regular : v.canonical[i + 1].fork < .hegota ∨
+      ∀ tx ∈ v.canonical[i + 1].block.transactions, tx.isFrame = false) :
+    ∀ p : UInt8 × Receipt v.canonical[i + 1].fork, p ∈ v.canonical[i + 1].receipts →
+      p.2.isFrame = false := by
+  obtain ⟨env, body, txs, htxs, hr⟩ := hv.receipts_run hi
+  rw [← hr]
+  exact applyTransactions_receipts_not_frame regular htxs
+
+/-- In a valid view, take a canonical block after the lowest.
+
 Each of its transactions has a hash. -/
 theorem Valid.exists_transactionHash {v : ChainView} {checkSeal : Bool} (hv : v.Valid checkSeal)
     {i : Nat} (hi : i + 1 < v.canonical.length) :
     ∀ tx ∈ v.canonical[i + 1].block.transactions, ∃ hash, transactionHash tx = .ok hash := by
   intro tx htx
-  obtain ⟨-, result, hrun, -⟩ := hv.follows i hi
-  obtain ⟨-, -, -, hroots⟩ := Blocks.runBody_eq_ok.mp hrun
-  obtain ⟨values, hvalues, -⟩ := transactionsRoot_eq_ok_iff.mp (outputRoots_transactions hroots)
-  obtain ⟨bytes, -, hbytes⟩ := exists_mem_of_mapM_ok hvalues htx
-  exact ⟨_, by simp only [transactionHash, hbytes, bind, Except.bind, pure, Except.pure]; rfl⟩
+  cases tx with
+  -- A frame transaction hashes its signature hash and the digest of its proofs.
+  | frame f =>
+    obtain ⟨sh, hsh⟩ := hv.exists_frameSignatureHash hi f htx
+    exact frameTransactionHash_of_signatureHash hsh
+  | _ =>
+    obtain ⟨-, result, hrun, -⟩ := hv.follows i hi
+    obtain ⟨-, -, -, hroots⟩ := Blocks.runBody_eq_ok.mp hrun
+    obtain ⟨values, hvalues, -⟩ :=
+      transactionsRoot_eq_ok_iff.mp (outputRoots_transactions hroots)
+    obtain ⟨bytes, -, hbytes⟩ := exists_mem_of_mapM_ok hvalues htx
+    exact ⟨_, by simp only [transactionHash, hbytes]; rfl⟩
 
 /-- In a valid view, take a canonical block after the lowest.
 
-Its receipt objects are built. -/
+Its receipt objects are built.
+
+From Hegotá, the block must hold no frame transaction, which has no receipt object yet. -/
 theorem Valid.exists_receiptInfos {v : ChainView} {checkSeal : Bool} (hv : v.Valid checkSeal)
-    {i : Nat} (hi : i + 1 < v.canonical.length) :
+    {i : Nat} (hi : i + 1 < v.canonical.length)
+    (regular : v.canonical[i + 1].fork < .hegota ∨
+      ∀ tx ∈ v.canonical[i + 1].block.transactions, tx.isFrame = false) :
     ∃ infos, v.canonical[i + 1].receiptInfos v.config = .ok infos :=
-  BlockRecord.exists_receiptInfos_eq_ok_iff.mpr ⟨(hv.length_receipts hi).symm, fun tx htx =>
-    ⟨hv.exists_recoverSender hi tx htx, hv.exists_transactionHash hi tx htx⟩⟩
+  BlockRecord.exists_receiptInfos_eq_ok_iff.mpr ⟨(hv.length_receipts hi).symm,
+    hv.receipts_not_frame hi regular, fun tx htx =>
+    ⟨hv.exists_recoverSender hi tx htx (regular.imp_right fun hall => hall tx htx),
+      hv.exists_transactionHash hi tx htx⟩⟩
 
 /-- In a valid view, take a parameter that resolves to a canonical block after the lowest.
 
-The receipts of the parameter are the receipt objects of that block, which are built. -/
+The receipts of the parameter are the receipt objects of that block, which are built.
+
+From Hegotá, the block must hold no frame transaction, which has no object yet. -/
 theorem Valid.exists_blockReceipts {v : ChainView} {checkSeal : Bool} (hv : v.Valid checkSeal)
-    {i : Nat} (hi : i + 1 < v.canonical.length) {p : BlockParam}
+    {i : Nat} (hi : i + 1 < v.canonical.length)
+    (regular : v.canonical[i + 1].fork < .hegota ∨
+      ∀ tx ∈ v.canonical[i + 1].block.transactions, tx.isFrame = false) {p : BlockParam}
     (hp : v.resolve p = .ok (some v.canonical[i + 1])) :
     ∃ infos, v.canonical[i + 1].receiptInfos v.config = .ok infos ∧
       v.blockReceipts p = .ok (some infos) := by
-  obtain ⟨infos, h⟩ := hv.exists_receiptInfos hi
+  obtain ⟨infos, h⟩ := hv.exists_receiptInfos hi regular
   refine ⟨infos, h, ?_⟩
   rw [blockReceipts_of_resolve hp, h]
   rfl
@@ -693,14 +759,18 @@ theorem Valid.exists_blockReceipts {v : ChainView} {checkSeal : Bool} (hv : v.Va
 
 That block needs to come after the lowest.
 
-Its receipt is then the object at its index among the receipt objects of the block. -/
+Its receipt is then the object at its index among the receipt objects of the block.
+
+From Hegotá, the block must hold no frame transaction, which has no object yet. -/
 theorem Valid.exists_transactionReceipt {v : ChainView} {checkSeal : Bool}
-    (hv : v.Valid checkSeal) {i : Nat} (hi : i + 1 < v.canonical.length) {hash : Hash32}
+    (hv : v.Valid checkSeal) {i : Nat} (hi : i + 1 < v.canonical.length)
+    (regular : v.canonical[i + 1].fork < .hegota ∨
+      ∀ tx ∈ v.canonical[i + 1].block.transactions, tx.isFrame = false) {hash : Hash32}
     {tx : Transaction} {index : Nat}
     (hf : v.findTransaction hash = some (v.canonical[i + 1], tx, index)) :
     ∃ infos info, v.canonical[i + 1].receiptInfos v.config = .ok infos ∧
       infos[index]? = some info ∧ v.transactionReceipt hash = .ok (some info) := by
-  obtain ⟨infos, h⟩ := hv.exists_receiptInfos hi
+  obtain ⟨infos, h⟩ := hv.exists_receiptInfos hi regular
   obtain ⟨-, hget, -⟩ := findTransaction_some hf
   obtain ⟨hlen, hl, -⟩ := BlockRecord.receiptInfos_eq_ok h
   have hk : index < infos.length := by

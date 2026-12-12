@@ -70,8 +70,20 @@ theorem readsLe_modifyState {tx tx' : TransactionState} {address : Address}
     · exact TransactionState.mem_storageReads_destroyStorage_of_mem hk
     · exact hk
 
+/-- An adoption of code keeps every read. -/
+theorem readsLe_adoptCode (tx : TransactionState) (address : Address)
+    (codeHash : EthLib.Base.Hash32) : tx.ReadsLe (tx.adoptCode address codeHash) := by
+  obtain ⟨-, -, -, -, -, -, h7, h8, -⟩ := TransactionState.adoptCode_fields tx address codeHash
+  exact ⟨fun _ h => h7 ▸ h, fun _ _ h => h8 ▸ h⟩
+
+/-- The write of the pending code hashes keeps every read. -/
+theorem readsLe_writePendingCode (tx : TransactionState) :
+    tx.ReadsLe (tx.writePendingCode fork) := by
+  obtain ⟨-, -, -, -, -, -, hr, hs⟩ := TransactionState.writePendingCode_fields fork tx
+  exact ⟨fun _ h => hr ▸ h, fun _ _ h => hs ▸ h⟩
+
 /-- A move of ether keeps every read. -/
-private theorem readsLe_moveEther {tx tx' : TransactionState} {sender recipient : Address}
+theorem readsLe_moveEther {tx tx' : TransactionState} {sender recipient : Address}
     {amount : U256} (h : tx.moveEther fork sender recipient amount = .ok tx') :
     tx.ReadsLe tx' := by
   obtain ⟨mid, h1, h2⟩ := Base.bind_ok_iff.mp h
@@ -81,14 +93,15 @@ private theorem readsLe_moveEther {tx tx' : TransactionState} {sender recipient 
 theorem readsLe_setCode {tx tx' : TransactionState} {address : Address}
     {code : ByteArray} (h : tx.setCode fork address code = .ok tx') : tx.ReadsLe tx' := by
   unfold TransactionState.setCode at h
-  dsimp only at h
-  split at h
-  · exact readsLe_modifyState h
-  · have := readsLe_modifyState h
-    exact ⟨this.accountReads, this.storageReads⟩
+  have := readsLe_modifyState h
+  revert this
+  dsimp only [TransactionState.storeCode]
+  split
+  · exact id
+  · exact fun this => ⟨this.accountReads, this.storageReads⟩
 
 /-- A write of storage keeps every read. -/
-private theorem readsLe_setStorage {tx tx' : TransactionState} {address : Address}
+theorem readsLe_setStorage {tx tx' : TransactionState} {address : Address}
     {key : Bytes32} {value : U256} (h : tx.setStorage address key value = .ok tx') :
     tx.ReadsLe tx' := by
   obtain ⟨hacc, hst⟩ := TransactionState.reads_setStorage h
@@ -99,7 +112,7 @@ private theorem readsLe_setStorage {tx tx' : TransactionState} {address : Addres
     exact hk
 
 /-- A successful move of the balance of a destroyed account keeps every read. -/
-private theorem readsLe_selfdestructTransfer {tx tx' : TransactionState}
+theorem readsLe_selfdestructTransfer {tx tx' : TransactionState}
     {originator beneficiary : Address}
     (h : selfdestructTransfer fork tx originator beneficiary = .ok tx') : tx.ReadsLe tx' := by
   rcases selfdestructTransfer_eq_ok h with ⟨-, mid, h1, ⟨-, h⟩ | ⟨-, rfl⟩⟩ | ⟨-, mid, h1, h⟩
@@ -109,7 +122,7 @@ private theorem readsLe_selfdestructTransfer {tx tx' : TransactionState}
 
 omit [GasMeter Meter] in
 /-- The end of a successful SELFDESTRUCT keeps every read. -/
-private theorem readsLe_finishSelfdestruct {beneficiary : Address} {refund : Nat}
+theorem readsLe_finishSelfdestruct {beneficiary : Address} {refund : Nat}
     {evm after : Evm fork Meter} (h : finishSelfdestruct fork beneficiary refund evm = .ok after) :
     evm.state.ReadsLe after.state := by
   obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
@@ -120,12 +133,22 @@ theorem stepRules_readsLe :
     StepRules fork (fun a b : Evm fork Meter => a.state.ReadsLe b.state) where
   trans hab hbc := hab.trans hbc
   static h := h.tracker.readsLe
-  sstore _ _ _ _ h := readsLe_setStorage h
-  tstore _ _ _ _ := ⟨fun _ h => h, fun _ _ h => h⟩
+  sstore _ _ _ _ h _ := readsLe_setStorage h
+  tstore _ _ _ := ⟨fun _ h => h, fun _ _ h => h⟩
   log _ hs _ _ _ := by rw [hs]; exact .refl _
   selfdestruct _ _ h := readsLe_finishSelfdestruct h
   incrementNonce _ _ _ h := readsLe_modifyState h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact ⟨fun _ h => h, fun _ _ h => h⟩
   incorporate h := by rw [state_incorporateChild]; exact h
+
+/-- A successful APPROVE keeps every read of its state. -/
+theorem readsLe_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    evm.state.ReadsLe after.state :=
+  rel_approveStep (P := fun a b => a.ReadsLe b) (fun _ => .refl _) (fun hab hbc => hab.trans hbc)
+    (fun h => readsLe_modifyState h) (fun h => readsLe_modifyState h) readsLe_setStorage h
 
 /-- A successful run of a frame keeps every read of its state.
 
@@ -136,7 +159,7 @@ theorem readsLe_runFrame [LawfulGasMeter Meter] {bound : Nat}
     {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound}
     (h : runFrame (step fork) (step_decreases fork) bound runChild evm within = .ok after) :
     evm.state.ReadsLe after.state :=
-  stepRules_readsLe.runFrame runs h
+  stepRules_readsLe.runFrame_of_approve readsLe_approveStep runs h
 
 /-! ## Messages -/
 
@@ -193,7 +216,7 @@ theorem processMessage_readsLe [LawfulGasMeter Meter] (n : Nat) :
       (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
         state.ReadsLe ended.val.state) :=
-  stepRules_readsLe.processMessage
+  stepRules_readsLe.processMessage_of_approve readsLe_approveStep
     (M := fun _ state _ _ ended => state.ReadsLe ended.state)
     (fun hentry hrun => ((readsLe_entered hentry).trans hrun).trans (readsLe_rollbackOnError _ _))
     (fun hp hm hd => ((readsLe_prepareCreation hp).trans hm).trans (readsLe_depositCode hd))

@@ -11,6 +11,8 @@ SHAKE256 absorbs the padded message of Keccak-256 with one padding byte changed.
 That byte goes from `0x01` to `0x1F`, the padding of `M || 1111` in FIPS 202 Appendix B.2.
 
 SHAKE256 also returns exactly as many bytes as it is asked for.
+
+Its first 36 bytes, read one at a time, are its output read to 36 bytes.
 -/
 
 @[expose] public section
@@ -90,5 +92,34 @@ theorem shake256_size (msg : ByteArray) (length : Nat) : (shake256 msg length).s
   -- The output starts empty, whatever room it was made with.
   rw [shake256, squeezeBytes_size, show (ByteArray.emptyWithCapacity length).size = 0 from rfl,
     Nat.zero_add]
+
+/-- `k` bytes of a byte string from `offset` on, read one at a time, are that slice of it.
+
+The string must have `offset + k` bytes. -/
+theorem ofFn_getElem!_eq_extract (out : ByteArray) (offset k : Nat)
+    (size : out.size = offset + k) :
+    (Vector.ofFn fun i : Fin k => out[offset + i.val]!).toArray =
+      out.data.extract offset (offset + k) := by
+  have dataSize : out.data.size = offset + k := size
+  apply Array.ext
+  · simp only [Vector.toArray_ofFn, Array.size_ofFn, Array.size_extract, dataSize]
+    omega
+  · intro i lhs _
+    simp only [Vector.toArray_ofFn, Array.size_ofFn] at lhs
+    have inside : offset + i < out.size := by omega
+    simp only [Vector.toArray_ofFn, Array.getElem_ofFn, Array.getElem_extract,
+      getElem!_pos out (offset + i) inside]
+    rfl
+
+/-- The first 36 bytes of SHAKE256 are the output of SHAKE256 read to 36 bytes. -/
+theorem shake256To36_toArray (msg : ByteArray) :
+    (shake256To36 msg).toArray = (shake256 msg 36).data := by
+  have size := shake256_size msg 36
+  unfold shake256To36
+  generalize shake256 msg 36 = out at size ⊢
+  -- The output has 36 bytes, so its slice from 0 to 36 is all of it.
+  have read := ofFn_getElem!_eq_extract out 0 36 size
+  simp only [Nat.zero_add] at read
+  exact read.trans (Array.extract_eq_self_of_le (Nat.le_of_eq size))
 
 end EthLib.Cryptography.Hash.Keccak

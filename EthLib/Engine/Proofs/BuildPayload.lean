@@ -95,11 +95,11 @@ The state after it is the state that the build gives. -/
 theorem stateTransition_of_buildPayload
     (h : buildPayload chain attributes choices transactions = .ok built) :
     stateTransition chain built.block false = .ok built.state := by
-  obtain ⟨hH, parent, parentHash, result, -, hA, -, hR, hC, hF, hBlock, hState, -⟩ :=
+  obtain ⟨-, parent, parentHash, result, -, hA, -, hR, hC, hF, hBlock, hState, -⟩ :=
     buildPayload_spec h
   rw [hState]
   rw [hBlock] at hC hF ⊢
-  refine stateTransition_of_runBody hH ?_ hC (by rw [runBody_fillHeader]; exact hR) hF
+  refine stateTransition_of_runBody ?_ hC (by rw [runBody_fillHeader]; exact hR) hF
   rw [show (fillHeader (buildHeader chain.config parent parentHash attributes choices)
       result.output result.roots).timestamp.toNat = attributes.timestamp.toNat from
     toNat_ofNat_timestamp attributes.timestamp]
@@ -213,7 +213,8 @@ private theorem zipWith_sub_append (c : List Nat) (start x : Nat) :
 private theorem applyTransactions_append {env : BlockEnvironment fork} {body : BodyState}
     {l : List Transaction} {tx : Transaction} :
     applyTransactions env body (l ++ [tx]) =
-      applyTransactions env body l >>= fun before => applyTransaction env l.length before tx := by
+      applyTransactions env body l >>= fun before =>
+        applyBodyTransaction env l.length before tx := by
   simp [applyTransactions_unfold, List.zipIdx_append, List.foldlM_append]
 
 /-- A property of every list follows from the empty list and from adding one value at the end. -/
@@ -232,7 +233,7 @@ The priority fees of the run sum those of the output of each transaction, at the
 
 The run of each transaction follows the run of those before it. -/
 private theorem applyTransactions_priorityFees {env : BlockEnvironment fork} {body : BodyState}
-    (baseFee : Nat) {l : List Transaction} {output : BodyOutput fork}
+    (hfork : fork < .hegota) (baseFee : Nat) {l : List Transaction} {output : BodyOutput fork}
     (h : applyTransactions env body l = .ok output) :
     (output.receipts.map (·.2.cumulativeGasUsed)).getLast?.getD 0 = output.cumulativeGasUsed ∧
       ∃ outs : List TransactionOutput, outs.length = l.length ∧
@@ -251,10 +252,11 @@ private theorem applyTransactions_priorityFees {env : BlockEnvironment fork} {bo
   | append_singleton l tx ih =>
     rw [applyTransactions_append] at h
     obtain ⟨before, hBefore, hStep⟩ := bind_ok_iff.mp h
+    obtain ⟨-, hStep⟩ := applyBodyTransaction_regular hStep (.inl hfork)
     obtain ⟨hLast, outs, hOuts, hSum, hRuns⟩ := ih hBefore
     have hLen := applyTransactions_receipts_length hBefore
     obtain ⟨txRun, rfl⟩ := applyTransaction_steps hStep
-    refine ⟨by simp [makeReceipt], outs ++ [txRun.out], by simp [hOuts], ?_, ?_⟩
+    refine ⟨by simp [cumulativeGasUsed_makeReceipt], outs ++ [txRun.out], by simp [hOuts], ?_, ?_⟩
     · have hUsed : (List.zipWith (· - ·) (before.receipts.map (·.2.cumulativeGasUsed))
           (0 :: before.receipts.map (·.2.cumulativeGasUsed))).length = l.length := by
         simp [hLen]
@@ -263,7 +265,8 @@ private theorem applyTransactions_priorityFees {env : BlockEnvironment fork} {bo
         List.zipWith_append hOuts.symm, List.sum_append, List.sum_append]
       simp only [priorityFees] at hSum
       rw [hSum]
-      simp only [makeReceipt, hLast, Nat.add_sub_cancel_left, List.zipWith_cons_cons,
+      simp only [cumulativeGasUsed_makeReceipt, hLast, Nat.add_sub_cancel_left,
+        List.zipWith_cons_cons,
         List.zipWith_nil_left, List.sum_cons, List.sum_nil]
     · intro i hi
       simp only [List.length_append, List.length_cons, List.length_nil] at hi
@@ -296,28 +299,37 @@ theorem blockValue_of_buildPayload
       recentHashes chain.recent = .ok hashes ∧
       daoTransfer chain.config fork built.block.header.number ⟨chain.state, ∅, ∅, ∅, ∅⟩ =
         .ok state ∧
-      startSystemCalls (blockEnvironment chain.config hashes built.block.header)
+      startSystemCalls (blockEnvironment chain.config hashes built.block.header chain.parentFork
+          none chain.verifiers)
         built.block.header.parentHash (.init state) = .ok body ∧
       outs.length = transactions.length ∧
       built.blockValue = (List.zipWith (fun tx (out : TransactionOutput) =>
-        priorityFeeOf (baseFeeOf (blockEnvironment chain.config hashes built.block.header))
+        priorityFeeOf (baseFeeOf (blockEnvironment chain.config hashes built.block.header
+            chain.parentFork none chain.verifiers))
           out.gasUsed tx) transactions outs).sum ∧
       ∀ i (hi : i < transactions.length), ∃ before included out, outs[i]? = some out ∧
-        applyTransactions (blockEnvironment chain.config hashes built.block.header) body
+        applyTransactions (blockEnvironment chain.config hashes built.block.header
+            chain.parentFork none chain.verifiers) body
           (transactions.take i) = .ok before ∧
         checkInclusion chain.config.chainId
-          (blockEnvironment chain.config hashes built.block.header) before.gas
+          (blockEnvironment chain.config hashes built.block.header chain.parentFork none
+              chain.verifiers) before.gas
           (.ofBlock before.block) transactions[i] = .ok included ∧
-        processTransaction (blockEnvironment chain.config hashes built.block.header)
+        processTransaction (blockEnvironment chain.config hashes built.block.header
+            chain.parentFork none chain.verifiers)
           before.block included transactions[i] = .ok out := by
   obtain ⟨-, parent, parentHash, result, -, -, -, hR, -, -, hBlock, -, -, hValue, -⟩ :=
     buildPayload_spec h
   obtain ⟨hashes, hHashes, hApply, -⟩ := runBody_eq_ok.mp hR
   obtain ⟨state, body, txs, hDao, hStart, hTxs, hReceipts⟩ := applyBody_receipts hApply
   rw [hBlock]
+  -- A build runs only before Hegotá.
+  have hfork : fork < .hegota := Nat.lt_of_not_le fun hle => by
+    rw [buildPayload_eq_error_of_hegota_le hle] at h
+    cases h
   obtain ⟨-, outs, hOuts, hSum, hRuns⟩ :=
-    applyTransactions_priorityFees (baseFeeOf (blockEnvironment chain.config hashes
-      (buildHeader chain.config parent parentHash attributes choices))) hTxs
+    applyTransactions_priorityFees hfork (baseFeeOf (blockEnvironment chain.config hashes
+      (buildHeader chain.config parent parentHash attributes choices) chain.parentFork)) hTxs
   refine ⟨hashes, state, body, outs, hHashes, hDao, hStart, hOuts, ?_, fun i hi => ?_⟩
   · rw [hValue, hReceipts]
     exact hSum

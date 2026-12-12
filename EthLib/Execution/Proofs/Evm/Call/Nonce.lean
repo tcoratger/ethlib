@@ -112,6 +112,30 @@ theorem nonceLe_incrementNonce {tx tx' : TransactionState} {address : Address}
     (h : tx.incrementNonce fork address = .ok tx') : NonceLe tx tx' :=
   nonceLe_modifyState (fun _ _ hf => by cases hf; exact Nat.le_succ _) h
 
+/-- An adoption of code lowers no nonce. -/
+theorem nonceLe_adoptCode (tx : TransactionState) (address : Address)
+    (codeHash : EthLib.Base.Hash32) : NonceLe tx (tx.adoptCode address codeHash) := by
+  intro other
+  unfold TransactionState.getAccount
+  by_cases hne : other = address
+  · subst hne
+    rw [TransactionState.getAccountOptional_adoptCode_self]
+    cases tx.getAccountOptional other <;> exact Nat.le_refl _
+  · rw [TransactionState.getAccountOptional_adoptCode_of_ne tx codeHash hne]
+    exact Nat.le_refl _
+
+/-- An adoption of code raises no nonce. -/
+theorem nonceLe_adoptCode_rev (tx : TransactionState) (address : Address)
+    (codeHash : EthLib.Base.Hash32) : NonceLe (tx.adoptCode address codeHash) tx := by
+  intro other
+  unfold TransactionState.getAccount
+  by_cases hne : other = address
+  · subst hne
+    rw [TransactionState.getAccountOptional_adoptCode_self]
+    cases tx.getAccountOptional other <;> exact Nat.le_refl _
+  · rw [TransactionState.getAccountOptional_adoptCode_of_ne tx codeHash hne]
+    exact Nat.le_refl _
+
 /-- A new code lowers no nonce. -/
 theorem nonceLe_setCode {tx tx' : TransactionState} {address : Address} {code : ByteArray}
     (h : tx.setCode fork address code = .ok tx') : NonceLe tx tx' := by
@@ -175,13 +199,23 @@ theorem stepRules_nonceLe :
     StepRules fork (fun a b : Evm fork Meter => NonceLe a.state b.state) where
   trans := NonceLe.trans
   static h := h.nonceLe
-  sstore _ _ _ _ h := nonceLe_setStorage h
-  tstore _ _ _ _ := NonceLe.of_getAccountOptional fun _ => rfl
+  sstore _ _ _ _ h _ := nonceLe_setStorage h
+  tstore _ _ _ := NonceLe.of_getAccountOptional fun _ => rfl
   log _ hs _ _ _ := by rw [hs]; exact NonceLe.refl _
   selfdestruct _ _ h := nonceLe_finishSelfdestruct h
   -- A creation raises the nonce of the creator.
   incrementNonce _ _ _ h := nonceLe_incrementNonce h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact NonceLe.refl _
   incorporate h := by rw [state_incorporateChild]; exact h
+
+/-- A successful APPROVE keeps or raises every nonce: it consumes the nonce of the sender. -/
+theorem nonceLe_approveStep {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    NonceLe evm.state after.state :=
+  rel_approveStep NonceLe.refl NonceLe.trans nonceLe_incrementNonce nonceLe_setAccountBalance
+    nonceLe_setStorage h
 
 /-- A result of a step from `evm` that keeps or raises every nonce.
 
@@ -199,7 +233,7 @@ abbrev NonceResult (evm : Evm fork Meter) : StepResult fork Meter → Prop :=
 That holds in a static frame too. -/
 theorem nonceResult_step {evm : Evm fork Meter} {result : StepResult fork Meter}
     (h : step fork evm = .ok result) : NonceResult evm result :=
-  stepRules_nonceLe.step h
+  stepRules_nonceLe.step_of_approve (fun _ => nonceLe_approveStep) h
 
 /-! ## A run of a frame -/
 
@@ -217,7 +251,7 @@ theorem nonceLe_runFrame [LawfulGasMeter Meter] {bound : Nat}
     {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound}
     (h : runFrame (step fork) (step_decreases fork) bound runChild evm within = .ok after) :
     NonceLe evm.state after.state :=
-  stepRules_nonceLe.runFrame runs h
+  stepRules_nonceLe.runFrame_of_approve nonceLe_approveStep runs h
 
 /-! ## Messages -/
 
@@ -293,7 +327,7 @@ theorem processMessage_nonceLe [LawfulGasMeter Meter] (n : Nat) :
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
         NonceLe state ended.val.state) := by
   have both := (stepRules_nonceLe (fork := fork) (Meter := Meter)).and stepRules_parent
-    |>.processMessage
+    |>.processMessage_of_approve (fun h => ⟨nonceLe_approveStep h, parent_approveStep h⟩)
     (M := fun _ state _ _ ended => NonceLe state ended.state ∧ ended.state.parent = state.parent)
     (fun hentry hrun => nonceLe_rollbackOnError hentry hrun)
     (fun hp hm hd => nonceLe_prepareCreation_depositCode hp hm hd)

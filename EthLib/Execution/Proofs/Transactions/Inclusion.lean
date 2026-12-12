@@ -27,7 +27,7 @@ open EthLib.Execution.Fees.BlobBaseFee
 /-- Two errors with one code come from one constructor. -/
 theorem InclusionError.code_injective (e₁ e₂ : InclusionError) (h : e₁.code = e₂.code) :
     e₁.ctorIdx = e₂.ctorIdx := by
-  -- A wrapped transaction error has a code of at most 16, and every other code is above 200.
+  -- A wrapped transaction error has a code of at most 22, and every other code is above 200.
   have apart : ∀ (e : TransactionError) (f : InclusionError), (∀ t, f ≠ .transaction t) →
       (InclusionError.transaction e).code ≠ f.code := by
     intro e f hf hc
@@ -72,8 +72,9 @@ theorem checkBlockGas_ok_iff {fork : Fork} {env : BlockEnvironment fork} {used :
       executionCapacity fork tx ≤ env.gasLimit - used.execution ∧
         (fork ≥ .glamsterdam → tx.gas.toNat ≤ env.gasLimit - used.state) ∧
         calculateTotalBlobGas tx ≤ maxBlobGasPerBlock env - used.blob := by
-  simp only [checkBlockGas, bind_ok_iff, failIf_ok_iff, decide_eq_false_iff_not, Nat.not_lt,
-    not_and, exists_const]
+  unfold checkBlockGas checkGasCapacity
+  by_cases hg : fork ≥ .glamsterdam <;>
+    simp [hg, bind_ok_iff, failIf_ok_iff, decide_eq_false_iff_not, Nat.not_lt]
 
 /-- A sender may send a transaction exactly when it passes the nonce, balance and code rules.
 

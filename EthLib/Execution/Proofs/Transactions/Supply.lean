@@ -98,15 +98,26 @@ theorem supply_prepareFirstFrame {chainId : Nat} {message : Message fork}
     exact run.result_of (fun _ => (read _ _).trans base)
       fun _ _ _ => (read _ _).trans ((read _ _).trans base)
 
+/-- The output of a frame keeps or lowers the supply of the frame, and its created accounts. -/
+theorem supplyLe_ofFrame (evm : Evm fork Meter) (refund : Nat) (touched : Std.ExtTreeSet Address) :
+    SupplyLe fork evm.state (CallOutput.ofFrame evm refund touched).state := by
+  rw [state_ofFrame]
+  split
+  · exact SupplyLe.refl _
+  · exact SupplyLe.of_eq (State.TransactionState.supply_writePendingCode fork _)
+      (State.TransactionState.writePendingCode_fields fork _).2.2.2.1
+
 /-- The message of a transaction keeps or lowers the supply, at every fork.
 
-It keeps it from Glamsterdam, and from Cancun when the end state has no created account. -/
+It keeps it from Glamsterdam, and from Cancun when the end state has no created account.
+
+From Hegotá, the message must approve no payment: that debits the payer, by EIP-8141. -/
 theorem supplyLe_processMessageCall [LawfulGasMeter Meter] {chainId : Nat}
     {message : Message fork} {state : State.TransactionState} {substate : Substate}
     {auths : List Authorization} {paid : Std.ExtTreeSet Address} {output : CallOutput}
     (h : processMessageCall (Meter := Meter) chainId message state substate auths paid =
-      .ok output) :
-    SupplyLe fork state output.state := by
+      .ok output)
+    (hp : fork < .hegota ∨ NoPayment message.txEnv) : SupplyLe fork state output.state := by
   rw [processMessageCall_unfold] at h
   split at h
   · split at h
@@ -116,15 +127,17 @@ theorem supplyLe_processMessageCall [LawfulGasMeter Meter] {chainId : Nat}
   rename_i first hfirst
   have start : SupplyLe fork state first.state :=
     SupplyLe.of_eq (supply_prepareFirstFrame hfirst) (createdAccounts_prepareFirstFrame hfirst)
+  -- The first frame keeps the transaction of the message.
+  have hplain : fork < .hegota ∨ NoPayment first.message.txEnv := by
+    rw [txEnv_prepareFirstFrame hfirst]
+    exact hp
   split at h
   · obtain ⟨⟨evm, used⟩, hrun, h⟩ := bind_ok_iff.mp h
     cases h
-    rw [state_ofFrame]
-    exact start.trans (supplyLe_processCreateMessage hrun)
+    exact (start.trans (supplyLe_processCreateMessage hrun hplain)).trans (supplyLe_ofFrame _ _ _)
   · obtain ⟨⟨evm, used⟩, hrun, h⟩ := bind_ok_iff.mp h
     cases h
-    rw [state_ofFrame]
-    exact start.trans (supplyLe_processMessage hrun)
+    exact (start.trans (supplyLe_processMessage hrun hplain)).trans (supplyLe_ofFrame _ _ _)
 
 end Meter
 
@@ -281,7 +294,7 @@ private theorem deleteAccounts_facts {state state' : State.TransactionState}
       | cons address rest ih =>
         rw [List.foldl_cons, ih]
         split <;> rfl
-  unfold deleteAccounts at h
+  unfold deleteAccounts deleteMarkedAccounts at h
   obtain ⟨mid, hm, h⟩ := bind_ok_iff.mp h
   cases h
   rw [Std.ExtTreeSet.foldlM_eq_foldlM_toList] at hm
@@ -371,10 +384,10 @@ theorem runTransaction_supply {Meter : Type} [GasMeter Meter] [LawfulGasMeter Me
         out.state.supply + burnedFees env tx out.gasUsed =
           (State.TransactionState.ofBlock block).supply) := by
   -- The sender buys the gas: it pays the gas limit at the price per gas, and the fee of its blobs.
-  obtain ⟨target, bought, message, output, settled, -, hbought, -, houtput, -, hs, hd⟩ :=
-    runTransaction_eq_ok h
+  obtain ⟨target, bought, message, output, settled, hrun⟩ := runTransaction_eq_ok h
+  obtain ⟨-, hbought, -, houtput, -, hs, hd⟩ := id hrun
   -- The message then keeps or lowers the supply, since only SELFDESTRUCT can burn ether in it.
-  have hmsg := supplyLe_processMessageCall houtput
+  have hmsg := supplyLe_processMessageCall houtput (.inr (NoPayment.of_none (hrun.plain _)))
   have cset := createdAccounts_settleGas hs
   -- Before Glamsterdam, the deletions at the end remove the balance of each account to delete.
   obtain ⟨hdel, cdel, hdelEq⟩ := supply_deleteAccounts hd
@@ -419,8 +432,6 @@ theorem processTransaction_supply {env : BlockEnvironment fork} {block : State.B
         out.state.supply + burnedFees env tx out.gasUsed =
           (State.TransactionState.ofBlock block).supply) := by
   rw [processTransaction_unfold] at h
-  split at h
-  · cases h
   split at h
   · exact runTransaction_supply hMin hPrice h
   · exact runTransaction_supply hMin hPrice h

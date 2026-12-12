@@ -170,13 +170,15 @@ theorem resumeCreate_eq {caller child : Evm fork Nat} {address : Address}
 theorem instruction_create : instruction (Meter := Nat) fork .create = none := by
   simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
     environmentStep, accountStep, storageStep, transientStorageStep, logOpStep,
-    selfdestructOpStep, HOrElse.hOrElse, OrElse.orElse, Option.orElse]
+    selfdestructOpStep, frameStep, setselfdelegateOpStep, HOrElse.hOrElse, OrElse.orElse,
+    Option.orElse]
 
 /-- CREATE2 is no instruction of the frame alone: it sends a message. -/
 theorem instruction_create2 : instruction (Meter := Nat) fork .create2 = none := by
   simp [instruction, stackOnlyStep, controlFlowStep, memoryDataStep, returnOpStep,
     environmentStep, accountStep, storageStep, transientStorageStep, logOpStep,
-    selfdestructOpStep, HOrElse.hOrElse, OrElse.orElse, Option.orElse]
+    selfdestructOpStep, frameStep, setselfdelegateOpStep, HOrElse.hOrElse, OrElse.orElse,
+    Option.orElse]
 
 /-- CREATE runs the step of a creation. -/
 theorem messageInstruction_create :
@@ -291,8 +293,12 @@ theorem createKindWith (hfork : .berlin ≤ fork) (hglam : fork < .glamsterdam) 
     createStep_child hfork hglam hst hstatic hinit hbal hnonce hdepth haddr hdeploy hgas
   refine ⟨hrun', caller, msg, resumeCreate fork caller 0 address, ?_, ?_⟩
   · rw [step_of_messageInstruction (by rw [hc, hpc]; exact hlt)
-      (by simp only [hc, hpc, hbyte]; exact decoded) hnone hrun]
-    exact hstep
+      (by simp only [hc, hpc, hbyte]; exact decoded) hnone hrun ?_]
+    · exact hstep
+    -- Before Glamsterdam, no frame is pure.
+    · intro h
+      simp only [TransactionEnvironment.pure, Bool.and_eq_true, decide_eq_true_eq] at h
+      exact absurd (Nat.lt_of_le_of_lt h.1 hglam) (by decide : ¬Fork.hegota < .glamsterdam)
   · intro child hchild hcallee
     have hlen : caller.stack.val.length < STACK_LIMIT := by
       have := evm.stack.property

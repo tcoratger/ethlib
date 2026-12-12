@@ -16,6 +16,8 @@ Then it holds of each instruction of the stack, of the program counter and of me
 So it does of each read of the environment or of another account, and of SLOAD.
 
 So it does of TLOAD, TSTORE, each LOG, RETURN and the step before REVERT.
+
+It also holds of each instruction of a frame transaction but APPROVE.
 -/
 
 @[expose] public section
@@ -718,6 +720,94 @@ theorem logOpStep_keeps (rules : ChargeRules R) {op : Op}
   case log =>
     subst hf
     exact rules.logStep_keeps h
+
+/-! ## The instructions of a frame transaction other than APPROVE -/
+
+/-- TXPARAM keeps the relation. -/
+theorem txparamStep_keeps (rules : ChargeRules R) {evm after : Evm fork Meter}
+    (h : txparamStep evm = .ok after) : R evm after := by
+  obtain ⟨⟨_, _⟩, h1, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, h2, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, h3, h⟩ := Base.bind_ok_iff.mp h
+  cases h
+  exact rules.post (rules.trans (rules.popWord_keeps h1)
+    (rules.trans (rules.chargeGas_keeps h2) (rules.pushWord_keeps h3)))
+
+/-- Each read of two words keeps the relation. -/
+theorem twoWordRead_keeps (rules : ChargeRules R) {evm after : Evm fork Meter}
+    (h : framedataloadStep evm = .ok after ∨ frameparamStep evm = .ok after ∨
+      txtraceStep evm = .ok after) :
+    R evm after := by
+  rcases h with h | h | h <;>
+  · obtain ⟨⟨_, _⟩, h1, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨⟨_, _⟩, h2, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨_, h3, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨_, h4, h⟩ := Base.bind_ok_iff.mp h
+    cases h
+    exact rules.post (rules.trans (rules.popWord_keeps h1) (rules.trans (rules.popWord_keeps h2)
+      (rules.trans (rules.chargeGas_keeps h3) (rules.pushWord_keeps h4))))
+
+/-- HASCLAIM keeps the relation. -/
+theorem hasclaimStep_keeps (rules : ChargeRules R) {evm after : Evm fork Meter}
+    (h : hasclaimStep evm = .ok after) : R evm after := by
+  obtain ⟨⟨_, _⟩, h1, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨⟨_, _⟩, h2, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨⟨_, _⟩, h3, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, h4, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+  obtain ⟨_, h5, h⟩ := Base.bind_ok_iff.mp h
+  cases h
+  exact rules.post (rules.trans (rules.popWord_keeps h1) (rules.trans (rules.popWord_keeps h2)
+    (rules.trans (rules.popWord_keeps h3)
+      (rules.trans (rules.chargeGas_keeps h4) (rules.pushWord_keeps h5)))))
+
+/-- A copy to memory of four words of operands keeps the relation. -/
+theorem fourWordCopy_keeps (rules : ChargeRules R) {evm after : Evm fork Meter}
+    (h : (∃ base source, frameCopy base source evm = .ok after) ∨
+      eventdatacopyStep evm = .ok after) :
+    R evm after := by
+  rcases h with ⟨_, _, h⟩ | h <;>
+  · obtain ⟨⟨_, _⟩, h1, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨⟨_, _⟩, h2, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨⟨_, _⟩, h3, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨⟨_, _⟩, h4, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨_, h5, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
+    obtain ⟨_, hv, h⟩ := Base.bind_ok_iff.mp h
+    cases h
+    exact rules.post (rules.trans (rules.popWord_keeps h1) (rules.trans (rules.popWord_keeps h2)
+      (rules.trans (rules.popWord_keeps h3) (rules.trans (rules.popWord_keeps h4)
+        (rules.chargeGasAndMemory_keeps h5)))))
+      (size := fun hmod => by
+        simp only [advance]
+        refine size_memoryWrite_chargeGasAndMemory hmod h5 ?_
+        first
+          | exact size_bufferBytes _ _ _
+          | exact size_eventData (available_eq_ok hv))
+
+/-- Each instruction of a frame transaction but APPROVE keeps the relation. -/
+theorem frameStep_keeps_of_ne_approve (rules : ChargeRules R) {op : Op}
+    {f : Evm fork Meter → Except EvmError (Evm fork Meter)} {evm after : Evm fork Meter}
+    (hf : frameStep fork op = some f) (hop : op ≠ .approve) (h : f evm = .ok after) :
+    R evm after := by
+  unfold frameStep at hf
+  split at hf
+  · cases op <;>
+      simp only [Option.some.injEq, reduceCtorEq, Option.ite_none_right_eq_some] at hf <;>
+      (try replace hf := hf.2) <;> subst hf
+    case approve => exact absurd rfl hop
+    case txparam => exact rules.txparamStep_keeps h
+    case framedataload => exact rules.twoWordRead_keeps (.inl h)
+    case frameparam => exact rules.twoWordRead_keeps (.inr (.inl h))
+    case hasclaim => exact rules.hasclaimStep_keeps h
+    case txtrace => exact rules.twoWordRead_keeps (.inr (.inr h))
+    case eventdatacopy => exact rules.fourWordCopy_keeps (.inr h)
+    all_goals exact rules.fourWordCopy_keeps (.inl ⟨_, _, h⟩)
+  · cases hf
 
 end ChargeRules
 

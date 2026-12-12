@@ -322,7 +322,8 @@ theorem stateGasUsed_chargeCodeDeposit (h : fork ≥ .glamsterdam) {meter after 
 /-- From Glamsterdam, a creation that deploys its code deploys at most 65536 bytes. -/
 theorem depositCode_size_le (h : fork ≥ .glamsterdam) {snapshot : TransactionState}
     {evm after : Evm fork Meter} (hd : depositCode fork snapshot evm = .ok after)
-    (ok : after.error = none) : evm.output.size ≤ 65536 := by
+    (ok : after.error = none) :
+    evm.output.size ≤ 65536 := by
   have hm : maxCodeSize fork = some 65536 := by simp only [maxCodeSize, gasSchedule, h, ite_true]
   unfold depositCode at hd
   dsimp only at hd

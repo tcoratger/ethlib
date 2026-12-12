@@ -2,6 +2,7 @@ module
 
 public import EthLib.Execution.Proofs.Blocks.AccessListRebuild
 public import EthLib.Execution.Proofs.Blocks.Replay
+public import EthLib.Execution.Proofs.Transactions.FrameNoncesFit
 public import EthLib.Execution.Proofs.Transactions.NoncesFit
 public import EthLib.Execution.Proofs.Blocks.Unfold
 
@@ -44,14 +45,31 @@ theorem applyTransaction_noncesFit {env : BlockEnvironment fork} {index : Nat}
   exact BodyState.noncesFit_join txRun.bodyOk
     (noncesFit_processTransaction hfit txRun.includedOk txRun.outOk)
 
+/-- A frame transaction that enters the body keeps every nonce within the bound. -/
+theorem applyFrameTransaction_noncesFit {env : BlockEnvironment fork} {index : Nat}
+    {before after : BodyOutput fork} {tx : FrameTransactions.FrameTransaction}
+    (hfit : before.block.NoncesFit)
+    (h : applyFrameTransaction (N := Except BlockError) env index before tx = .ok after) :
+    after.block.NoncesFit := by
+  obtain ⟨included, out, hcheck, hout, hjoin, -⟩ := applyFrameTransaction_eq_ok h
+  exact BodyState.noncesFit_join hjoin (processFrameTransaction_noncesFit hfit hcheck hout)
+
+/-- A transaction of a body that enters it keeps every nonce within the bound. -/
+theorem applyBodyTransaction_noncesFit {env : BlockEnvironment fork} {index : Nat}
+    {before after : BodyOutput fork} {tx : Transaction} (hfit : before.block.NoncesFit)
+    (h : applyBodyTransaction env index before tx = .ok after) :
+    after.block.NoncesFit := by
+  rcases applyBodyTransaction_cases h with ⟨-, h⟩ | ⟨_, rfl, -, h⟩
+  · exact applyTransaction_noncesFit hfit h
+  · exact applyFrameTransaction_noncesFit hfit h
+
 /-- The transactions of a block keep every nonce within the bound. -/
 theorem applyTransactions_noncesFit {env : BlockEnvironment fork} {body : BodyState}
     {transactions : List Transaction} {output : BodyOutput fork} (hfit : body.block.NoncesFit)
     (h : applyTransactions env body transactions = .ok output) :
     output.block.NoncesFit :=
-  (applyTransactions_steps (fun a b : BodyOutput fork => a.block.NoncesFit → b.block.NoncesFit)
-    (fun _ => id) (fun hab hbc fit => hbc (hab fit)) (fun h fit => applyTransaction_noncesFit fit h)
-    h).1 hfit
+  applyTransactions_invariant (fun b : BodyOutput fork => b.block.NoncesFit)
+    (fun _ fit h => applyBodyTransaction_noncesFit fit h) hfit h
 
 /-- A system call keeps every nonce within the bound, at every fork. -/
 theorem systemCall_noncesFit {env : BlockEnvironment fork} {block : BlockState}
@@ -85,12 +103,30 @@ private theorem readRequests_noncesFit {env : BlockEnvironment fork} {body : Bod
     cases h
     exact hfit
 
+/-- The nonces of EIP-8253 keep every nonce within the bound. -/
+theorem bumpNonces_noncesFit {block : BlockState} {accounts : List Address}
+    {tx : TransactionState} (hfit : block.NoncesFit)
+    (h : bumpNonces fork block accounts = .ok tx) : tx.NoncesFit := by
+  intro address
+  rw [getAccount_bumpNonces h]
+  split
+  · simp [Evm.MAX_NONCE]
+  · exact hfit address
+
+/-- The bump of EIP-8253 keeps every nonce within the bound. -/
+theorem bumpBody_noncesFit {env : BlockEnvironment fork} {body body' : BodyState}
+    (hfit : body.block.NoncesFit) (h : bumpBody env body = .ok body') : body'.block.NoncesFit := by
+  rcases bumpBody_eq_ok h with rfl | ⟨tx, htx, hjoin⟩
+  · exact hfit
+  · exact BodyState.noncesFit_join hjoin (bumpNonces_noncesFit hfit htx)
+
 /-- The system calls at the start of a block keep every nonce within the bound. -/
 theorem startSystemCalls_noncesFit {env : BlockEnvironment fork} {parentHash : Hash32}
-    {body body' : BodyState} (hfit : body.block.NoncesFit)
-    (h : startSystemCalls env parentHash body = .ok body') :
+    {body0 body' : BodyState} (hfit0 : body0.block.NoncesFit)
+    (h : startSystemCalls env parentHash body0 = .ok body') :
     body'.block.NoncesFit := by
-  obtain ⟨mid, hFirst, hNoFirst, hSecond, hNoSecond⟩ := startSystemCalls_eq_ok h
+  obtain ⟨body, mid, hBump, hFirst, hNoFirst, hSecond, hNoSecond⟩ := startSystemCalls_eq_ok h
+  have hfit : body.block.NoncesFit := bumpBody_noncesFit hfit0 hBump
   have first : mid.block.NoncesFit := by
     by_cases hd : .dencun ≤ fork
     · obtain ⟨out, hout, hjoin⟩ := hFirst hd
@@ -174,8 +210,9 @@ theorem stateTransition_noncesFit {chain : BlockChain} {block : Block fork Trans
     {checkSeal : Bool} {post : State} (hfit : chain.state.NoncesFit)
     (h : stateTransition chain block checkSeal = .ok post) :
     post.NoncesFit := by
-  obtain ⟨env, output, hbody, hread⟩ := stateTransition_body h
-  have fit := applyBody_noncesFit ((State.BlockState.noncesFit_ofState_iff _).mpr hfit) hbody
+  obtain ⟨env, output, hbody, -, hread⟩ := stateTransition_body h
+  have fit :=
+    applyBody_noncesFit ((State.BlockState.noncesFit_ofState_iff _).mpr hfit) hbody
   refine (State.BlockState.noncesFit_ofState_iff post).mp fun address => ?_
   rw [hread]
   exact fit address
@@ -201,18 +238,26 @@ The state before the block must also hold every nonce at most `2^64 - 1`.
 The list holds a nonce in 64 bits, and the bound before and after the block makes that lossless. -/
 theorem stateTransition_rebuild_nonce {chain : BlockChain} {block : Block fork Transaction}
     {checkSeal : Bool} {post : State} {P : BlockState → Prop} {W : Address → Prop}
+    {T : BlockState → Transaction → Prop}
     (hFork : .glamsterdam ≤ fork)
     (hkeep : ∀ hashes, recentHashes chain.recent = .ok hashes →
-      KeepsFollowable (blockEnvironment chain.config hashes block.header) P W)
+      KeepsFollowable (blockEnvironment chain.config hashes block.header chain.parentFork none
+          chain.verifiers) P W T)
+    (htx : ∀ hashes, recentHashes chain.recent = .ok hashes →
+      TransactionsMeet (blockEnvironment chain.config hashes block.header chain.parentFork none
+          chain.verifiers) block
+        ⟨chain.state, ∅, ∅, ∅, ∅⟩ T)
     (hstart : P ⟨chain.state, ∅, ∅, ∅, ∅⟩) (hlength : block.transactions.length < 2 ^ 32 - 1)
     (hwipes : ∀ hashes output, recentHashes chain.recent = .ok hashes →
-      applyBody chain.config (blockEnvironment chain.config hashes block.header) block
+      applyBody chain.config (blockEnvironment chain.config hashes block.header
+          chain.parentFork none chain.verifiers) block
         ⟨chain.state, ∅, ∅, ∅, ∅⟩ = .ok output →
       ∀ address ∈ output.block.storageClears, W address)
     (hfit : chain.state.NoncesFit) (h : stateTransition chain block checkSeal = .ok post) :
     ∃ hashes output,
       recentHashes chain.recent = .ok hashes ∧
-      applyBody chain.config (blockEnvironment chain.config hashes block.header) block
+      applyBody chain.config (blockEnvironment chain.config hashes block.header
+          chain.parentFork none chain.verifiers) block
         ⟨chain.state, ∅, ∅, ∅, ∅⟩ = .ok output ∧
       BlockAccessList.hash output.body.builder.build =
         .ok (block.header.blockAccessListHash hFork) ∧
@@ -221,7 +266,7 @@ theorem stateTransition_rebuild_nonce {chain : BlockChain} {block : Block fork T
           UInt64.toNat (output.body.builder.build.nonceAfter address
             (UInt64.ofNat ((chain.state.getAccountOptional address).getD EMPTY_ACCOUNT).nonce)) :=
   let ⟨hashes, output, hHashes, hOutput, hHash, hall⟩ :=
-    stateTransition_rebuild hFork hkeep hstart hlength hwipes h
+    stateTransition_rebuild hFork hkeep htx hstart hlength hwipes h
   ⟨hashes, output, hHashes, hOutput, hHash, fun address =>
     (toNat_ofNat_nonce (stateTransition_noncesFit hfit h) address).trans
       (congrArg UInt64.toNat (hall address).2.1)⟩
@@ -334,13 +379,19 @@ theorem applyBody_nonceChanges_le {config : ChainConfig} {env : BlockEnvironment
       simp [BodyState.init, AccessListBuilder.init] at hn⟩
   -- The system calls at the start.
   have fitSys : BodyFits run.started := by
-    obtain ⟨mid, hFirst, hNoFirst, hSecond, hNoSecond⟩ := startSystemCalls_eq_ok run.startedOk
+    obtain ⟨bumped, mid, hBump, hFirst, hNoFirst, hSecond, hNoSecond⟩ :=
+      startSystemCalls_eq_ok run.startedOk
+    -- The nonces of EIP-8253 are 1, within the bound.
+    have fitBumped : BodyFits bumped := by
+      rcases bumpBody_eq_ok hBump with rfl | ⟨tx, htx, hjoin⟩
+      · exact fitInit
+      · exact fitInit.join (bumpNonces_noncesFit fitInit.1 htx) hjoin
     have first : BodyFits mid := by
       by_cases hd : .dencun ≤ fork
       · obtain ⟨out, hout, hjoin⟩ := hFirst hd
-        exact fitInit.systemCall hout hjoin
+        exact fitBumped.systemCall hout hjoin
       · rw [hNoFirst hd]
-        exact fitInit
+        exact fitBumped
     by_cases hp : .pectra ≤ fork
     · obtain ⟨out, hout, hjoin⟩ := hSecond hp
       exact first.systemCall hout hjoin
@@ -348,14 +399,17 @@ theorem applyBody_nonceChanges_le {config : ChainConfig} {env : BlockEnvironment
       exact first
   -- The transactions, each at its own position.
   have fitTxs : BodyFits run.txs.body :=
-    (applyTransactions_steps (fun a b : BodyOutput fork => BodyFits a.body → BodyFits b.body)
-      (fun _ => id) (fun hab hbc fit => hbc (hab fit))
-      (fun hstep fit => by
-        obtain ⟨txRun, rfl⟩ := applyTransaction_steps hstep
-        -- A new position keeps the block state and the records.
-        exact BodyFits.join (by exact fit)
-          (noncesFit_processTransaction fit.1 txRun.includedOk txRun.outOk) txRun.bodyOk)
-      run.txsOk).1 fitSys
+    applyTransactions_invariant (fun b : BodyOutput fork => BodyFits b.body)
+      (fun _ fit hstep => by
+        rcases applyBodyTransaction_cases hstep with ⟨-, hstep⟩ | ⟨_, rfl, -, hstep⟩
+        · obtain ⟨txRun, rfl⟩ := applyTransaction_steps hstep
+          -- A new position keeps the block state and the records.
+          exact BodyFits.join (by exact fit)
+            (noncesFit_processTransaction fit.1 txRun.includedOk txRun.outOk) txRun.bodyOk
+        · obtain ⟨included, out, hcheck, hout, hjoin, -⟩ := applyFrameTransaction_eq_ok hstep
+          exact BodyFits.join (by exact fit)
+            (processFrameTransaction_noncesFit fit.1 hcheck hout) hjoin)
+      fitSys run.txsOk
   -- A new position keeps the block state and the records.
   have fitBegin : BodyFits (run.txs.body.beginIndex (block.transactions.length + 1)) := fitTxs
   -- The withdrawals change only balances.

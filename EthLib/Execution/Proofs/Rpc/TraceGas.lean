@@ -45,6 +45,8 @@ private theorem step_child {evm caller : Evm fork Meter} {message : Message fork
     · cases h
     · rename_i op hop
       split at h
+      · cases h
+      split at h
       · obtain ⟨_, -, hc⟩ := Base.map_ok_iff.mp h; cases hc
       · split at h
         · rename_i run hrun
@@ -289,7 +291,7 @@ private theorem runFrameWith_after
       exact after_error config pre rfl
     · simp only [bind, StateT.bind, modify, modifyGet, MonadStateOf.modifyGet,
         StateT.modifyGet, pure, Except.bind, Except.pure] at h
-      have keep := (stepRules_messageCode (fork := fork) (Meter := Nat)).step hs
+      have keep := StepRules.step_keepsMessageCode (Meter := Nat) hs
       have lower := decreases running hs
       have := ih _ lower _ _ _ h
         (before_next config pre keep.1 keep.2 (gasHeld_le_of_measure_lt lower)) rfl
@@ -310,7 +312,7 @@ private theorem runFrameWith_after
         rw [hr] at h
         -- The end of the message adds no entry.
         dsimp only [Tracer.observe, id] at h
-        have keep := ((stepRules_messageCode (fork := fork) (Meter := Nat)).step hs).1.1
+        have keep := (StepRules.step_keepsMessageCode (Meter := Nat) hs).1.1
         rw [(step_child hs).1, keep] at post
         cases hres : resume child with
         | error e =>
@@ -345,24 +347,29 @@ private theorem pure_ok {α : Type} {a b : α} {s s' : Tracer}
     (h : (pure b : StateT Tracer (Except EvmError) α) s = .ok (a, s')) : s' = s := by
   simp_all [pure, StateT.pure, Except.pure]
 
-/-- The match on a precompile run leaves the state as it is when both branches are pure. -/
-private theorem precompile_state {β : Type} {x : Option (Evm fork Nat)}
-    {h_1 : (after : Evm fork Nat) → x = some after → StateT Tracer (Except EvmError) β}
-    {h_2 : x = none → StateT Tracer (Except EvmError) β}
+/-- The match on a precompile run leaves the state as it is when it succeeds.
+
+Its two branches that give a frame are pure, and its third throws. -/
+private theorem precompile_state {β : Type} {x : Except EvmError (Option (Evm fork Nat))}
+    {h_1 : (after : Evm fork Nat) → x = .ok (some after) → StateT Tracer (Except EvmError) β}
+    {h_2 : x = .ok none → StateT Tracer (Except EvmError) β}
+    {h_3 : (e : EvmError) → x = .error e → StateT Tracer (Except EvmError) β}
     (p1 : ∀ after e, ∃ v, h_1 after e = pure v) (p2 : ∀ e, ∃ v, h_2 e = pure v)
+    (p3 : ∀ e he, h_3 e he = throw e)
     {s s' : Tracer} {b : β}
-    (h : processMessageWith.match_1 fork (fun _ => StateT Tracer (Except EvmError) β) x h_1 h_2 s =
-      .ok (b, s')) : s' = s := by
-  cases x with
-  | none =>
-    obtain ⟨v, hv⟩ := p2 rfl
-    rw [show processMessageWith.match_1 fork (fun _ => StateT Tracer (Except EvmError) β) none
-      h_1 h_2 = h_2 rfl from rfl, hv] at h
+    (h : processMessageWith.match_1 fork (fun _ => StateT Tracer (Except EvmError) β) x h_1 h_2
+      h_3 s = .ok (b, s')) : s' = s := by
+  rcases x with e | (_ | a)
+  · rw [show processMessageWith.match_1 fork (fun _ => StateT Tracer (Except EvmError) β)
+      (.error e) h_1 h_2 h_3 = h_3 e rfl from rfl, p3] at h
+    simp [throw, throwThe, MonadExceptOf.throw, StateT.lift, bind, Except.bind] at h
+  · obtain ⟨v, hv⟩ := p2 rfl
+    rw [show processMessageWith.match_1 fork (fun _ => StateT Tracer (Except EvmError) β)
+      (.ok none) h_1 h_2 h_3 = h_2 rfl from rfl, hv] at h
     exact pure_ok h
-  | some a =>
-    obtain ⟨v, hv⟩ := p1 a rfl
-    rw [show processMessageWith.match_1 fork (fun _ => StateT Tracer (Except EvmError) β) (some a)
-      h_1 h_2 = h_1 a rfl from rfl, hv] at h
+  · obtain ⟨v, hv⟩ := p1 a rfl
+    rw [show processMessageWith.match_1 fork (fun _ => StateT Tracer (Except EvmError) β)
+      (.ok (some a)) h_1 h_2 h_3 = h_1 a rfl from rfl, hv] at h
     exact pure_ok h
 
 /-- The match on a deposit of code leaves the state as it is when it succeeds. -/
@@ -417,6 +424,18 @@ private theorem process_after (n : Nat) :
       first | simp only [ite_eq_left ht] at h | simp only [ite_eq_right ht] at h
       obtain ⟨⟨_, mid⟩, h1, hj⟩ := Base.stateT_bind_eq_ok h
       first | obtain rfl := liftExcept_ok h1 | obtain rfl := pure_ok h1
+      cases hv : message.codeAddress.filter (isProtocolVerifier fork) with
+      | some address =>
+        simp only [hv] at hj
+        by_cases hd : message.disablePrecompiles = true
+        · simp only [hd, ite_true] at hj
+          obtain rfl := pure_ok hj
+          exact fresh.after _
+        · simp only [hd] at hj
+          obtain rfl := pure_ok hj
+          exact fresh.after _
+      | none =>
+      simp only [hv] at hj
       cases hp : precompileAddress fork message with
       | some address =>
         simp only [hp] at hj
@@ -425,7 +444,8 @@ private theorem process_after (n : Nat) :
           obtain rfl := pure_ok hj
           exact fresh.after _
         · simp only [hd] at hj
-          obtain rfl := precompile_state (fun _ _ => ⟨_, rfl⟩) (fun _ => ⟨_, rfl⟩) hj
+          obtain rfl := precompile_state (fun _ _ => ⟨_, rfl⟩) (fun _ => ⟨_, rfl⟩)
+            (fun _ _ => rfl) hj
           exact fresh.after _
       | none =>
         simp only [hp] at hj
@@ -498,10 +518,8 @@ theorem traceRun_gas {fork : Fork} (config : TraceConfig) (early : fork < .glams
     tracer.logs[i + 1].gas + tracer.logs[i].gasCost = tracer.logs[i].gas := by
   have fresh : Fresh config {} := ⟨fun i hi => by simp at hi, .inr fun _ hb => by simp at hb⟩
   unfold traceRun at h
-  have specified : ¬Fork.hegota ≤ fork := fun hh =>
-    Nat.not_le_of_lt early (Nat.le_trans (by decide : Fork.glamsterdam ≤ .hegota) hh)
   have pre : ¬fork ≥ .glamsterdam := Nat.not_le_of_lt early
-  rw [processTransactionWith, ite_eq_right specified, ite_eq_right pre, runTransactionWith] at h
+  rw [processTransactionWith, ite_eq_right pre, runTransactionWith] at h
   obtain ⟨⟨_, t1⟩, h1, h⟩ := Base.stateT_bind_eq_ok h
   obtain rfl := liftExcept_ok h1
   obtain ⟨⟨_, t2⟩, h2, h⟩ := Base.stateT_bind_eq_ok h

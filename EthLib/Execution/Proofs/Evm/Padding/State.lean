@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Execution.Proofs.Evm.Padding.Basic
+public import EthLib.Execution.Evm.Instructions.FrameData
 
 /-!
 # Proofs: the instructions of the state run the same on code with the same bytes
@@ -62,5 +63,20 @@ theorem selfdestructOpStep_swapsCode {op : Op}
   intro evm code jumps _ _
   simp only [selfdestructStep, finishSelfdestruct, selfdestructTransfer]
   swap_code
+
+/-- Each instruction of a frame transaction runs the same on code with the same bytes. -/
+theorem frameStep_swapsCode {op : Op}
+    {run : Evm fork Meter → Except EvmError (Evm fork Meter)}
+    (hstep : frameStep fork op = some run) : SwapsCode run := by
+  unfold frameStep at hstep
+  split at hstep
+  · cases op <;>
+      simp only [Option.some.injEq, reduceCtorEq, Option.ite_none_right_eq_some] at hstep <;>
+      (try replace hstep := hstep.2) <;> subst hstep <;>
+      intro evm code jumps _ _ <;>
+      simp only [approveStep, txparamStep, framedataloadStep, frameCopy, frameparamStep,
+        hasclaimStep, txtraceStep, eventdatacopyStep, assertView] <;>
+      swap_code
+  · cases hstep
 
 end EthLib.Execution.Evm

@@ -326,6 +326,10 @@ theorem BlockGas.gasUsed_of_state_eq_zero {counts : BlockGas} (h : counts.state 
     counts.gasUsed = counts.execution := by
   simp [BlockGas.gasUsed, h]
 
+/-- Adding two counts to a third gives the same result in either order. -/
+theorem BlockGas.add_right_comm (a b c : BlockGas) : (a.add b).add c = (a.add c).add b := by
+  simp only [BlockGas.add, Nat.add_right_comm]
+
 /-- The execution gas of some parts of a block together is the sum of theirs. -/
 theorem BlockGas.sum_execution (parts : List BlockGas) :
     (BlockGas.sum parts).execution = (parts.map (·.execution)).sum := by
@@ -485,6 +489,17 @@ theorem buyGas_sender {fork : Fork} {env : Evm.BlockEnvironment fork}
         (Nat.lt_of_le_of_lt (Nat.sub_le _ _) (state.getAccount sender).balance.isLt)
     · rw [hread]
   · cases hf
+
+/-- Buying the gas keeps the pending code hashes. -/
+theorem pendingCode_buyGas {fork : Fork} {env : Evm.BlockEnvironment fork}
+    {state state' : TransactionState} {sender : Address} {tx : Transaction}
+    {lifted : LiftedRules} (h : buyGas env state sender tx lifted = .ok state') :
+    state'.pendingCode = state.pendingCode := by
+  unfold buyGas at h
+  obtain ⟨mid, hmid⟩ := TransactionState.incrementNonce_isOk fork state sender
+  simp only [hmid, bind, Except.bind] at h
+  exact (TransactionState.pendingCode_modifyState h).trans
+    (TransactionState.pendingCode_modifyState hmid)
 
 /-- A sender that does not hold the fee cannot buy the gas. -/
 theorem buyGas_of_lt {fork : Fork} {env : Evm.BlockEnvironment fork}

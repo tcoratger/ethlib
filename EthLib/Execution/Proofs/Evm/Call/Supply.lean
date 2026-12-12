@@ -292,10 +292,10 @@ theorem stepRules_supplyLe :
   trans := SupplyLe.trans
   static h := SupplyLe.of_eq (TransactionState.supply_eq_of_sameOutside h.state) h.created
   -- A write of storage keeps the supply.
-  sstore _ _ _ _ h :=
+  sstore _ _ _ _ h _ :=
     SupplyLe.of_eq (TransactionState.supply_setStorage h)
       (TransactionState.createdAccounts_setStorage h)
-  tstore _ _ _ _ := SupplyLe.of_eq rfl rfl
+  tstore _ _ _ := SupplyLe.of_eq rfl rfl
   log _ hs _ _ _ := by rw [hs]; exact SupplyLe.refl _
   -- Only SELFDESTRUCT can lower the supply.
   selfdestruct _ _ h := supplyLe_finishSelfdestruct h
@@ -303,6 +303,11 @@ theorem stepRules_supplyLe :
   incrementNonce _ _ _ h :=
     SupplyLe.of_eq (TransactionState.supply_incrementNonce h)
       (TransactionState.createdAccounts_modifyState h)
+  -- A pending indicator keeps the supply.
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact SupplyLe.of_eq rfl rfl
   incorporate h := by rw [state_incorporateChild]; exact h
 
 /-- Each write of a step other than SELFDESTRUCT keeps the supply exactly. -/
@@ -310,32 +315,101 @@ theorem ordinaryStepRules_supply :
     OrdinaryStepRules fork (fun a b : Evm fork Meter => b.state.supply = a.state.supply) where
   trans hab hbc := hbc.trans hab
   static h := TransactionState.supply_eq_of_sameOutside h.state
-  sstore _ _ _ _ h := TransactionState.supply_setStorage h
-  tstore _ _ _ _ := rfl
+  sstore _ _ _ _ h _ := TransactionState.supply_setStorage h
+  tstore _ _ _ := rfl
   log _ hs _ _ _ := by rw [hs]
   incrementNonce _ _ _ h := TransactionState.supply_incrementNonce h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    rfl
+  incorporate h := by rw [state_incorporateChild]; exact h
+
+/-- A consumption of the nonce domain keeps every balance. -/
+theorem balanceOf_consumeNonceSet {state mid : TransactionState}
+    {tx : FrameTransactions.FrameTransaction}
+    (h : FrameTransactions.consumeNonceSet fork state tx = .ok mid) (address : Address) :
+    mid.balanceOf address = state.balanceOf address :=
+  rel_consumeNonceSet (P := fun a b => ∀ x, b.balanceOf x = a.balanceOf x) (fun _ _ => rfl)
+    (fun hab hbc x => (hbc x).trans (hab x))
+    (fun {_ _ a} hn x => by
+      obtain ⟨hself, hother⟩ := TransactionState.getAccount_incrementNonce hn
+      unfold TransactionState.balanceOf
+      by_cases hx : x = a
+      · subst hx
+        rw [hself]
+      · unfold TransactionState.getAccount
+        rw [hother x hx])
+    (fun hs x => by
+      unfold TransactionState.balanceOf TransactionState.getAccount
+      rw [TransactionState.getAccountOptional_setStorage hs])
+    h address
+
+/-- A successful APPROVE keeps or lowers the supply: the escrow leaves the payer, by EIP-8141. -/
+theorem supply_approveStep_le {evm after : Evm fork Meter} (h : approveStep evm = .ok after) :
+    after.state.supply ≤ evm.state.supply := by
+  rcases (approveStep_writes h).2 with hs | ⟨_, _, _, _, ha⟩
+  · exact Nat.le_of_eq (congrArg TransactionState.supply hs)
+  rcases attemptApproval_approved ha with hs | ⟨mid, target, value, hc, hb, hv, -⟩
+  · exact Nat.le_of_eq (congrArg TransactionState.supply hs)
+  -- The consumption keeps every balance, and the escrow lowers the balance of the payer.
+  have hsum := TransactionState.supply_setAccountBalance hb
+  have hmid : mid.supply = evm.state.supply :=
+    TransactionState.supply_eq_of_balanceOf (balanceOf_consumeNonceSet hc)
+  have hbal := balanceOf_consumeNonceSet hc target
+  unfold TransactionState.balanceOf at hsum hbal
+  omega
+
+/-- Each write of a step keeps or lowers the supply, static frame or not. -/
+theorem stepRules_supply_le :
+    StepRules fork (fun a b : Evm fork Meter => b.state.supply ≤ a.state.supply) where
+  trans hab hbc := Nat.le_trans hbc hab
+  static h := (stepRules_supplyLe.static h).1
+  sstore evm key value state h hr := (stepRules_supplyLe.sstore evm key value state h hr).1
+  tstore evm key value := (stepRules_supplyLe.tstore evm key value).1
+  log log hs hsub hm hc := (stepRules_supplyLe.log log hs hsub hm hc).1
+  selfdestruct beneficiary refund h := (stepRules_supplyLe.selfdestruct beneficiary refund h).1
+  incrementNonce evm state hn h := (stepRules_supplyLe.incrementNonce evm state hn h).1
+  selfDelegate hf evm delegate code hc hd hz :=
+    (stepRules_supplyLe.selfDelegate hf evm delegate code hc hd hz).1
   incorporate h := by rw [state_incorporateChild]; exact h
 
 /-! ## Messages -/
 
-/-- Every successful call and creation keeps or lowers the supply, at every fork.
+/-- Every successful call and creation that approves no payment keeps or lowers the supply.
+
+This holds at every fork.
 
 It keeps it exactly from Glamsterdam, and from Cancun when the end state has no created account.
 
 It also keeps the block of the state.
+
+The fork must be before Hegotá, or the frame of the transaction must not approve payment.
+
+An APPROVE with payment debits the payer by the maximal cost, by EIP-8141, so it breaks exactness.
+
+The supply plus the escrow of the frame transaction stays exact then, as shown for the escrow.
+
+APPROVE is no instruction before Hegotá.
+
+An approval without payment keeps the state, so only frames that may approve payment are excluded.
 
 The proof is by strong induction on the gas of the message, for calls and creations together. -/
 theorem processMessage_supplyLe [LawfulGasMeter Meter] (n : Nat) :
     (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
       (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
       ∀ ended, processMessage fork message state substate meter held = .ok ended →
+        fork < .hegota ∨ NoPayment message.txEnv →
         SupplyLe fork state ended.val.state ∧ ended.val.state.parent = state.parent) ∧
     (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
       (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
       ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        fork < .hegota ∨ NoPayment message.txEnv →
         SupplyLe fork state ended.val.state ∧ ended.val.state.parent = state.parent) :=
-  (stepRules_supplyLe (fork := fork) (Meter := Meter)).and stepRules_parent
-    |>.processMessage
+  have rules := (stepRules_supplyLe (fork := fork) (Meter := Meter)).and stepRules_parent
+  rules.processMessage_of_approveSinceOn (Q := fun frame => fork < .hegota ∨ NoPaymentFrame frame)
+    -- APPROVE is no instruction before Hegotá, and without payment it keeps the state.
+    (fun hfork hq ha => rules.static (staticStep_approveStep_of_hegota hfork hq ha))
     (M := fun _ state _ _ ended =>
       SupplyLe fork state ended.state ∧ ended.state.parent = state.parent)
     (fun {message state state1 _ _ _ ended} hentry hrun => by
@@ -361,24 +435,89 @@ theorem processMessage_supplyLe [LawfulGasMeter Meter] (n : Nat) :
 
 It keeps it exactly from Glamsterdam, and from Cancun when the end state has no created account.
 
-That holds whether or not the frame ends with an error. -/
+That holds whether or not the frame ends with an error.
+
+From Hegotá, the message must approve no payment: that debits the payer, by EIP-8141.
+
+The supply plus the escrow of the frame transaction stays exact then, as shown for the escrow. -/
 theorem supplyLe_processMessage [LawfulGasMeter Meter] {message : Message fork}
     {state : TransactionState} {substate : Substate} {meter : Meter}
     {held : GasMeter.gasHeld meter ≤ message.gas} {ended}
-    (h : processMessage fork message state substate meter held = .ok ended) :
-    SupplyLe fork state ended.val.state :=
-  ((processMessage_supplyLe message.gas).1 message state substate meter held rfl ended h).1
+    (h : processMessage fork message state substate meter held = .ok ended)
+    (hp : fork < .hegota ∨ NoPayment message.txEnv) : SupplyLe fork state ended.val.state :=
+  ((processMessage_supplyLe message.gas).1 message state substate meter held rfl ended h hp).1
 
 /-- A creation that returns a frame keeps or lowers the supply, at every fork.
 
 It keeps it exactly from Glamsterdam, and from Cancun when the end state has no created account.
 
-That holds whether or not the frame ends with an error. -/
+That holds whether or not the frame ends with an error.
+
+From Hegotá, the message must approve no payment: that debits the payer, by EIP-8141.
+
+The supply plus the escrow of the frame transaction stays exact then, as shown for the escrow. -/
 theorem supplyLe_processCreateMessage [LawfulGasMeter Meter] {message : Message fork}
     {state : TransactionState} {substate : Substate} {meter : Meter}
     {held : GasMeter.gasHeld meter ≤ message.gas} {ended}
+    (h : processCreateMessage fork message state substate meter held = .ok ended)
+    (hp : fork < .hegota ∨ NoPayment message.txEnv) : SupplyLe fork state ended.val.state :=
+  ((processMessage_supplyLe message.gas).2 message state substate meter held rfl ended h hp).1
+
+/-- Every successful call and creation keeps or lowers the supply, and keeps the block of the state.
+
+That holds in a frame transaction too, where APPROVE lowers the supply, by EIP-8141.
+
+The proof is by strong induction on the gas of the message, for calls and creations together. -/
+theorem processMessage_supply_le [LawfulGasMeter Meter] (n : Nat) :
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processMessage fork message state substate meter held = .ok ended →
+        ended.val.state.supply ≤ state.supply ∧ ended.val.state.parent = state.parent) ∧
+    (∀ (message : Message fork) (state : TransactionState) (substate : Substate) (meter : Meter)
+      (held : GasMeter.gasHeld meter ≤ message.gas), message.gas = n →
+      ∀ ended, processCreateMessage fork message state substate meter held = .ok ended →
+        ended.val.state.supply ≤ state.supply ∧ ended.val.state.parent = state.parent) :=
+  (stepRules_supply_le (fork := fork) (Meter := Meter)).and stepRules_parent
+    |>.processMessage_of_approve (fun h => ⟨supply_approveStep_le h, parent_approveStep h⟩)
+    (M := fun _ state _ _ ended => ended.state.supply ≤ state.supply ∧
+      ended.state.parent = state.parent)
+    (fun {message state state1 _ _ _ ended} hentry hrun => by
+      obtain ⟨hle, hpar⟩ := hrun
+      have hp : ended.state.parent = state.parent := hpar.trans (parent_entered hentry)
+      refine ⟨?_, (parent_rollbackOnError state ended).trans hp⟩
+      -- A frame that fails rolls back to its snapshot, which gives back the supply of its start.
+      unfold rollbackOnError
+      split
+      · exact Nat.le_of_eq (TransactionState.supply_restoreTxState hp)
+      · exact Nat.le_trans hle (Nat.le_of_eq (supply_entered hentry)))
+    (fun hp hm hd => by
+      -- Preparing a creation keeps the supply, and the deposit of code keeps or lowers it.
+      have hpar := hm.2.trans (parent_prepareCreation hp)
+      refine ⟨?_, (parent_depositCode hd).trans hpar⟩
+      rcases supply_depositCode hpar hd with back | kept
+      · exact Nat.le_of_eq back
+      · exact Nat.le_trans (Nat.le_of_eq kept)
+          (Nat.le_trans hm.1 (Nat.le_of_eq (supply_prepareCreation hp))))
+    (fun h => h) n
+
+/-- A call that returns a frame keeps or lowers the supply, at every fork.
+
+That holds whether or not the frame ends with an error, and in a frame transaction too. -/
+theorem supply_processMessage_le [LawfulGasMeter Meter] {message : Message fork}
+    {state : TransactionState} {substate : Substate} {meter : Meter}
+    {held : GasMeter.gasHeld meter ≤ message.gas} {ended}
+    (h : processMessage fork message state substate meter held = .ok ended) :
+    ended.val.state.supply ≤ state.supply :=
+  ((processMessage_supply_le message.gas).1 message state substate meter held rfl ended h).1
+
+/-- A creation that returns a frame keeps or lowers the supply, at every fork.
+
+That holds whether or not the frame ends with an error, and in a frame transaction too. -/
+theorem supply_processCreateMessage_le [LawfulGasMeter Meter] {message : Message fork}
+    {state : TransactionState} {substate : Substate} {meter : Meter}
+    {held : GasMeter.gasHeld meter ≤ message.gas} {ended}
     (h : processCreateMessage fork message state substate meter held = .ok ended) :
-    SupplyLe fork state ended.val.state :=
-  ((processMessage_supplyLe message.gas).2 message state substate meter held rfl ended h).1
+    ended.val.state.supply ≤ state.supply :=
+  ((processMessage_supply_le message.gas).2 message state substate meter held rfl ended h).1
 
 end EthLib.Execution.Evm

@@ -56,10 +56,11 @@ theorem checkedSystemCall_unfold {fork : Fork} (env : BlockEnvironment fork)
   simp only [liftExcept_except]
   rfl
 
-/-- The system calls at the start of a block, with no observer, unfold to the two calls. -/
+/-- The system calls at the start of a block, with no observer, unfold to the bump and two calls. -/
 theorem startSystemCalls_unfold {fork : Fork} (env : BlockEnvironment fork) (parentHash : Hash32)
     (body : BodyState) :
     startSystemCalls env parentHash body = (do
+      let body ← (bumpBody env body).mapError .state
       let body ← if h : BEACON_ROOTS_CONTRACT.since ≤ fork then do
           let out ← systemCall env body.block BEACON_ROOTS_CONTRACT.address
             ⟨(env.parentBeaconBlockRoot h).toArray⟩
@@ -133,9 +134,54 @@ theorem applyTransactions_unfold {fork : Fork} (env : BlockEnvironment fork) (bo
     (transactions : List Transaction) (overrides : BodyOverrides) :
     applyTransactions env body transactions overrides =
       transactions.zipIdx.foldlM
-        (fun before (tx, index) => applyTransaction env index before tx overrides)
+        (fun before (tx, index) => applyBodyTransaction env index before tx overrides)
         ⟨body, .zero, 0, [], [], []⟩ :=
   rfl
+
+/-- A transaction of a body runs as a frame transaction, or as a transaction with one call. -/
+theorem applyBodyTransaction_unfold {fork : Fork} (env : BlockEnvironment fork) (index : Nat)
+    (before : BodyOutput fork) (tx : Transaction) (overrides : BodyOverrides) :
+    applyBodyTransaction env index before tx overrides = match tx with
+      | .frame tx => applyFrameTransaction env index before tx overrides
+      | tx => applyTransaction env index before tx overrides := by
+  cases tx <;> rfl
+
+/-- A frame transaction of a body unfolds to its checks, its frames and its receipt. -/
+theorem applyFrameTransaction_unfold {fork : Fork} (env : BlockEnvironment fork) (index : Nat)
+    (before : BodyOutput fork) (tx : FrameTransactions.FrameTransaction)
+    (overrides : BodyOverrides) :
+    applyFrameTransaction (N := Except BlockError) env index before tx overrides = (do
+      let included ← (checkFrameInclusion env.chainId env before.gas
+        (.ofBlock before.block) tx).mapError (BlockError.invalidTransaction index)
+      let out ← (processFrameTransaction fork env included.validation (included.env tx)
+        included.fees (baseFeeOf env) (blobGasPriceOf env) included.state
+        overrides.precompiles).mapError fun
+          | .invalid reason =>
+            BlockError.invalidTransaction index (.transaction (.frameExecution reason))
+          | .aborted e => BlockError.aborted e
+      let body ← ((before.body.beginIndex (index + 1)).join out.state).mapError BlockError.state
+      return { body
+               gas := before.gas.add ⟨out.settlement.executionGas, out.settlement.stateGas,
+                 Fees.BlobBaseFee.calculateTotalBlobGas (.frame tx)⟩
+               cumulativeGasUsed := before.cumulativeGasUsed + out.settlement.gasUsed
+               receipts := before.receipts ++ [(FrameTransactions.FRAME_TX_TYPE,
+                 .frame included.since (before.cumulativeGasUsed + out.settlement.gasUsed)
+                   out.payer out.receipts)]
+               logs := before.logs ++ out.logs
+               results := before.results ++
+                 [⟨.empty, out.settlement.executionGas + out.settlement.stateGas, none,
+                   out.logs⟩] }) := by
+  rw [applyFrameTransaction]
+  simp only [liftExcept_except]
+  rfl
+
+/-- A transaction of a body that is not a frame transaction runs with its one call. -/
+theorem applyBodyTransaction_of_not_frame {fork : Fork} (env : BlockEnvironment fork)
+    (index : Nat) (before : BodyOutput fork) {tx : Transaction} (overrides : BodyOverrides)
+    (h : tx.isFrame = false) :
+    applyBodyTransaction env index before tx overrides =
+      applyTransaction env index before tx overrides := by
+  cases tx <;> first | rfl | cases h
 
 /-- The body of a block with no observer unfolds to its steps in the monad of errors. -/
 theorem applyBody_unfold {fork : Fork} (config : ChainConfig) (env : BlockEnvironment fork)
@@ -174,12 +220,14 @@ theorem outputRoots_unfold {fork : Fork} (transactions : List Transaction)
 
 /-- Running the body on its chain with no observer gives the output and its roots.
 
-The state root is that of the whole state after the block. -/
+The state root is that of the whole state after the block, and the checks are those of the chain.
+-/
 theorem runBody_unfold {fork : Fork} (chain : BlockChain) (block : Block fork Transaction)
     (overrides : BodyOverrides) (blobGasPrice : Option Nat) :
     runBody chain block overrides blobGasPrice = (do
       let hashes ← recentHashes chain.recent
-      let env := blockEnvironment chain.config hashes block.header blobGasPrice
+      let env := blockEnvironment chain.config hashes block.header chain.parentFork blobGasPrice
+        chain.verifiers
       let output ← applyBody chain.config env block ⟨chain.state, ∅, ∅, ∅, ∅⟩ overrides
       let roots ← outputRoots block.transactions block.withdrawals output output.block.applyChanges
       return ⟨output, roots⟩) := by
@@ -191,7 +239,6 @@ theorem runBody_unfold {fork : Fork} (chain : BlockChain) (block : Block fork Tr
 theorem stateTransition_unfold {fork : Fork} (chain : BlockChain)
     (block : Block fork Transaction) (checkSeal : Bool) :
     stateTransition chain block checkSeal = (do
-      if .hegota ≤ fork then throw (.aborted (.forkNotYetSpecified fork))
       let active := chain.config.activeFork block.header.number block.header.timestamp.toNat
       unless active = some fork do throw (.wrongFork active fork)
       checkBlock chain.config checkSeal chain.recent block
@@ -201,12 +248,9 @@ theorem stateTransition_unfold {fork : Fork} (chain : BlockChain)
   rw [stateTransition, stateTransitionWith]
   simp only [liftExcept_except]
   -- Each branch maps the result of the body to the state after it.
-  by_cases hfork : .hegota ≤ fork
-  · simp only [hfork, ↓reduceIte, map_bind]
-    rfl
   by_cases hactive :
       chain.config.activeFork block.header.number block.header.timestamp.toNat = some fork
-  all_goals simp only [hfork, hactive, ↓reduceIte, map_bind, map_pure]
+  all_goals simp only [hactive, ↓reduceIte, map_bind, map_pure]
   all_goals rfl
 
 end EthLib.Execution.Blocks

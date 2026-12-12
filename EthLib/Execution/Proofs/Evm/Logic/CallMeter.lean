@@ -37,9 +37,9 @@ theorem NoCodeSucceeds.lowerMeter {caller : Evm fork Nat} {caller' : Evm fork St
     {message message' : Message fork} {child : Evm fork StateGasMeter}
     (covers : MessageCovers message message') (h : NoCodeSucceeds caller' message' child) :
     NoCodeSucceeds caller message (lowerMeter child message) := by
-  intro hcode htarget hpre
+  intro hcode htarget hpre hplain
   rw [covers.2] at h
-  exact h hcode htarget hpre
+  exact h hcode htarget hpre hplain
 
 /-! ## Callees with a specification of their code -/
 
@@ -54,7 +54,10 @@ def RunsAsMeter (code : ByteArray) (G : Message fork → TransactionState → Su
     Prop :=
   message.code = code → message.target.isSome →
     ¬(message.shouldTransferValue = true ∧ message.value ≠ 0) →
-    precompileAddress fork message = none → G message caller.state caller.substate.child →
+    precompileAddress fork message = none →
+    -- From Hegotá, the code address is no protocol verifier, which runs no code, by EIP-8141.
+    message.codeAddress.filter (isProtocolVerifier fork) = none →
+    G message caller.state caller.substate.child →
     -- The gas of the message fits a word.
     message.gas < 2 ^ 256 →
     -- The frame that ends it is a stopped frame of `Q` with a meter.
@@ -79,12 +82,12 @@ theorem RunsAsMeter.lowerMeter {code : ByteArray}
     (covers : MessageCovers message message') (fits : message'.gas < 2 ^ 256)
     (h : RunsAsMeter code G Q caller' message' child) :
     RunsAsUpToGas code G Q caller message (lowerMeter child message) := by
-  intro hcode htarget noValue noPrecompile hg
+  intro hcode htarget noValue noPrecompile plain hg
   obtain ⟨meter, -, rfl⟩ := follows
   have same := covers.2
   obtain ⟨stopped, meter', hq, below, rfl⟩ := h (by rw [same]; exact hcode)
     (by rw [same]; exact htarget) (by rw [same]; exact noValue) (by rw [same]; exact noPrecompile)
-    (gCovers _ _ _ _ covers hg) fits
+    (by rw [same]; exact plain) (gCovers _ _ _ _ covers hg) fits
   refine ⟨message', stopped, covers, hq, ?_, ?_, ?_⟩
   · by_cases failed : stopped.error.isSome <;>
       simp [rollbackOnError, Logic.lowerMeter, withStateGas, failed, GasMeter.rollback]
@@ -132,12 +135,13 @@ theorem meets_runsAsMeter {code : ByteArray}
     (meets : ∀ bound, Meets AH (processRunner (Meter := StateGasMeter) fork bound))
     (bound : Nat) :
     Meets (RunsAsMeter code G Q) (processRunner (Meter := StateGasMeter) fork bound) := by
-  refine ⟨fun caller message _ child ran hcode htarget noValue noPrecompile hg fits => ?_,
+  refine ⟨fun caller message _ child ran hcode htarget noValue noPrecompile plain hg fits => ?_,
     (meets_process fork bound).aborts⟩
   obtain ⟨target, ht⟩ := Option.isSome_iff_exists.mp htarget
   simp only [processRunner, ht] at ran
   have covered := (hspec message caller.state caller.substate.child hcode hg).covered
-    (fun _ hat => hat.ready supported (zero_boundary code)) (fun _ hq => ends _ _ _ _ hq) compat
+    (fun _ hat => hat.ready supported (zero_boundary code)
+      (start_of_supportedCode supported)) (fun _ hq => ends _ _ _ _ hq) compat
   -- The frame that the message starts covers the same frame under one counter.
   have start : Covered (At code message 0 [] .empty message.gas
       (startState fork message caller.state) caller.substate.child .empty)
@@ -149,10 +153,10 @@ theorem meets_runsAsMeter {code : ByteArray}
   rcases covered.runFrame (meets message.gas) start
       (Nat.le_of_eq (LawfulGasMeter.gasHeld_start _ _)) with
     ⟨stopped, hrun, low, hq, ⟨meter, below, rfl⟩, -⟩ | ⟨e, hrun, -⟩
-  · have h := processMessage_map_val (state := caller.state) noValue noPrecompile hrun
+  · have h := processMessage_map_val (state := caller.state) noValue plain noPrecompile hrun
     rw [ran] at h
     exact ⟨low, meter, hq, below, Except.ok.inj h⟩
-  · have h := processMessage_map_val (state := caller.state) noValue noPrecompile hrun
+  · have h := processMessage_map_val (state := caller.state) noValue plain noPrecompile hrun
     rw [ran] at h
     cases h
 
@@ -168,9 +172,12 @@ theorem HoareUnder.runsAsMeter {code : ByteArray}
     {Q : Message fork → TransactionState → Substate → Evm fork Nat → Prop}
     {P R : Evm fork Nat → Prop} (h : HoareUnder fork (RunsAsUpToGas code G Q) P R)
     -- Each frame of the precondition has checked code, its flags, an opcode position and no error.
+    --
+    -- It reads no state gas pool.
     (ready : ∀ low, P low → SupportedCode low.code = true ∧
       low.validJumpDestinations = validJumpDestinations low.code ∧
-      (low.code.size ≤ low.pc ∨ low.pc ∈ opcodePositions low.code) ∧ low.error = none)
+      (low.code.size ≤ low.pc ∨ low.pc ∈ opcodePositions low.code) ∧ low.error = none ∧
+      PoolUnread low)
     (ends : ∀ low, R low → Carried low.error)
     (gCovers : ∀ message message' state substate, MessageCovers message message' →
       G message state substate → G message' state substate) :
@@ -206,12 +213,16 @@ theorem staticcall_noCode_meter (hfork : .berlin ≤ fork)
     (hcode : state.getCode (state.getAccount (toAddressMasked to)).codeHash = .ok .empty)
     (hpre : ∀ address, message.txEnv.precompiles (toAddressMasked to) = some address →
       Precompiles.isPrecompile fork address.toU256.toNat = false)
+    -- From Hegotá, a protocol verifier at `to` runs no code, by EIP-8141.
+    (hverifier : isProtocolVerifier fork (toAddressMasked to) = false)
     (hdepth : message.depth + 1 ≤ STACK_DEPTH_LIMIT)
     (hcold : decide (toAddressMasked to ∉ substate.accessedAddresses) = cold)
     (hgas : (callBaseCost fork cold) +
       (extendMemory memory.size [(inputStart, inputSize), (outputStart, outputSize)]).cost ≤
         gas)
-    (supported : SupportedCode code = true) (boundary : pc ∈ opcodePositions code) :
+    (supported : SupportedCode code = true) (boundary : pc ∈ opcodePositions code)
+    -- A pure frame halts on a call to an address that is no allowed precompile, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareUnder (Meter := StateGasMeter) fork NoCodeSucceeds
       (Covered (At code message pc
         (asked :: to :: inputStart :: inputSize :: outputStart :: outputSize :: rest)
@@ -226,8 +237,10 @@ theorem staticcall_noCode_meter (hfork : .berlin ≤ fork)
           (extendMemory memory.size [(inputStart, inputSize), (outputStart, outputSize)]).cost) +
           childGas)
         state' substate' .empty after) := by
-  refine (HoareUnder.meterCovers (staticcall_noCode hfork hlt hbyte hcode hpre hdepth hcold hgas)
-    (fun _ hat => hat.ready supported (.inr boundary))
+  refine (HoareUnder.meterCovers (staticcall_noCode hfork hlt hbyte hcode hpre hverifier hdepth
+    hcold hgas hpure)
+    (fun _ hat => hat.ready supported (.inr boundary)
+      (decode_ne_txparam hlt hbyte (by decide)))
     (fun _ ⟨_, _, _, hat⟩ => .inl hat.2.2.2.2.2.2.2.2.1)
     fun _ _ _ _ _ _ covers _ h => h.lowerMeter covers).consequence (fun _ hp => hp) ?_
   rintro high ⟨low, ⟨childGas, state', substate', hat⟩, covers⟩
@@ -246,6 +259,8 @@ theorem staticcall_noCode_returndatasize_meter (hfork : .berlin ≤ fork)
     (hcode : state.getCode (state.getAccount (toAddressMasked to)).codeHash = .ok .empty)
     (hpre : ∀ address, message.txEnv.precompiles (toAddressMasked to) = some address →
       Precompiles.isPrecompile fork address.toU256.toNat = false)
+    -- From Hegotá, a protocol verifier at `to` runs no code, by EIP-8141.
+    (hverifier : isProtocolVerifier fork (toAddressMasked to) = false)
     (hdepth : message.depth + 1 ≤ STACK_DEPTH_LIMIT)
     (hcold : decide (toAddressMasked to ∉ substate.accessedAddresses) = cold)
     (hgas : (callBaseCost fork cold) +
@@ -257,7 +272,9 @@ theorem staticcall_noCode_returndatasize_meter (hfork : .berlin ≤ fork)
       (callBaseCost fork cold)).cost +
       (extendMemory memory.size [(inputStart, inputSize), (outputStart, outputSize)]).cost))
     (hstack : rest.length + 1 < STACK_LIMIT)
-    (supported : SupportedCode code = true) (boundary : pc ∈ opcodePositions code) :
+    (supported : SupportedCode code = true) (boundary : pc ∈ opcodePositions code)
+    -- A pure frame halts on a call to an address that is no allowed precompile, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareUnder (Meter := StateGasMeter) fork NoCodeSucceeds
       (Covered (At code message pc
         (asked :: to :: inputStart :: inputSize :: outputStart :: outputSize :: rest)
@@ -266,8 +283,9 @@ theorem staticcall_noCode_returndatasize_meter (hfork : .berlin ≤ fork)
       (Covered fun after => ∃ memory' gas' state' substate', At code message (pc + 2)
         (0 :: 1 :: rest) memory' gas' state' substate' .empty after) := by
   refine (HoareUnder.meterCovers (staticcall_noCode_returndatasize hfork hlt hbyte hbyteNext hcode
-    hpre hdepth hcold hgas hgasNext hstack)
-    (fun _ hat => hat.ready supported (.inr boundary))
+    hpre hverifier hdepth hcold hgas hgasNext hstack hpure)
+    (fun _ hat => hat.ready supported (.inr boundary)
+      (decode_ne_txparam (by omega) hbyte (by decide)))
     (fun _ ⟨_, _, _, _, hat⟩ => .inl hat.2.2.2.2.2.2.2.2.1)
     fun _ _ _ _ _ _ covers _ h => h.lowerMeter covers).consequence (fun _ hp => hp) ?_
   rintro high ⟨low, ⟨memory', gas', state', substate', hat⟩, covers⟩
@@ -296,9 +314,11 @@ theorem staticcall_returnsWord (hfork : .berlin ≤ fork) {calleeCode : ByteArra
     {cold : Bool} (hlt : pc + 1 < code.size) (hbyte : code[pc] = 0xfa)
     (hbyteNext : code[pc + 1] = 0x3d)
     (hcode : state.getCode (state.getAccount (toAddressMasked to)).codeHash = .ok calleeCode)
-    (hdel : .pectra ≤ fork → delegatedAddress calleeCode = none)
+    (hdel : .pectra ≤ fork → delegatedAddress fork calleeCode = none)
     (hpre : ∀ address, message.txEnv.precompiles (toAddressMasked to) = some address →
       Precompiles.isPrecompile fork address.toU256.toNat = false)
+    -- From Hegotá, a protocol verifier at `to` runs no code, by EIP-8141.
+    (hverifier : isProtocolVerifier fork (toAddressMasked to) = false)
     (hdepth : message.depth + 1 ≤ STACK_DEPTH_LIMIT)
     (hcold : decide (toAddressMasked to ∉ substate.accessedAddresses) = cold)
     -- The output range has 32 bytes.
@@ -333,7 +353,9 @@ theorem staticcall_returnsWord (hfork : .berlin ≤ fork) {calleeCode : ByteArra
       G msg state' substate')
     -- Each stopped frame of the specification has no error, and the 32 bytes of `word` as output.
     (hQ : ∀ msg state' substate' stopped, Q msg state' substate' stopped →
-      stopped.error = none ∧ stopped.output = wordBytes word) :
+      stopped.error = none ∧ stopped.output = wordBytes word)
+    -- A pure frame halts on a call to an address that is no allowed precompile, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareUnder fork (RunsAsUpToGas calleeCode G Q)
       (At code message pc (asked :: to :: inputStart :: inputSize :: outputStart :: 32 :: rest)
         memory gas state substate returnData)
@@ -361,7 +383,8 @@ theorem staticcall_returnsWord (hfork : .berlin ≤ fork) {calleeCode : ByteArra
     (returnData := returnData) hfork (by omega) hbyte
     (ofByte_of_decode rfl (Nat.le_trans (by decide) hfork)) instruction_staticcall
     (messageInstruction_staticcall (Nat.le_trans (by decide) hfork)) hcode
-    hdel hdepth (by simpa only [routeCost, Nat.add_zero] using hgas)
+    hdel hdepth (by simpa only [routeCost, Nat.add_zero] using hgas) (fun h => by cases h)
+    (fun h => absurd (h.symm.trans hpure) Bool.noConfusion)
   -- Memory holds the word in the output range, which memory grows to hold.
   have fit : outputStart.toNat + (wordBytes word).size ≤ memory.size +
       (extendMemory memory.size [(inputStart, inputSize), (outputStart, 32)]).expandBy := by
@@ -397,6 +420,7 @@ theorem staticcall_returnsWord (hfork : .berlin ≤ fork) {calleeCode : ByteArra
       | some address => simp [hpre address h]
     obtain ⟨_, stopped, -, hq, hchild, -, -⟩ := hcallee (by simpa [routeCode] using mc)
       (by simp [mt]) (by simp [m5]) hp
+      (by simp [mca, routeAddr, hverifier])
       (hG _ _ _ (by simpa using m2) (by simpa using m3) (by simpa using m7) m6
         (by simpa only [routeCost, Nat.add_zero] using m1) md mb mtx (by simpa using m5)
         (by simpa [routeCode] using mc) (by simpa [routeState] using s1)
@@ -439,9 +463,11 @@ theorem staticcall_returnsWord_meter (hfork : .berlin ≤ fork) {calleeCode : By
     {cold : Bool} (hlt : pc + 1 < code.size) (hbyte : code[pc] = 0xfa)
     (hbyteNext : code[pc + 1] = 0x3d)
     (hcode : state.getCode (state.getAccount (toAddressMasked to)).codeHash = .ok calleeCode)
-    (hdel : .pectra ≤ fork → delegatedAddress calleeCode = none)
+    (hdel : .pectra ≤ fork → delegatedAddress fork calleeCode = none)
     (hpre : ∀ address, message.txEnv.precompiles (toAddressMasked to) = some address →
       Precompiles.isPrecompile fork address.toU256.toNat = false)
+    -- From Hegotá, a protocol verifier at `to` runs no code, by EIP-8141.
+    (hverifier : isProtocolVerifier fork (toAddressMasked to) = false)
     (hdepth : message.depth + 1 ≤ STACK_DEPTH_LIMIT)
     (hcold : decide (toAddressMasked to ∉ substate.accessedAddresses) = cold)
     (hgas : (callBaseCost fork cold) +
@@ -476,7 +502,9 @@ theorem staticcall_returnsWord_meter (hfork : .berlin ≤ fork) {calleeCode : By
       stopped.error = none ∧ stopped.output = wordBytes word)
     (gCovers : ∀ message message' state substate, MessageCovers message message' →
       G message state substate → G message' state substate)
-    (supported : SupportedCode code = true) (boundary : pc ∈ opcodePositions code) :
+    (supported : SupportedCode code = true) (boundary : pc ∈ opcodePositions code)
+    -- A pure frame halts on a call to an address that is no allowed precompile, by EIP-8141.
+    (hpure : message.txEnv.pure = false) :
     HoareUnder (Meter := StateGasMeter) fork (RunsAsMeter calleeCode G Q)
       (Covered (At code message pc
         (asked :: to :: inputStart :: inputSize :: outputStart :: 32 :: rest)
@@ -497,8 +525,10 @@ theorem staticcall_returnsWord_meter (hfork : .berlin ≤ fork) {calleeCode : By
         Holds (memoryWrite (memoryExtend memory
           (extendMemory memory.size [(inputStart, inputSize), (outputStart, 32)]).expandBy)
           outputStart.toNat (wordBytes word)) outputStart.toNat (wordBytes word)) := by
-  refine ((staticcall_returnsWord hfork hlt hbyte hbyteNext hcode hdel hpre hdepth hcold hgas
-    hgasNext hstack hmod hG hQ).runsAsMeter (fun _ hat => hat.ready supported (.inr boundary))
+  refine ((staticcall_returnsWord hfork hlt hbyte hbyteNext hcode hdel hpre hverifier hdepth hcold
+    hgas hgasNext hstack hmod hG hQ hpure).runsAsMeter
+      (fun _ hat => hat.ready supported (.inr boundary)
+        (decode_ne_txparam (by omega) hbyte (by decide)))
     (fun _ ⟨_, _, _, hat, _⟩ => .inl hat.2.2.2.2.2.2.2.2.1) gCovers).consequence
     (fun _ hp => hp) ?_
   rintro high ⟨low, ⟨childGas, state', substate', hat, holds⟩, covers⟩

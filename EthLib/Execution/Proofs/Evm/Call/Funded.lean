@@ -59,6 +59,8 @@ private theorem funded_callStep {kind : CallKind} {evm caller : Evm fork Meter}
   dsimp only at h
   split at h
   · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
+  split at h
+  · simp only [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h; cases h
   obtain ⟨_, -, h⟩ := Base.bind_ok_iff.mp h
   rcases keepReads_eq_ok h with h | ⟨_, hc⟩
   · obtain ⟨⟨callee, e4⟩, -, h⟩ := Base.bind_ok_iff.mp h
@@ -132,6 +134,8 @@ theorem step_eq_child_funded {evm caller : Evm fork Meter} {message : Message fo
     split at h
     · cases h
     · split at h
+      · cases h
+      split at h
       · obtain ⟨_, -, hc⟩ := Base.map_ok_iff.mp h
         cases hc
       · split at h
@@ -308,12 +312,18 @@ theorem processMessage_ne_insufficientBalance_of_gas [LawfulGasMeter Meter] (n :
           repeat' split at hdo
           all_goals first
             | (cases hdo; done)
+            | (rename_i hrun; cases hdo
+               obtain ⟨_, se, hse, he⟩ := runPrecompile_eq_error_code hrun
+               cases he; cases State.TransactionState.error_getCode hse)
             | (rename_i hrun; cases hdo; exact ran hrun rfl)
         · rcases Base.bind_eq_error hdo with hm | ⟨entry, -, hdo⟩
           · cases hm
           repeat' split at hdo
           all_goals first
             | (cases hdo; done)
+            | (rename_i hrun; cases hdo
+               obtain ⟨_, se, hse, he⟩ := runPrecompile_eq_error_code hrun
+               cases he; cases State.TransactionState.error_getCode hse)
             | (rename_i hrun; cases hdo; exact ran hrun rfl)
       · cases h
     refine ⟨call, fun message state substate meter held hn funded address h => ?_⟩
@@ -337,6 +347,11 @@ theorem processMessage_ne_insufficientBalance_of_gas [LawfulGasMeter Meter] (n :
         | (cases hdep; done)
         | (rcases Base.bind_eq_error hdep with hs | ⟨_, -, hs⟩
            · exact mapError_ne_of_isOk (State.TransactionState.setCode_isOk _ _ _ _) _ hs
+           · cases hs)
+        | (rcases Base.bind_eq_error hdep with hs | ⟨_, -, hs⟩
+           · obtain ⟨e, he, hee⟩ := Base.mapError_eq_error_iff.mp hs
+             cases hee
+             cases State.TransactionState.error_getCode he
            · cases hs)
     · cases h
 

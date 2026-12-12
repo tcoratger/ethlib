@@ -4,10 +4,12 @@ public import EthLib.Execution.Proofs.Evm.Call.Create
 public import EthLib.Execution.Proofs.Evm.Instructions.AccountData
 public import EthLib.Execution.Proofs.Evm.Instructions.ControlFlow
 public import EthLib.Execution.Proofs.Evm.Instructions.EnvironmentData
+public import EthLib.Execution.Proofs.Evm.Instructions.FrameData
 public import EthLib.Execution.Proofs.Evm.Instructions.LogData
 public import EthLib.Execution.Proofs.Evm.Instructions.MemoryData
 public import EthLib.Execution.Proofs.Evm.Instructions.Return
 public import EthLib.Execution.Proofs.Evm.Instructions.SelfDestruct
+public import EthLib.Execution.Proofs.Evm.Instructions.SetSelfDelegate
 public import EthLib.Execution.Proofs.Evm.Instructions.StackOnly
 public import EthLib.Execution.Proofs.Evm.Instructions.Storage
 public import EthLib.Execution.Proofs.Evm.Instructions.TransientStorage
@@ -61,9 +63,13 @@ theorem size_instruction_mod {op : Op}
   · exact memory_storageStep hf h ▸ hmod
   rcases orElse hrun with hf | hrun
   · exact memory_transientStorageStep hf h ▸ hmod
-  rcases orElse hrun with hf | hf
+  rcases orElse hrun with hf | hrun
   · exact size_logOpStep_mod hf hmod h
+  rcases orElse hrun with hf | hrun
   · exact memory_selfdestructOpStep hf h ▸ hmod
+  rcases orElse hrun with hf | hf
+  · exact size_frameStep_mod hf hmod h
+  · exact memory_setselfdelegateOpStep hf h ▸ hmod
 
 /-- Each step keeps the size of memory a multiple of 32.
 
@@ -77,12 +83,14 @@ theorem memoryAligned_step {evm : Evm fork Meter} {result : StepResult fork Mete
     split at h
     · cases h
     · split at h
-      · rename_i hrun
-        obtain ⟨after, hr, rfl⟩ := Base.map_ok_iff.mp h
-        exact size_instruction_mod hrun hmod hr
+      · cases h
       · split at h
-        · exact memoryAligned_messageInstruction ‹_› hmod h
-        · cases h
+        · rename_i hrun
+          obtain ⟨after, hr, rfl⟩ := Base.map_ok_iff.mp h
+          exact size_instruction_mod hrun hmod hr
+        · split at h
+          · exact memoryAligned_messageInstruction ‹_› hmod h
+          · cases h
   · obtain ⟨after, hr, rfl⟩ := Base.map_ok_iff.mp h
     cases hr
     exact hmod
@@ -98,13 +106,11 @@ theorem size_runFrame_step_mod [LawfulGasMeter Meter] {bound : Nat}
 
 /-- A precompile keeps the memory of its frame. -/
 theorem memory_runPrecompile {address : Nat} {evm after : Evm fork Meter}
-    (h : runPrecompile fork address evm = some after) : after.memory = evm.memory := by
-  unfold runPrecompile at h
-  split at h
-  · cases h
-  · cases h
-    rfl
-  · split at h <;> cases h <;> rfl
+    (h : runPrecompile fork address evm = .ok (some after)) : after.memory = evm.memory := by
+  rcases runPrecompile_eq_ok h with ⟨e, rfl⟩ | ⟨gas, output, hc, rfl | ⟨signer, -, -, -, hk⟩⟩
+  · rfl
+  · rfl
+  · rcases checkSignerCode_eq_ok hk with ⟨e, -, rfl⟩ | ⟨_, _, _, _, rfl⟩ <;> rfl
 
 /-- The deposit of the code keeps the memory of the frame that ends the init code. -/
 theorem memory_depositCode {snapshot : TransactionState} {evm after : Evm fork Meter}
@@ -129,21 +135,29 @@ theorem size_processMessage_mod [LawfulGasMeter Meter] {message : Message fork}
     all_goals
       obtain ⟨_, -, hlast⟩ := Base.bind_ok_iff.mp hlast
       split at hlast
+      -- A protocol verifier stops or halts the frame, which starts with empty memory.
       · split at hlast
         · cases hlast
           rfl
+        · cases hlast
+          rfl
+      · split at hlast
         · split at hlast
           · cases hlast
-            rename_i hp
-            rw [memory_runPrecompile hp]
             rfl
+          · split at hlast
+            · cases hlast
+              rename_i hp
+              rw [memory_runPrecompile hp]
+              rfl
+            · cases hlast
+              rfl
+            · cases hlast
+        · split at hlast
           · cases hlast
-            rfl
-      · split at hlast
-        · cases hlast
-        · cases hlast
-          rename_i hrun
-          exact size_runFrame_step_mod rfl hrun
+          · cases hlast
+            rename_i hrun
+            exact size_runFrame_step_mod rfl hrun
   unfold rollbackOnError
   split
   · exact hmod

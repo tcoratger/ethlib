@@ -69,6 +69,30 @@ theorem goodAt_of_writesStorage {S tx : TransactionState} {number : Nat} {word :
   rw [this]
   exact hring slot hslot
 
+/-- In a pure frame, an opcode that the pure context does not admit is stuck.
+
+It halts with an error at every fork and with any gas. -/
+private theorem impure_stuck {code : ByteArray} {pc : Nat} {byte : UInt8} {op : Op}
+    {message : Message fork} {stack : List U256} {memory : ByteArray} {gas : Nat}
+    {state : TransactionState} {substate : Substate} {returnData : ByteArray}
+    (hlt : pc < code.size) (hbyte : code[pc] = byte) (decoded : Op.ofByte fork byte = some op)
+    (hpure : message.txEnv.pure = true) (hadmitted : op.pureAdmitted = false) :
+    HoareG fork (At code message pc stack memory gas state substate returnData) Stuck := by
+  refine Triple.of_imp fun evm hat => ⟨hat.2.2.2.2.2.2.2.1, ?_⟩
+  obtain ⟨hcode, -, hm, hpc, -⟩ := hat
+  rintro k low rfl
+  have hc : low.code = code := hcode
+  have hp : low.pc = pc := hpc
+  have hpl : low.message.txEnv.pure = true := by
+    rw [show low.message = message from hm]
+    exact hpure
+  subst hc hp
+  have hdec : Op.ofByte fork low.code[low.pc] = some op := by rw [hbyte]; exact decoded
+  refine .inl ⟨.impureInstruction low.code[low.pc], ?_⟩
+  simp only [step, stepWith, hlt, ↓reduceDIte, hdec, hpl, hadmitted, Bool.not_false,
+    Bool.and_self, ite_true]
+  rfl
+
 /-- The frame of a call that runs the code, from the system address or not, at any gas. -/
 private theorem hoare_frame (hyp : CodeHyp CODE) (hfork : .shapella ≤ fork)
     {message : Message fork}
@@ -88,11 +112,18 @@ private theorem hoare_frame (hyp : CodeHyp CODE) (hfork : .shapella ≤ fork)
       have := good.1.1
       simp [TransactionState.getAccount, h, State.EMPTY_ACCOUNT] at this
       exact absurd this.symm hyp.hash_ne
+  -- A pure frame halts at the first opcode, CALLER.
+  cases hpure : message.txEnv.pure
+  case true =>
+    exact Triple.consequence (impure_stuck (by evm_code [CODE, CODE_NUMBER])
+      (by evm_code [CODE, CODE_NUMBER]) (ofByte_of_decode (op := .caller) rfl (Fork.frontier_le _))
+      hpure rfl) (fun _ h => h) fun _ h => .inr h
   by_cases hbound : message.blockEnv.number < 2 ^ 256
   · by_cases hcaller : message.caller = SYSTEM_ADDRESS
     · cases hstatic : message.isStatic
       · -- A call from the system address writes the slot of the parent number.
-        refine Triple.consequence (specG_set hfork hcaller hstatic hacc hbound hg) (fun _ h => h)
+        refine Triple.consequence (specG_set hfork hcaller hstatic hpure hacc hbound hg)
+          (fun _ h => h)
           fun _ h => .inl ⟨h.1, goodAt_of_writesStorage good (hat ▸ h.2.2.2)⟩
       · -- A static call from the system address is stuck at SSTORE.
         evm_stepG [CODE, CODE_NUMBER]
@@ -112,7 +143,7 @@ private theorem hoare_frame (hyp : CodeHyp CODE) (hfork : .shapella ≤ fork)
         exact Triple.consequence (sstore_stuck (by evm_code [CODE, CODE_NUMBER])
           (by evm_code [CODE, CODE_NUMBER]) (.inl hstatic)) (fun _ h => h) fun _ h => .inr h
     · -- Any other call only reads.
-      exact Triple.consequence (specG_reads hfork hcaller hbound (by omega)) (fun _ h => h)
+      exact Triple.consequence (specG_reads hfork hcaller hbound (by omega) hpure) (fun _ h => h)
         fun _ h => .inl ⟨h.1, goodAt_of_readsAs good h.2⟩
   · -- A block number that does not fit a word makes NUMBER fail.
     have hbig : 2 ^ 256 ≤ message.blockEnv.number := Nat.le_of_not_lt hbound
@@ -165,12 +196,12 @@ theorem codeHyp_CODE : CodeHyp CODE where
     have := congrArg (fun v : Vector UInt8 32 => v[0]) h
     revert this
     decide +kernel
-  noDelegate := delegatedAddress_CODE
+  noDelegate := fun _ => delegatedAddress_CODE
 
 /-- From Shapella, each call that runs the code keeps the ring, with one counter of gas. -/
 theorem framesKeepCode (hyp : CodeHyp CODE) (hfork : .shapella ≤ fork) :
     FramesKeepCode HISTORY_STORAGE_ADDRESS CODE fork Nat Ring := by
-  intro bound runChild _ message state substate meter after within hat hcode _ _ good _ hrun herr
+  intro bound runChild _ message state substate meter after within hat hcode _ _ _ good _ hrun herr
   have start : At CODE message 0 [] .empty meter state substate .empty
       (startFrame message state substate meter) := by
     refine ⟨hcode, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -191,6 +222,10 @@ theorem ring_of_reaches {chain chain' : BlockChain}
     GoodAt HISTORY_STORAGE_ADDRESS CODE Ring (.ofBlock ⟨chain'.state, ∅, ∅, ∅, ∅⟩) :=
   reaches.goodAt codeHyp_CODE (fun _ _ _ h => h.1)
     (fun _ _ _ h _ => framesKeepCode codeHyp_CODE (Nat.le_trans (by decide) h.1))
-    (fun _ _ _ h hg => absurd h.2.1 (Nat.not_lt.mpr hg)) (fun _ _ _ h => h.2.2) start
+    (fun _ _ _ h hg => absurd h.2.1 (Nat.not_lt.mpr hg))
+    (fun _ _ _ h hg _ => absurd (Nat.lt_of_lt_of_le h.2.1 (by decide)) (Nat.not_lt.mpr hg))
+    (fun _ _ _ h => h.2.2)
+    (fun _ _ _ h hg => absurd (Nat.lt_of_lt_of_le h.2.1 (by decide)) (Nat.not_lt.mpr hg))
+    (fun _ _ _ h hg => absurd (Nat.lt_of_lt_of_le h.2.1 (by decide)) (Nat.not_lt.mpr hg)) start
 
 end EthLib.Execution.Blocks.HistoryStorage

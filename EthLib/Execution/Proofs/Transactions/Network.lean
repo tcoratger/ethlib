@@ -28,19 +28,121 @@ instance : LawfulCodec KZGCommitment :=
 instance : LawfulCodec KZGProof :=
   .wrapper KZGProof.mk KZGProof.bytes (fun _ => rfl) (fun _ => rfl)
 
-/-- The network form reads back from its RLP list, at every fork. -/
-theorem NetworkBlobTransaction.ofItem_toItem (fork : Fork) (w : NetworkBlobTransaction) :
-    NetworkBlobTransaction.ofItem fork (w.toItem fork) = .ok w := by
+/-- A type with a network form is the type 3 from Dencun, or the type 6 from Hegotá. -/
+theorem hasNetworkForm_iff (fork : Fork) (type : UInt8) :
+    hasNetworkForm fork type = true ↔
+      (type = 3 ∧ .dencun ≤ fork) ∨ (type = FrameTransactions.FRAME_TX_TYPE ∧ .hegota ≤ fork) := by
+  unfold hasNetworkForm
+  by_cases h3 : type = 3
+  · subst h3
+    simp [typeFork, FrameTransactions.FRAME_TX_TYPE]
+  · by_cases h6 : type = FrameTransactions.FRAME_TX_TYPE
+    · subst h6
+      simp [typeFork, FrameTransactions.FRAME_TX_TYPE]
+    · simp [h3, h6]
+
+/-- The form check of a block passes on a frame transaction at each fork that has its form. -/
+theorem checkFrameForm_of_fork_le {fork : Fork} {tx : FrameTransactions.FrameTransaction}
+    (h : tx.fork ≤ fork) : checkFrameForm fork tx = .ok () :=
+  (checkFrameForm_eq_ok_iff (Nat.le_trans (hegota_le_frameFork tx) h)).mpr h
+
+/-- A transaction with blobs has a network form at each fork that has the transaction. -/
+theorem BlobCarrier.hasNetworkForm_of_fork_le {fork : Fork} {c : BlobCarrier}
+    (h : c.toTransaction.typeAddedAt ≤ fork) : hasNetworkForm fork c.type = true := by
+  rw [hasNetworkForm_iff]
+  cases c with
+  | blob tx => exact .inl ⟨rfl, h⟩
+  | frame tx => exact .inr ⟨rfl, Nat.le_trans (hegota_le_frameFork tx) h⟩
+
+/-- The payload body of a transaction with blobs reads back from its RLP list, under its type.
+
+That holds at each fork that has the transaction. -/
+theorem BlobCarrier.ofItem_toItem {fork : Fork} {c : BlobCarrier}
+    (hFork : c.toTransaction.typeAddedAt ≤ fork) :
+    BlobCarrier.ofItem fork c.type c.toItem = .ok c := by
+  cases c with
+  | blob tx =>
+    simp [BlobCarrier.ofItem, BlobCarrier.type, BlobCarrier.toItem, LawfulCodec.ofItem_toItem,
+      Except.mapError, Functor.map, Except.map]
+  | frame tx =>
+    have hc : checkFrameForm fork tx = .ok () := checkFrameForm_of_fork_le hFork
+    simp [BlobCarrier.ofItem, BlobCarrier.type, BlobCarrier.toItem, FrameTransactions.FRAME_TX_TYPE,
+      FrameTransactions.FrameTransaction.ofItem_toItem, hc, Except.mapError, Functor.map,
+      Except.map, bind, Except.bind, pure, Except.pure]
+
+/-- A list that holds a payload body under a type is the list of that body, of that type. -/
+theorem BlobCarrier.toItem_of_ofItem {fork : Fork} {type : UInt8} {item : Item} {c : BlobCarrier}
+    (h : BlobCarrier.ofItem fork type item = .ok c) : c.toItem = item ∧ c.type = type := by
+  unfold BlobCarrier.ofItem at h
+  split at h
+  · rename_i h3
+    obtain ⟨tx, htx, rfl⟩ := map_ok_iff.mp (mapError_ok_iff.mp h)
+    exact ⟨LawfulCodec.toItem_of_ofItem htx, h3.symm⟩
+  split at h
+  · rename_i h6
+    obtain ⟨tx, htx, rfl⟩ := map_ok_iff.mp (mapError_ok_iff.mp h)
+    obtain ⟨tx', hd, htx⟩ := bind_ok_iff.mp htx
+    obtain ⟨u, -, htx⟩ := bind_ok_iff.mp htx
+    cases htx
+    exact ⟨FrameTransactions.FrameTransaction.toItem_of_ofItem hd, h6.symm⟩
+  · exact nomatch h
+
+/-- A frame transaction that a payload body reads to passes the form check of a block. -/
+theorem BlobCarrier.checkFrameForm_of_ofItem {fork : Fork} {type : UInt8} {item : Item}
+    {tx : FrameTransactions.FrameTransaction}
+    (h : BlobCarrier.ofItem fork type item = .ok (.frame tx)) :
+    checkFrameForm fork tx = .ok () := by
+  unfold BlobCarrier.ofItem at h
+  split at h
+  · obtain ⟨tx', -, h⟩ := map_ok_iff.mp (mapError_ok_iff.mp h)
+    cases h
+  split at h
+  · obtain ⟨tx', htx, h⟩ := map_ok_iff.mp (mapError_ok_iff.mp h)
+    cases h
+    obtain ⟨tx'', -, htx⟩ := bind_ok_iff.mp htx
+    obtain ⟨u, hc, htx⟩ := bind_ok_iff.mp htx
+    cases htx
+    exact hc
+  · exact nomatch h
+
+/-- The sidecar of a network form reads back from its three RLP items. -/
+theorem NetworkBlobTransaction.sidecarOfItems_toItem (blobs : List Blob)
+    (commitments : List KZGCommitment) (proofs : List KZGProof) :
+    NetworkBlobTransaction.sidecarOfItems (Codec.toItem blobs) (Codec.toItem commitments)
+      (Codec.toItem proofs) = .ok (blobs, commitments, proofs) := by
+  simp [NetworkBlobTransaction.sidecarOfItems, LawfulCodec.ofItem_toItem, Except.mapError, bind,
+    Except.bind, pure, Except.pure]
+
+/-- Three RLP items that hold a sidecar are the items of that sidecar. -/
+theorem NetworkBlobTransaction.toItem_of_sidecarOfItems {b c p : Item} {blobs : List Blob}
+    {commitments : List KZGCommitment} {proofs : List KZGProof}
+    (h : NetworkBlobTransaction.sidecarOfItems b c p = .ok (blobs, commitments, proofs)) :
+    Codec.toItem blobs = b ∧ Codec.toItem commitments = c ∧ Codec.toItem proofs = p := by
+  have h := mapError_ok_iff.mp h
+  obtain ⟨x1, h1, h⟩ := bind_ok_iff.mp h
+  obtain ⟨x2, h2, h⟩ := bind_ok_iff.mp h
+  obtain ⟨x3, h3, h⟩ := bind_ok_iff.mp h
+  cases h
+  exact ⟨LawfulCodec.toItem_of_ofItem h1, LawfulCodec.toItem_of_ofItem h2,
+    LawfulCodec.toItem_of_ofItem h3⟩
+
+/-- The network form reads back from its RLP list under its type.
+
+That holds at each fork that has its transaction. -/
+theorem NetworkBlobTransaction.ofItem_toItem {fork : Fork} {w : NetworkBlobTransaction}
+    (hFork : w.tx.toTransaction.typeAddedAt ≤ fork) :
+    NetworkBlobTransaction.ofItem fork w.tx.type (w.toItem fork) = .ok w := by
   unfold NetworkBlobTransaction.ofItem NetworkBlobTransaction.toItem
   by_cases h : fork ≥ .fusaka
-  · simp [h, LawfulCodec.ofItem_toItem, WRAPPER_VERSION, Except.mapError, bind, Except.bind,
-      pure, Except.pure]
-  · simp [h, LawfulCodec.ofItem_toItem, Except.mapError, bind, Except.bind, pure, Except.pure]
+  · simp [h, LawfulCodec.ofItem_toItem, WRAPPER_VERSION, BlobCarrier.ofItem_toItem hFork,
+      sidecarOfItems_toItem, Except.mapError, bind, Except.bind, pure, Except.pure]
+  · simp [h, BlobCarrier.ofItem_toItem hFork, sidecarOfItems_toItem, Except.mapError, bind,
+      Except.bind, pure, Except.pure]
 
-/-- A list that holds a network form is the list of that form. -/
-theorem NetworkBlobTransaction.toItem_of_ofItem {fork : Fork} {item : Item}
-    {w : NetworkBlobTransaction} (h : NetworkBlobTransaction.ofItem fork item = .ok w) :
-    w.toItem fork = item := by
+/-- A list that holds a network form under a type is the list of that form, of that type. -/
+theorem NetworkBlobTransaction.toItem_of_ofItem {fork : Fork} {type : UInt8} {item : Item}
+    {w : NetworkBlobTransaction} (h : NetworkBlobTransaction.ofItem fork type item = .ok w) :
+    w.toItem fork = item ∧ w.tx.type = type := by
   unfold NetworkBlobTransaction.ofItem at h
   unfold NetworkBlobTransaction.toItem
   split at h
@@ -54,48 +156,69 @@ theorem NetworkBlobTransaction.toItem_of_ofItem {fork : Fork} {item : Item}
       rename_i hver
       simp only [ne_eq, Decidable.not_not] at hver
       subst hver
-      have h := mapError_ok_iff.mp h
-      obtain ⟨x1, h1, h⟩ := bind_ok_iff.mp h
-      obtain ⟨x2, h2, h⟩ := bind_ok_iff.mp h
-      obtain ⟨x3, h3, h⟩ := bind_ok_iff.mp h
-      obtain ⟨x4, h4, h⟩ := bind_ok_iff.mp h
+      obtain ⟨carrier, hc, h⟩ := bind_ok_iff.mp h
+      obtain ⟨⟨blobs, commitments, proofs⟩, hs, h⟩ := bind_ok_iff.mp h
       cases h
-      simp only [hf, ↓reduceIte, hv, LawfulCodec.toItem_of_ofItem h1,
-        LawfulCodec.toItem_of_ofItem h2, LawfulCodec.toItem_of_ofItem h3,
-        LawfulCodec.toItem_of_ofItem h4]
+      obtain ⟨hct, hty⟩ := BlobCarrier.toItem_of_ofItem (mapError_ok_iff.mp hc)
+      obtain ⟨hb, hcm, hp⟩ := toItem_of_sidecarOfItems hs
+      simp only [hf, ↓reduceIte, hv, hct, hb, hcm, hp, hty, and_self]
     · exact nomatch h
     · exact nomatch h
   · rename_i hf
     split at h
-    · have h := mapError_ok_iff.mp h
-      obtain ⟨x1, h1, h⟩ := bind_ok_iff.mp h
-      obtain ⟨x2, h2, h⟩ := bind_ok_iff.mp h
-      obtain ⟨x3, h3, h⟩ := bind_ok_iff.mp h
-      obtain ⟨x4, h4, h⟩ := bind_ok_iff.mp h
+    · obtain ⟨carrier, hc, h⟩ := bind_ok_iff.mp h
+      obtain ⟨⟨blobs, commitments, proofs⟩, hs, h⟩ := bind_ok_iff.mp h
       cases h
-      simp only [hf, ↓reduceIte, LawfulCodec.toItem_of_ofItem h1,
-        LawfulCodec.toItem_of_ofItem h2, LawfulCodec.toItem_of_ofItem h3,
-        LawfulCodec.toItem_of_ofItem h4]
+      obtain ⟨hct, hty⟩ := BlobCarrier.toItem_of_ofItem (mapError_ok_iff.mp hc)
+      obtain ⟨hb, hcm, hp⟩ := toItem_of_sidecarOfItems hs
+      simp only [hf, ↓reduceIte, hct, hb, hcm, hp, hty, and_self]
     · exact nomatch h
     · exact nomatch h
 
-/-- The network form reads back from its bytes, at each fork from Dencun. -/
+/-- A frame transaction that a network form reads to passes the form check of a block. -/
+theorem NetworkBlobTransaction.checkFrameForm_of_ofItem {fork : Fork} {type : UInt8} {item : Item}
+    {w : NetworkBlobTransaction} {tx : FrameTransactions.FrameTransaction}
+    (h : NetworkBlobTransaction.ofItem fork type item = .ok w) (hw : w.tx = .frame tx) :
+    checkFrameForm fork tx = .ok () := by
+  unfold NetworkBlobTransaction.ofItem at h
+  split at h
+  · split at h
+    · obtain ⟨version, -, h⟩ := bind_ok_iff.mp h
+      split at h
+      · exact nomatch h
+      obtain ⟨carrier, hc, h⟩ := bind_ok_iff.mp h
+      obtain ⟨⟨blobs, commitments, proofs⟩, -, h⟩ := bind_ok_iff.mp h
+      cases h
+      subst hw
+      exact BlobCarrier.checkFrameForm_of_ofItem (mapError_ok_iff.mp hc)
+    · exact nomatch h
+    · exact nomatch h
+  · split at h
+    · obtain ⟨carrier, hc, h⟩ := bind_ok_iff.mp h
+      obtain ⟨⟨blobs, commitments, proofs⟩, -, h⟩ := bind_ok_iff.mp h
+      cases h
+      subst hw
+      exact BlobCarrier.checkFrameForm_of_ofItem (mapError_ok_iff.mp hc)
+    · exact nomatch h
+    · exact nomatch h
+
+/-- The network form reads back from its bytes, at each fork that has its transaction. -/
 theorem decodeNetwork_encodeNetwork {fork : Fork} {w : NetworkBlobTransaction} {bytes : ByteArray}
-    (hFork : fork ≥ .dencun) (h : encodeNetwork fork w = .ok bytes) :
+    (hFork : w.tx.toTransaction.typeAddedAt ≤ fork) (h : encodeNetwork fork w = .ok bytes) :
     decodeNetwork fork bytes = .ok w := by
   simp only [encodeNetwork, Functor.map, Except.map] at h
   split at h
   · exact nomatch h
   rename_i payload hPayload
   cases h
-  have hList : (typedBytes 3 payload).data.toList = 3 :: payload.data.toList := by
+  have hList : (typedBytes w.tx.type payload).data.toList = w.tx.type :: payload.data.toList := by
     simp [typedBytes]
   unfold decodeNetwork
   rw [hList]
-  simp only [hFork, and_self, ↓reduceIte, Array.toArray_toList]
+  simp only [BlobCarrier.hasNetworkForm_of_fork_le hFork, ↓reduceIte, Array.toArray_toList]
   rw [show (⟨payload.data⟩ : ByteArray) = payload from rfl,
     Serialization.Rlp.decode_encode _ _ hPayload]
-  exact NetworkBlobTransaction.ofItem_toItem fork w
+  exact NetworkBlobTransaction.ofItem_toItem hFork
 
 /-- Bytes that decode to a network form are the encoding of that form.
 
@@ -110,33 +233,67 @@ theorem encodeNetwork_of_decodeNetwork {fork : Fork} {bytes : ByteArray}
   split at h
   · obtain ⟨item, hitem, h⟩ := bind_ok_iff.mp h
     have hitem := mapError_ok_iff.mp hitem
-    have hw := NetworkBlobTransaction.toItem_of_ofItem h
-    obtain ⟨hType, -⟩ := ‹type = 3 ∧ fork ≥ .dencun›
-    subst hType
-    simp only [encodeNetwork, hw, Serialization.Rlp.encode_decode _ _ hitem, Functor.map,
+    obtain ⟨hw, hType⟩ := NetworkBlobTransaction.toItem_of_ofItem h
+    simp only [encodeNetwork, hw, hType, Serialization.Rlp.encode_decode _ _ hitem, Functor.map,
       Except.map, Except.ok.injEq]
     apply ByteArray.ext
     rw [← Array.toList_inj, hbytes]
     simp [typedBytes]
   · exact nomatch h
 
-/-- Bytes decode to a network form exactly when they encode it and the fork is Dencun or later. -/
-theorem decodeNetwork_eq_ok_iff (fork : Fork) (bytes : ByteArray) (w : NetworkBlobTransaction) :
-    decodeNetwork fork bytes = .ok w ↔ fork ≥ .dencun ∧ encodeNetwork fork w = .ok bytes := by
-  refine ⟨fun h => ⟨?_, encodeNetwork_of_decodeNetwork h⟩, fun ⟨hFork, h⟩ =>
-    decodeNetwork_encodeNetwork hFork h⟩
+/-- Bytes that decode to a network form are at a fork where its type has one. -/
+theorem hasNetworkForm_of_decodeNetwork {fork : Fork} {bytes : ByteArray}
+    {w : NetworkBlobTransaction} (h : decodeNetwork fork bytes = .ok w) :
+    hasNetworkForm fork w.tx.type = true := by
   unfold decodeNetwork at h
   split at h
   · exact nomatch h
   split at h
   · rename_i hc
-    exact hc.2
+    obtain ⟨item, -, h⟩ := bind_ok_iff.mp h
+    rw [(NetworkBlobTransaction.toItem_of_ofItem h).2]
+    exact hc
   · exact nomatch h
 
-/-- Bytes that decode to a network form start with the type 3. -/
+/-- Bytes that decode to a network form are at a fork that has its transaction. -/
+theorem fork_le_of_decodeNetwork {fork : Fork} {bytes : ByteArray}
+    {w : NetworkBlobTransaction} (h : decodeNetwork fork bytes = .ok w) :
+    w.tx.toTransaction.typeAddedAt ≤ fork := by
+  have hn := hasNetworkForm_of_decodeNetwork h
+  rw [hasNetworkForm_iff] at hn
+  cases hw : w.tx with
+  | blob tx =>
+    rw [hw] at hn
+    rcases hn with ⟨-, hd⟩ | ⟨h6, -⟩
+    · exact hd
+    · simp [BlobCarrier.type, FrameTransactions.FRAME_TX_TYPE] at h6
+  | frame tx =>
+    rw [hw] at hn
+    rcases hn with ⟨h3, -⟩ | ⟨-, hh⟩
+    · simp [BlobCarrier.type, FrameTransactions.FRAME_TX_TYPE] at h3
+    · -- The decoder ran the form check of a block on the frame transaction.
+      unfold decodeNetwork at h
+      split at h
+      · exact nomatch h
+      split at h
+      · obtain ⟨item, -, h⟩ := bind_ok_iff.mp h
+        exact (checkFrameForm_eq_ok_iff hh).mp
+          (NetworkBlobTransaction.checkFrameForm_of_ofItem h hw)
+      · exact nomatch h
+
+/-- Bytes decode to a network form exactly when they encode it, at a fork that has its transaction.
+
+That is a blob transaction from Dencun, and a frame transaction from the fork of its form. -/
+theorem decodeNetwork_eq_ok_iff (fork : Fork) (bytes : ByteArray) (w : NetworkBlobTransaction) :
+    decodeNetwork fork bytes = .ok w ↔
+      encodeNetwork fork w = .ok bytes ∧ w.tx.toTransaction.typeAddedAt ≤ fork :=
+  ⟨fun h => ⟨encodeNetwork_of_decodeNetwork h, fork_le_of_decodeNetwork h⟩,
+    fun ⟨h, hFork⟩ => decodeNetwork_encodeNetwork hFork h⟩
+
+/-- Bytes that decode to a network form start with the type of its transaction. -/
 theorem getElem?_zero_of_decodeNetwork {fork : Fork} {bytes : ByteArray}
     {w : NetworkBlobTransaction} (h : decodeNetwork fork bytes = .ok w) :
-    bytes.data[0]? = some 3 := by
+    bytes.data[0]? = some w.tx.type := by
   obtain ⟨payload, -, rfl⟩ := map_ok_iff.mp (encodeNetwork_of_decodeNetwork h)
   simp only [typedBytes, ByteArray.data_append]
   exact Array.getElem?_append_left (by simp)
@@ -149,7 +306,7 @@ A block holds the transaction alone, so its bytes, and its hash, are those of th
 theorem tx_of_decodeNetwork {fork : Fork} {bytes : ByteArray} {w : NetworkBlobTransaction}
     (h : decodeNetwork fork bytes = .ok w) :
     ∃ rest, Serialization.Rlp.decode ⟨(bytes.data.toList.drop 1).toArray⟩ =
-      .ok (.list (Codec.toItem w.tx :: rest)) := by
+      .ok (.list (w.tx.toItem :: rest)) := by
   unfold decodeNetwork at h
   split at h
   · exact nomatch h
@@ -157,7 +314,7 @@ theorem tx_of_decodeNetwork {fork : Fork} {bytes : ByteArray} {w : NetworkBlobTr
   split at h
   · obtain ⟨item, hitem, h⟩ := bind_ok_iff.mp h
     have hitem := mapError_ok_iff.mp hitem
-    have hw := NetworkBlobTransaction.toItem_of_ofItem h
+    have hw := (NetworkBlobTransaction.toItem_of_ofItem h).1
     rw [hbytes, List.drop_one, List.tail_cons, hitem, ← hw]
     unfold NetworkBlobTransaction.toItem
     split
@@ -298,25 +455,49 @@ The counts match, each commitment hashes to its versioned hash, and the proofs v
 theorem validateNetwork_eq_ok_iff (setup : TrustedSetup) (fork : Fork)
     (w : NetworkBlobTransaction) :
     validateNetwork setup fork w = .ok () ↔
-      countsMatch fork w = true ∧ hashesMatch w.tx.blobVersionedHashes w.commitments = true ∧
-        proofsVerify setup fork w = .ok true :=
-  validateBlobs_eq_ok_iff setup fork _ _ _ _
+      checkCarriesBlobs w = .ok () ∧ countsMatch fork w = true ∧
+        hashesMatch w.tx.blobVersionedHashes w.commitments = true ∧
+        proofsVerify setup fork w = .ok true := by
+  unfold validateNetwork
+  cases hc : checkCarriesBlobs w with
+  | error e => simp [bind, Except.bind]
+  | ok u =>
+    cases u
+    simp only [bind, Except.bind, true_and]
+    exact validateBlobs_eq_ok_iff setup fork _ _ _ _
+
+/-- A network form passes the blob check exactly when its frame transaction has versioned hashes. -/
+theorem checkCarriesBlobs_eq_ok_iff (w : NetworkBlobTransaction) :
+    checkCarriesBlobs w = .ok () ↔ ∀ tx, w.tx = .frame tx → tx.blobVersionedHashes ≠ [] := by
+  unfold checkCarriesBlobs
+  cases w.tx with
+  | blob tx => simp [pure, Except.pure]
+  | frame tx =>
+    cases h : tx.blobVersionedHashes.isEmpty <;>
+      simp_all [List.isEmpty_iff, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
 
 /--
-The check of the elided form succeeds exactly when four conditions hold.
+The check of the elided form succeeds exactly when five conditions hold.
 
-The blobs are empty, and each versioned hash has one commitment and 128 cell proofs.
+A frame transaction in it has versioned hashes, and the blobs are empty.
+
+Each versioned hash has one commitment and 128 cell proofs.
 
 Each commitment hashes to its versioned hash.
 -/
 theorem validateElided_eq_ok_iff (w : NetworkBlobTransaction) :
     validateElided w = .ok () ↔
-      w.blobs = [] ∧ w.commitments.length = w.tx.blobVersionedHashes.length ∧
+      checkCarriesBlobs w = .ok () ∧ w.blobs = [] ∧
+        w.commitments.length = w.tx.blobVersionedHashes.length ∧
         w.proofs.length = proofCount .fusaka w.tx.blobVersionedHashes.length ∧
         hashesMatch w.tx.blobVersionedHashes w.commitments = true := by
   rw [← firstHashMismatch_eq_none_iff]
   unfold validateElided
   -- Case on each check, in the order of the definition.
+  cases hcarry : checkCarriesBlobs w with
+  | error e => simp [bind, Except.bind]
+  | ok u =>
+  simp only [true_and]
   cases hb : w.blobs.isEmpty <;>
     cases hc : (w.commitments.length == w.tx.blobVersionedHashes.length &&
       w.proofs.length == proofCount .fusaka w.tx.blobVersionedHashes.length) <;>
@@ -324,14 +505,32 @@ theorem validateElided_eq_ok_iff (w : NetworkBlobTransaction) :
     simp_all [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] <;>
     split <;> simp
 
+/-- The check of the blobs rejects a frame transaction without versioned hashes. -/
+theorem validateNetwork_of_frame_nil {setup : TrustedSetup} {fork : Fork}
+    {w : NetworkBlobTransaction} {tx : FrameTransactions.FrameTransaction}
+    (hw : w.tx = .frame tx) (hb : tx.blobVersionedHashes = []) :
+    validateNetwork setup fork w = .error .frameWithoutBlobs := by
+  simp [validateNetwork, checkCarriesBlobs, hw, hb, bind, Except.bind, throw, throwThe,
+    MonadExceptOf.throw]
+
+/-- The check of the elided form rejects a frame transaction without versioned hashes. -/
+theorem validateElided_of_frame_nil {w : NetworkBlobTransaction}
+    {tx : FrameTransactions.FrameTransaction} (hw : w.tx = .frame tx)
+    (hb : tx.blobVersionedHashes = []) :
+    validateElided w = .error .frameWithoutBlobs := by
+  simp [validateElided, checkCarriesBlobs, hw, hb, bind, Except.bind, throw, throwThe,
+    MonadExceptOf.throw]
+
 /-- The check of the elided form rejects a form that holds blobs. -/
-theorem validateElided_of_blobs_ne_nil {w : NetworkBlobTransaction} (hb : w.blobs ≠ []) :
+theorem validateElided_of_blobs_ne_nil {w : NetworkBlobTransaction}
+    (hcarry : checkCarriesBlobs w = .ok ()) (hb : w.blobs ≠ []) :
     validateElided w = .error (.blobsNotElided w.blobs.length) := by
   have hb : w.blobs.isEmpty = false := by simpa [List.isEmpty_iff] using hb
-  simp [validateElided, hb, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+  simp [validateElided, hcarry, hb, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
 
 /-- With no blob, the check of the elided form rejects wrong counts. -/
-theorem validateElided_of_counts {w : NetworkBlobTransaction} (hb : w.blobs = [])
+theorem validateElided_of_counts {w : NetworkBlobTransaction}
+    (hcarry : checkCarriesBlobs w = .ok ()) (hb : w.blobs = [])
     (hc : ¬(w.commitments.length = w.tx.blobVersionedHashes.length ∧
       w.proofs.length = proofCount .fusaka w.tx.blobVersionedHashes.length)) :
     validateElided w = .error (.countMismatch w.tx.blobVersionedHashes.length 0
@@ -339,28 +538,28 @@ theorem validateElided_of_counts {w : NetworkBlobTransaction} (hb : w.blobs = []
   have hc : (w.commitments.length == w.tx.blobVersionedHashes.length &&
       w.proofs.length == proofCount .fusaka w.tx.blobVersionedHashes.length) = false := by
     simpa using hc
-  simp [validateElided, hb, hc, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+  simp [validateElided, hcarry, hb, hc, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
 
 /-- With no blob and the right counts, the check rejects the first mismatch the search finds. -/
 theorem validateElided_of_firstHashMismatch {w : NetworkBlobTransaction} {index : Nat}
-    {expected actual : VersionedHash} (hb : w.blobs = [])
+    {expected actual : VersionedHash} (hcarry : checkCarriesBlobs w = .ok ()) (hb : w.blobs = [])
     (hc : w.commitments.length = w.tx.blobVersionedHashes.length ∧
       w.proofs.length = proofCount .fusaka w.tx.blobVersionedHashes.length)
     (hm : firstHashMismatch w.tx.blobVersionedHashes w.commitments =
       some (index, expected, actual)) :
     validateElided w = .error (.versionedHashMismatch index expected actual) := by
-  simp [validateElided, hb, hc, hm, throw, throwThe, MonadExceptOf.throw]
+  simp [validateElided, hcarry, hb, hc, hm, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
 
 /-! ## Error codes -/
 
-/-- A transaction error has a code of at most 16. -/
-theorem TransactionError.code_le (e : TransactionError) : e.code ≤ 16 := by
+/-- A transaction error has a code of at most 22. -/
+theorem TransactionError.code_le (e : TransactionError) : e.code ≤ 22 := by
   cases e <;> simp only [TransactionError.code] <;> decide
 
 /-- Two errors with the same code come from the same constructor. -/
 theorem NetworkError.code_injective (e₁ e₂ : NetworkError) (h : e₁.code = e₂.code) :
     e₁.ctorIdx = e₂.ctorIdx := by
-  -- A transaction error has a code of at most 16, and the other codes start at 101.
+  -- A transaction error has a code of at most 22, and the other codes start at 101.
   cases e₁ <;> cases e₂ <;> simp only [NetworkError.code] at h <;>
     first
     | rfl

@@ -6,7 +6,7 @@ public import EthLib.Execution.Proofs.Evm.Padding.State
 public import EthLib.Execution.Proofs.Evm.Padding.Messages
 
 /-!
-# Proofs: every instruction but CODESIZE runs the same on code with the same bytes
+# Proofs: each instruction but CODESIZE runs the same on code of the same bytes
 
 An instruction that gives the next frame keeps the code, so its frame has the other code.
 
@@ -21,9 +21,52 @@ open EthLib.Base (Fork)
 
 variable {fork : Fork} {Meter : Type} [GasMeter Meter]
 
-/-- Each instruction that gives the next frame, but CODESIZE, runs the same on the same bytes. -/
+/-- SETSELFDELEGATE runs the same on code with the same bytes.
+
+It reads the stack, the gas, the message and the code of the state, never the code of the frame. -/
+theorem setselfdelegateStep_swapsCode :
+    SwapsCode (setselfdelegateStep (Meter := Meter) fork) := by
+  intro evm code jumps _ _
+  unfold setselfdelegateStep
+  swap_code_simp
+  by_cases hs : evm.message.isStatic = true
+  · simp only [hs, ite_true]
+    rfl
+  simp only [hs, Bool.false_eq_true, ite_false]
+  rcases hp : evm.stack.pop with e | ⟨w, st⟩
+  · simp only [Padding.error_bind_eq, Padding.map_error_eq]
+  simp only [EthLib.Base.ok_bind]
+  rcases hg : GasMeter.charge evm.gas GasCosts.SETSELFDELEGATE_ACCESS_GAS with e | g
+  · simp only [Padding.error_bind_eq, Padding.map_error_eq]
+  simp only [EthLib.Base.ok_bind]
+  -- Only the state is read, so the two reads of the account code are the same.
+  have hac : accountCode { evm with stack := st, gas := g, code, validJumpDestinations := jumps }
+      evm.message.currentTarget =
+      accountCode { evm with stack := st, gas := g } evm.message.currentTarget := rfl
+  rw [hac]
+  rcases hc : accountCode { evm with stack := st, gas := g } evm.message.currentTarget with e | c
+  · simp only [Padding.error_bind_eq, Padding.map_error_eq]
+  simp only [EthLib.Base.ok_bind]
+  by_cases hd : (!isDelegation fork c) = true
+  · simp only [hd, ite_true]
+    rfl
+  simp only [hd, Bool.false_eq_true, ite_false]
+  by_cases hz : Base.toAddressMasked w = NULL_ADDRESS
+  · simp only [hz, ite_true]
+    rfl
+  simp only [hz, ite_false]
+  -- The write reads only the state, so both frames pay the same.
+  rcases hw : GasMeter.charge g (selfDelegateWriteGas evm.state evm.message.currentTarget c
+      (ecdsaDisabledIndicator (Base.toAddressMasked w))) with e | g'
+  · simp only [Padding.error_bind_eq, Padding.map_error_eq]
+  · simp only [EthLib.Base.ok_bind, EthLib.Base.map_ok]
+
+/-- Each instruction that gives the next frame runs the same on the same bytes.
+
+CODESIZE is the exception, since it reads the size of the code. -/
 theorem instruction_swapsCode {op : Op} {run : Evm fork Meter → Except EvmError (Evm fork Meter)}
-    (hrun : instruction fork op = some run) (hsize : op ≠ .codesize) : SwapsCode run := by
+    (hrun : instruction fork op = some run) (hsize : op ≠ .codesize) :
+    SwapsCode run := by
   unfold instruction at hrun
   rcases orElse_eq_some hrun with hf | hrun
   · exact stackOnlyStep_swapsCode hf
@@ -41,9 +84,15 @@ theorem instruction_swapsCode {op : Op} {run : Evm fork Meter → Except EvmErro
   · exact storageStep_swapsCode hf
   rcases orElse_eq_some hrun with hf | hrun
   · exact transientStorageStep_swapsCode hf
-  rcases orElse_eq_some hrun with hf | hf
+  rcases orElse_eq_some hrun with hf | hrun
   · exact logOpStep_swapsCode hf
+  rcases orElse_eq_some hrun with hf | hrun
   · exact selfdestructOpStep_swapsCode hf
+  rcases orElse_eq_some hrun with hf | hf
+  · exact frameStep_swapsCode hf
+  · cases op <;> simp only [setselfdelegateOpStep, Option.some.injEq, reduceCtorEq] at hf
+    subst hf
+    exact setselfdelegateStep_swapsCode
 
 omit [GasMeter Meter] in
 /-- A run that swaps the code, run on its own code, keeps the code of each frame it gives. -/

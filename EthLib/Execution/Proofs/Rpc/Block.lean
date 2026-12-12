@@ -5,6 +5,7 @@ public import EthLib.Execution.Proofs.Rpc.Header
 public import EthLib.Execution.Proofs.Rpc.TransactionInfo
 public import EthLib.Serialization.Proofs.Ssz.Codec.JsonLaws
 import EthLib.Base.Proofs.Toolchain.JsonBasic
+import EthLib.Execution.Proofs.Transactions.FrameValidity
 
 /-!
 # Proofs: the JSON form of a block
@@ -212,8 +213,34 @@ private theorem encodeTransaction_of_bodyItem {tx : Transaction} {item : Seriali
     obtain ⟨bytes, hb, -⟩ := EthLib.Base.map_ok_iff.mp h
     exact ⟨bytes, hb⟩
 
-/-- A block with an RLP form has a hash for each of its ommers and each of its transactions. -/
-private theorem hashes_of_rawBlock {r : BlockRecord} {raw : ByteArray} (h : r.rawBlock = .ok raw) :
+/-- A frame transaction with a signature hash has a hash. -/
+theorem _root_.EthLib.Execution.Transactions.frameTransactionHash_of_signatureHash
+    {tx : FrameTransactions.FrameTransaction}
+    {sh : Hash32} (h : frameSignatureHash tx = .ok sh) :
+    ∃ hash, frameTransactionHash tx = .ok hash := by
+  -- The two hashes are byte strings of 32 bytes each.
+  have each : ∀ i ∈ [Serialization.Rlp.Codec.toItem sh,
+      Serialization.Rlp.Codec.toItem (frameWitnessHash tx)],
+      ∃ e, Serialization.Rlp.encode i = .ok e ∧ e.size ≤ 41 := by
+    intro i hi
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hi
+    have bytesOk : ∀ t : Hash32,
+        ∃ e, Serialization.Rlp.encode (Serialization.Rlp.Codec.toItem t) = .ok e ∧ e.size ≤ 41 := by
+      intro t
+      have hst : (ByteArray.mk t.toArray).size = 32 := by simp [ByteArray.size]
+      obtain ⟨e, he, hle, -⟩ := Serialization.Rlp.encode_bytes_exists_ok ⟨t.toArray⟩ (by omega)
+      exact ⟨e, he, by omega⟩
+    rcases hi with rfl | rfl
+    · exact bytesOk sh
+    · exact bytesOk _
+  obtain ⟨e, he, -⟩ := Serialization.Rlp.encode_list_exists_ok_of_size_le 41 _ each (by simp)
+  exact ⟨_, by simp only [frameTransactionHash, h, he, bind, Except.bind, pure, Except.pure]; rfl⟩
+
+/-- A block with an RLP form has a hash for each of its ommers and each of its transactions.
+
+Each frame transaction must also have a signature hash. -/
+private theorem hashes_of_rawBlock {r : BlockRecord} {raw : ByteArray} (h : r.rawBlock = .ok raw)
+    (hframe : ∀ f, .frame f ∈ r.block.transactions → ∃ sh, frameSignatureHash f = .ok sh) :
     (∀ o ∈ r.block.ommers, ∃ hash, o.2.hash = .ok hash) ∧
       ∀ tx ∈ r.block.transactions, ∃ hash, transactionHash tx = .ok hash := by
   unfold BlockRecord.rawBlock at h
@@ -235,17 +262,29 @@ private theorem hashes_of_rawBlock {r : BlockRecord} {raw : ByteArray} (h : r.ra
       pure, Except.pure]; rfl⟩
   · obtain ⟨et, het⟩ := hall (Serialization.Rlp.Codec.toItem txItems) (by simp)
     intro tx htxm
-    obtain ⟨item, hitem, hb⟩ := EthLib.Base.exists_mem_of_mapM_ok htx htxm
-    obtain ⟨e, he⟩ := encode_of_mem_list het item (by simpa [Serialization.Rlp.Codec.toItem])
-    obtain ⟨bytes, hbytes⟩ := encodeTransaction_of_bodyItem hb he
-    exact ⟨_, by simp only [transactionHash, hbytes, bind, Except.bind, pure, Except.pure]; rfl⟩
+    -- A frame transaction hashes its signature hash and its proofs.
+    cases tx with
+    | frame f =>
+      obtain ⟨sh, hsh⟩ := hframe f htxm
+      exact frameTransactionHash_of_signatureHash hsh
+    | _ =>
+      obtain ⟨item, hitem, hb⟩ := EthLib.Base.exists_mem_of_mapM_ok htx htxm
+      obtain ⟨e, he⟩ := encode_of_mem_list het item (by simpa [Serialization.Rlp.Codec.toItem])
+      obtain ⟨bytes, hbytes⟩ := encodeTransaction_of_bodyItem hb he
+      exact ⟨_, by simp only [transactionHash, hbytes]; rfl⟩
 
-/-- The writer gives an object when the block has an RLP form and each signature names a sender. -/
+/-- The writer gives an object when the block has an RLP form.
+
+Each frame transaction must have a signature hash.
+
+With the objects of its transactions, each signature must also name a sender. -/
 private theorem blockJson_of_rawBlock {r : BlockRecord} (full : Bool) {raw : ByteArray}
     (h : r.rawBlock = .ok raw)
-    (hsender : ∀ tx ∈ r.block.transactions, ∃ sender, recoverSender r.fork tx = .ok sender) :
+    (hframe : ∀ f, .frame f ∈ r.block.transactions → ∃ sh, frameSignatureHash f = .ok sh)
+    (hsender : full = true →
+      ∀ tx ∈ r.block.transactions, ∃ sender, recoverSender r.fork tx = .ok sender) :
     ∃ j, r.blockJson full = .ok j := by
-  obtain ⟨hom, htx⟩ := hashes_of_rawBlock h
+  obtain ⟨hom, htx⟩ := hashes_of_rawBlock h hframe
   obtain ⟨uncles, hu⟩ := EthLib.Base.mapM_exists_ok (xs := r.block.ommers)
     (f := fun o => o.2.hash.mapError fun _ => BlockRecord.encodingError "ommer hash")
     fun o ho => by
@@ -257,18 +296,18 @@ private theorem blockJson_of_rawBlock {r : BlockRecord} (full : Bool) {raw : Byt
     fun tx hm => by
       obtain ⟨hash, hh⟩ := htx tx hm
       exact ⟨hash, EthLib.Base.mapError_ok_iff.mpr hh⟩
-  obtain ⟨infos, hinfos⟩ := EthLib.Base.mapM_exists_ok
-    (xs := r.block.transactions.zipIdx) (f := fun (tx, index) => r.transactionInfo index tx)
-    fun p hp => by
-      have hm := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hp)
-      obtain ⟨sender, hs⟩ := hsender p.1 hm
-      obtain ⟨hash, hh⟩ := htx p.1 hm
-      exact ⟨_, BlockRecord.transactionInfo_eq_ok.mpr ⟨sender, hash, hs, hh, rfl⟩⟩
   have hsize : r.size = .ok raw.size := by simp [BlockRecord.size, h, Functor.map, Except.map]
   cases full
   · exact ⟨_, by simp [BlockRecord.blockJson, hsize, hu, BlockRecord.transactionHashes, hhashes,
       bind, Except.bind, Functor.map, Except.map, pure, Except.pure]; rfl⟩
-  · exact ⟨_, by simp [BlockRecord.blockJson, hsize, hu, BlockRecord.transactionInfos, hinfos,
+  · obtain ⟨infos, hinfos⟩ := EthLib.Base.mapM_exists_ok
+      (xs := r.block.transactions.zipIdx) (f := fun (tx, index) => r.transactionInfo index tx)
+      fun p hp => by
+        have hm := List.mem_of_getElem? (List.mem_zipIdx_iff_getElem?.mp hp)
+        obtain ⟨sender, hs⟩ := hsender rfl p.1 hm
+        obtain ⟨hash, hh⟩ := htx p.1 hm
+        exact ⟨_, BlockRecord.transactionInfo_eq_ok.mpr ⟨sender, hash, hs, hh, rfl⟩⟩
+    exact ⟨_, by simp [BlockRecord.blockJson, hsize, hu, BlockRecord.transactionInfos, hinfos,
       bind, Except.bind, Functor.map, Except.map, pure, Except.pure]; rfl⟩
 
 namespace ChainView
@@ -277,22 +316,56 @@ namespace ChainView
 theorem Valid.exists_recoverSender {v : ChainView} {checkSeal : Bool}
     (hv : v.Valid checkSeal) {i : Nat} (hi : i + 1 < v.canonical.length) :
     ∀ tx ∈ v.canonical[i + 1].block.transactions,
+      (v.canonical[i + 1].fork < .hegota ∨ tx.isFrame = false) →
       ∃ sender, recoverSender v.canonical[i + 1].fork tx = .ok sender := by
-  intro tx htx
+  intro tx htx regular
   obtain ⟨index, hlt, hget⟩ := List.getElem_of_mem htx
   obtain ⟨_, _, _, _, _, -, -, -, -, hnext⟩ :=
     hv.applyTransaction_at hi (index := index) (by rw [List.getElem?_eq_getElem hlt, hget])
+      regular
   obtain ⟨txRun, -⟩ := Blocks.applyTransaction_steps hnext
   obtain ⟨run, -⟩ := checkInclusion_steps txRun.includedOk
   exact ⟨run.sender, run.senderOk⟩
+
+/-- Each frame transaction of a canonical block after the lowest has a signature hash.
+
+That holds in a valid view. -/
+theorem Valid.exists_frameSignatureHash {v : ChainView} {checkSeal : Bool}
+    (hv : v.Valid checkSeal) {i : Nat} (hi : i + 1 < v.canonical.length) :
+    ∀ f, .frame f ∈ v.canonical[i + 1].block.transactions →
+      ∃ sh, frameSignatureHash f = .ok sh := by
+  intro f hf
+  obtain ⟨index, hlt, hget⟩ := List.getElem_of_mem hf
+  -- The run of the block reached the transaction.
+  obtain ⟨-, result, hrun, -⟩ := hv.follows i hi
+  obtain ⟨hashes, hrec, happly, -⟩ := Blocks.runBody_eq_ok.mp hrun
+  obtain ⟨state, body, txs, -, -, hdao, hstart, htxs, -⟩ := Blocks.applyBody_eq_ok happly
+  obtain ⟨-, hsteps⟩ := Blocks.applyTransactions_steps (fun _ _ => True) (fun _ => trivial)
+    (fun _ _ => trivial) (fun _ => trivial) htxs
+  obtain ⟨before, next, -, hnext, -⟩ := hsteps index hlt
+  rw [hget] at hnext
+  -- Its inclusion check ran the static rules, which compute the signature hash.
+  obtain ⟨included, -, hinc, -⟩ := Blocks.applyFrameTransaction_eq_ok hnext
+  have hcheck := (checkFrameInclusion_ok hinc).1
+  unfold checkFrameTransaction at hcheck
+  dsimp only at hcheck
+  split at hcheck
+  · exact ⟨_, (validateFrameTransaction_ok (mapError_ok_iff.mp hcheck)).2.2.2.2.2.2.2.1⟩
+  · cases hcheck
 
 /-- In a valid view, take a canonical block after the lowest.
 
 The writer gives its object exactly when the block has an RLP form.
 
-This holds whether or not the transactions are hydrated. -/
+This holds whether or not the transactions are hydrated.
+
+With hydrated transactions from Hegotá, the block must hold no frame transaction.
+
+A frame transaction has no object yet, but it has a hash. -/
 theorem Valid.exists_blockJson_eq_ok_iff {v : ChainView} {checkSeal : Bool} (hv : v.Valid checkSeal)
-    {i : Nat} (hi : i + 1 < v.canonical.length) (full : Bool) :
+    {i : Nat} (hi : i + 1 < v.canonical.length) (full : Bool)
+    (regular : full = true → v.canonical[i + 1].fork < .hegota ∨
+      ∀ tx ∈ v.canonical[i + 1].block.transactions, tx.isFrame = false) :
     (∃ j, v.canonical[i + 1].blockJson full = .ok j) ↔
       ∃ raw, v.canonical[i + 1].rawBlock = .ok raw := by
   constructor
@@ -300,7 +373,9 @@ theorem Valid.exists_blockJson_eq_ok_iff {v : ChainView} {checkSeal : Bool} (hv 
     obtain ⟨raw, hraw, -⟩ := size_blockJson hj
     exact ⟨raw, hraw⟩
   · rintro ⟨raw, hraw⟩
-    exact blockJson_of_rawBlock full hraw (Valid.exists_recoverSender hv hi)
+    exact blockJson_of_rawBlock full hraw (Valid.exists_frameSignatureHash hv hi)
+      fun hfull tx htx =>
+        Valid.exists_recoverSender hv hi tx htx ((regular hfull).imp_right fun hall => hall tx htx)
 
 /-- In a valid view, from Fusaka, a canonical block after the lowest has an RLP form.
 
@@ -323,15 +398,21 @@ theorem Valid.exists_rawBlock_of_fusaka_le {v : ChainView} {checkSeal : Bool}
 
 /-- In a valid view, from Fusaka, the writer gives the object of a canonical block after the lowest.
 
-Its size is the length of the RLP form of the block, at most 8 MiB. -/
+Its size is the length of the RLP form of the block, at most 8 MiB.
+
+With hydrated transactions from Hegotá, the block must hold no frame transaction.
+
+A frame transaction has no object yet, but it has a hash. -/
 theorem Valid.exists_blockJson_of_fusaka_le {v : ChainView} {checkSeal : Bool}
     (hv : v.Valid checkSeal) {i : Nat} (hi : i + 1 < v.canonical.length)
-    (hf : .fusaka ≤ v.canonical[i + 1].fork) (full : Bool) :
+    (hf : .fusaka ≤ v.canonical[i + 1].fork) (full : Bool)
+    (regular : full = true → v.canonical[i + 1].fork < .hegota ∨
+      ∀ tx ∈ v.canonical[i + 1].block.transactions, tx.isFrame = false) :
     ∃ j raw, v.canonical[i + 1].blockJson full = .ok j ∧ v.canonical[i + 1].rawBlock = .ok raw ∧
       j.getObjVal? "size" = .ok (quantityJson raw.size) ∧
         raw.size ≤ Blocks.MAX_RLP_BLOCK_SIZE := by
   obtain ⟨raw, hraw, hle⟩ := Valid.exists_rawBlock_of_fusaka_le hv hi hf
-  obtain ⟨j, hj⟩ := (Valid.exists_blockJson_eq_ok_iff hv hi full).mpr ⟨raw, hraw⟩
+  obtain ⟨j, hj⟩ := (Valid.exists_blockJson_eq_ok_iff hv hi full regular).mpr ⟨raw, hraw⟩
   obtain ⟨raw', hraw', hs⟩ := size_blockJson hj
   cases hraw.symm.trans hraw'
   exact ⟨j, raw, hj, hraw, hs, hle⟩

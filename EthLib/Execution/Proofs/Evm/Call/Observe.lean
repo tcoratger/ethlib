@@ -107,18 +107,28 @@ theorem runFrameWith_modify
 
 omit [GasMeter Meter] [LawfulGasMeter Meter] in
 /-- The match on a precompile run takes its first branch on a frame. -/
-private theorem precompile_match_some {β : Sort _} {x : Option (Evm fork Meter)}
-    {after : Evm fork Meter} (h : x = some after)
-    (h_1 : (after : Evm fork Meter) → x = some after → β) (h_2 : x = none → β) :
-    processMessageWith.match_1 fork (fun _ => β) x h_1 h_2 = h_1 after h :=
-  eq_of_heq (processMessageWith.match_1.congr_eq_1 _ _ _ _ _ after h)
+private theorem precompile_match_some {β : Sort _} {x : Except EvmError (Option (Evm fork Meter))}
+    {after : Evm fork Meter} (h : x = .ok (some after))
+    (h_1 : (after : Evm fork Meter) → x = .ok (some after) → β) (h_2 : x = .ok none → β)
+    (h_3 : (e : EvmError) → x = .error e → β) :
+    processMessageWith.match_1 fork (fun _ => β) x h_1 h_2 h_3 = h_1 after h :=
+  eq_of_heq (processMessageWith.match_1.congr_eq_1 _ _ _ _ _ _ after h)
 
 omit [GasMeter Meter] [LawfulGasMeter Meter] in
 /-- The match on a precompile run takes its second branch on nothing. -/
-private theorem precompile_match_none {β : Sort _} {x : Option (Evm fork Meter)}
-    (h : x = none) (h_1 : (after : Evm fork Meter) → x = some after → β) (h_2 : x = none → β) :
-    processMessageWith.match_1 fork (fun _ => β) x h_1 h_2 = h_2 h :=
-  eq_of_heq (processMessageWith.match_1.congr_eq_2 _ _ _ _ _ h)
+private theorem precompile_match_none {β : Sort _} {x : Except EvmError (Option (Evm fork Meter))}
+    (h : x = .ok none) (h_1 : (after : Evm fork Meter) → x = .ok (some after) → β)
+    (h_2 : x = .ok none → β) (h_3 : (e : EvmError) → x = .error e → β) :
+    processMessageWith.match_1 fork (fun _ => β) x h_1 h_2 h_3 = h_2 h :=
+  eq_of_heq (processMessageWith.match_1.congr_eq_2 _ _ _ _ _ _ h)
+
+omit [GasMeter Meter] [LawfulGasMeter Meter] in
+/-- The match on a precompile run takes its third branch on an error. -/
+private theorem precompile_match_error {β : Sort _} {x : Except EvmError (Option (Evm fork Meter))}
+    {e : EvmError} (h : x = .error e) (h_1 : (after : Evm fork Meter) → x = .ok (some after) → β)
+    (h_2 : x = .ok none → β) (h_3 : (e : EvmError) → x = .error e → β) :
+    processMessageWith.match_1 fork (fun _ => β) x h_1 h_2 h_3 = h_3 e h :=
+  eq_of_heq (processMessageWith.match_1.congr_eq_3 _ _ _ _ _ _ e h)
 
 omit [GasMeter Meter] [LawfulGasMeter Meter] in
 /-- The match on a deposit of code takes its error branch on an error. -/
@@ -203,6 +213,14 @@ private theorem process_modify
     simp only [ht', hmv, ite_true, liftExcept, Except.mapError, pure, bind, StateT.bind,
       StateT.pure, Except.bind, Except.pure]
     all_goals
+      split <;> rename_i hv <;> rw [hv]
+      · dsimp only
+        by_cases hd : message.disablePrecompiles = true
+        · rw [ite_eq_left hd, ite_eq_left hd]
+          rfl
+        · rw [ite_eq_right hd, ite_eq_right hd]
+          rfl
+      dsimp only
       split <;> rename_i hp <;> rw [hp]
       · dsimp only
         by_cases hd : message.disablePrecompiles = true
@@ -213,6 +231,8 @@ private theorem process_modify
           · rw [precompile_match_some hr]
             rfl
           · rw [precompile_match_none hr]
+            rfl
+          · rw [precompile_match_error hr]
             rfl
       · refine runFrameWith_modify record (fun caller child lt s' => ?_) _ _ _
         have lt' : child.gas < n := gas ▸ lt

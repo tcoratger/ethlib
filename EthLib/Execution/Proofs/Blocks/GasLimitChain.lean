@@ -45,7 +45,7 @@ private theorem ChainRun.gasLimit_at {chain : BlockChain}
           1025 ^ (k + i + 1) * parentGasLimitForCheck first.fork .london first.header.gasLimit := by
   induction run with
   | nil => intro _ _ _ _ _ _ _ hAt; simp at hAt
-  | @cons chain f₀ b₀ post rest checkSeal transition tail ih =>
+  | @cons chain f₀ b₀ post rest checkSeal transition _ tail ih =>
     intro k last hLast hLe i fork block hAt
     -- The first block is within `1025 / 1024` of the last block of the chain.
     obtain ⟨parent, hParent, hFork₀, hLimit⟩ := stateTransition_checkGasLimitAcross transition
@@ -132,7 +132,8 @@ def GasLimitsFit (first : RecentBlock) :
           -- Each of its transactions has a gas limit below `2^64`.
           (∀ tx ∈ block.transactions, tx.gas.toNat < 2 ^ 64) ∧
           ∃ hashes output, recentHashes chain.recent = .ok hashes ∧
-            applyBody chain.config (blockEnvironment chain.config hashes block.header) block
+            applyBody chain.config (blockEnvironment chain.config hashes block.header
+                chain.parentFork none chain.verifiers) block
               ⟨chain.state, ∅, ∅, ∅, ∅⟩ = .ok output ∧
             -- Each receipt that its body gives has a cumulative gas below `2^64`.
             ∀ p ∈ output.receipts, p.2.cumulativeGasUsed < 2 ^ 64)) ∧
@@ -150,7 +151,7 @@ private theorem ChainRun.gasLimitsFit_from {chain : BlockChain}
       GasLimitsFit first k chain blocks := by
   induction run with
   | nil => intros; trivial
-  | @cons chain f₀ b₀ post rest checkSeal transition tail ih =>
+  | @cons chain f₀ b₀ post rest checkSeal transition _ tail ih =>
     intro k last hLast hFork hLe
     -- The parent of the first block is the last block of the chain.
     obtain ⟨parent, hParent, hFork₀, hLimit⟩ := stateTransition_checkGasLimitAcross transition

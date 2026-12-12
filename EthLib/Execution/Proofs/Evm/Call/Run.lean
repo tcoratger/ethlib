@@ -43,6 +43,18 @@ def StepResult.Keeps (R : Evm fork Meter → Evm fork Meter → Prop)
       -- This needs `C` to hold of the caller, the message and the frame that ends the message.
       ∀ child after, resume child = .ok after → C caller message child → R evm after
 
+/-- What a step from `evm` reaches, for a relation `R` of frames and a relation `C` of messages.
+
+A step that sends a message reaches the frame that resumes, which `C` of the message gives.
+
+It asks no relation between `evm` and the caller frame. -/
+def StepResult.Reaches (R : Evm fork Meter → Evm fork Meter → Prop)
+    (C : Evm fork Meter → Message fork → Evm fork Meter → Prop) (evm : Evm fork Meter) :
+    StepResult fork Meter → Prop
+  | .next after => R evm after
+  | .child caller message resume =>
+    ∀ child after, resume child = .ok after → C caller message child → R evm after
+
 omit [GasMeter Meter] in
 /-- A result related to a frame is related to each frame before it. -/
 theorem StepResult.Keeps.lift {R : Evm fork Meter → Evm fork Meter → Prop}
@@ -88,19 +100,20 @@ variable {R : Evm fork Meter → Evm fork Meter → Prop}
 
 /-- A successful run of a frame is related to the frame it starts from.
 
-The relation must be reflexive and transitive, and each step must keep it. -/
-theorem rel_runFrame [LawfulGasMeter Meter] (refl : ∀ evm, R evm evm)
+The relation must be reflexive and transitive, and each step must reach it.
+
+It asks nothing of the relation between a frame and its caller. -/
+theorem rel_runFrame_of_reaches [LawfulGasMeter Meter] (refl : ∀ evm, R evm evm)
     (trans : ∀ {a b c}, R a b → R b c → R a c)
     -- The relation keeps the invariant.
     (keeps : ∀ {a b}, Inv a → R a b → Inv b)
     -- The relation holds of each exceptional halt, from a frame with the invariant.
     (halt : ∀ evm error, Inv evm → R evm (exceptionalHalt evm error))
-    -- Each step starts from a running frame with the invariant, and must keep the relation.
+    -- Each step starts from a running frame with the invariant, and must reach the relation.
     (steps : ∀ {evm result}, Inv evm → evm.running = true → step evm = .ok result →
-      StepResult.Keeps R C evm result)
-    -- From a caller with the invariant, each message must end in a frame that `C` relates.
-    (runs : ∀ caller message lt ended, Inv caller → runChild caller message lt = .ok ended →
-      C caller message ended.val)
+      StepResult.Reaches R C evm result)
+    -- Each message must end in a frame that `C` relates.
+    (runs : RunnerEnsures C runChild)
     -- The run must start from a frame with the invariant.
     {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound} (start : Inv evm)
     (h : runFrame step decreases bound runChild evm within = .ok after) : R evm after := by
@@ -120,10 +133,38 @@ theorem rel_runFrame [LawfulGasMeter Meter] (refl : ∀ evm, R evm evm)
   case case6 => cases h; exact halt _ _ start
   case case7 =>
     rename_i running _ _ _ hchild _ _ _ hran _ resumed _ ih
-    obtain ⟨c, hres⟩ := steps start running hchild
-    have r := hres _ _ resumed (runs _ _ _ _ (keeps start c) hran)
+    have r := steps start running hchild _ _ resumed (runs _ _ _ _ hran)
     exact trans r (ih (keeps start r) h)
   case case8 => cases h; exact refl _
+
+/-- A successful run of a frame is related to the frame it starts from.
+
+The relation must be reflexive and transitive, and each step must keep it. -/
+theorem rel_runFrame [LawfulGasMeter Meter] (refl : ∀ evm, R evm evm)
+    (trans : ∀ {a b c}, R a b → R b c → R a c)
+    -- The relation keeps the invariant.
+    (keeps : ∀ {a b}, Inv a → R a b → Inv b)
+    -- The relation holds of each exceptional halt, from a frame with the invariant.
+    (halt : ∀ evm error, Inv evm → R evm (exceptionalHalt evm error))
+    -- Each step starts from a running frame with the invariant, and must keep the relation.
+    (steps : ∀ {evm result}, Inv evm → evm.running = true → step evm = .ok result →
+      StepResult.Keeps R C evm result)
+    -- From a caller with the invariant, each message must end in a frame that `C` relates.
+    (runs : ∀ caller message lt ended, Inv caller → runChild caller message lt = .ok ended →
+      C caller message ended.val)
+    -- The run must start from a frame with the invariant.
+    {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound} (start : Inv evm)
+    (h : runFrame step decreases bound runChild evm within = .ok after) : R evm after :=
+  -- A message ends in a frame related to a caller that has the invariant.
+  rel_runFrame_of_reaches (C := fun caller message ended => Inv caller → C caller message ended)
+    refl trans keeps halt
+    (fun {evm result} inv running hs => by
+      have k := steps inv running hs
+      cases result with
+      | next after => exact k
+      | child caller message resume =>
+        exact fun child after hres p => k.2 child after hres (p (keeps inv k.1)))
+    (fun caller message lt ended hran inv => runs caller message lt ended inv hran) start h
 
 end Frame
 
@@ -200,23 +241,41 @@ theorem processMessage_frame_byKind [LawfulGasMeter Meter]
     {Mcall Mcreate : Message fork → TransactionState → Substate → Meter → Evm fork Meter → Prop}
     -- The fact must hold of each run of a frame whose message selects no precompile.
     --
+    -- That message calls no protocol verifier.
+    --
     -- That run may use a runner that ends each call by `Mcall` and each creation by `Mcreate`.
     (frame : ∀ {bound : Nat} {runChild : MessageRunner fork Meter bound}
       {evm after : Evm fork Meter} {within : GasMeter.gasHeld evm.gas ≤ bound},
       RunnerEnsures (ChildRelByKind Mcall Mcreate) runChild →
       precompileAddress fork evm.message = none →
+      evm.message.codeAddress.filter (isProtocolVerifier fork) = none →
       runFrame (step fork) (step_decreases fork) bound runChild evm within = .ok after →
       F evm after)
     -- It must hold of each precompile skipped, whose frame just stops.
+    --
+    -- A message to a protocol verifier runs no precompile.
     (skip : ∀ {address : Nat} (evm : Evm fork Meter),
       precompileAddress fork evm.message = some address →
-      (evm.message.disablePrecompiles = true ∨ runPrecompile fork address evm = none) →
+      evm.message.codeAddress.filter (isProtocolVerifier fork) = none →
+      (evm.message.disablePrecompiles = true ∨ runPrecompile fork address evm = .ok none) →
       F evm { evm with running := false })
     -- It must hold of each precompile that runs.
     (precompile : ∀ {address : Nat} {evm after : Evm fork Meter},
       precompileAddress fork evm.message = some address →
-      evm.message.disablePrecompiles = false → runPrecompile fork address evm = some after →
+      evm.message.codeAddress.filter (isProtocolVerifier fork) = none →
+      evm.message.disablePrecompiles = false → runPrecompile fork address evm = .ok (some after) →
       F evm after)
+    -- It must hold of each message to a protocol verifier, from Hegotá, by EIP-8141.
+    --
+    -- Its frame just stops when the message disables precompiles.
+    (verifierSkip : ∀ {address : Base.Address} (evm : Evm fork Meter),
+      evm.message.codeAddress.filter (isProtocolVerifier fork) = some address →
+      evm.message.disablePrecompiles = true → F evm { evm with running := false })
+    -- Otherwise its frame halts in the verifier.
+    (verifierHalt : ∀ {address : Base.Address} (evm : Evm fork Meter),
+      evm.message.codeAddress.filter (isProtocolVerifier fork) = some address →
+      evm.message.disablePrecompiles = false →
+      F evm (exceptionalHalt evm (.protocolVerifierCall address)))
     -- A call must satisfy `Mcall` after its rollback, when the fact relates its start to its end.
     (call : ∀ {message : Message fork} {state entry : TransactionState}
       {substate entrySubstate : Substate} {meter : Meter} {ended : Evm fork Meter},
@@ -256,6 +315,29 @@ theorem processMessage_frame_byKind [LawfulGasMeter Meter]
       split at hdo
       all_goals obtain ⟨state1, hm, hdo⟩ := Base.bind_ok_iff.mp hdo
       all_goals
+        rcases hv : message.codeAddress.filter (isProtocolVerifier fork) with _ | vaddr
+        rotate_left
+        · simp only [hv] at hdo
+          split at hdo
+          · cases hdo
+            exact call (by first
+                | exact Or.inr ⟨‹message.shouldTransferValue = true ∧ message.value ≠ 0›,
+                    Base.mapError_ok_iff.mp hm,
+                    by first | rfl | (split <;> first | rfl | contradiction)⟩
+                | (cases hm
+                   exact Or.inl ⟨‹_›, rfl,
+                     by first | rfl | (split <;> first | rfl | contradiction)⟩))
+              (verifierSkip _ hv ‹_›)
+          · cases hdo
+            exact call (by first
+                | exact Or.inr ⟨‹message.shouldTransferValue = true ∧ message.value ≠ 0›,
+                    Base.mapError_ok_iff.mp hm,
+                    by first | rfl | (split <;> first | rfl | contradiction)⟩
+                | (cases hm
+                   exact Or.inl ⟨‹_›, rfl,
+                     by first | rfl | (split <;> first | rfl | contradiction)⟩))
+              (verifierHalt _ hv (Bool.eq_false_iff.mpr ‹_›))
+        simp only [hv] at hdo
         rcases hpa : precompileAddress fork message with _ | addr
         · simp only [hpa] at hdo
           split at hdo
@@ -269,7 +351,7 @@ theorem processMessage_frame_byKind [LawfulGasMeter Meter]
                 | (cases hm
                    exact Or.inl ⟨‹_›, rfl,
                      by first | rfl | (split <;> first | rfl | contradiction)⟩))
-              (frame ?_ hpa hrun)
+              (frame ?_ hpa hv hrun)
             rintro caller' message' lt ⟨c, used⟩ hrun'
             dsimp only at hrun'
             unfold ChildRelByKind
@@ -292,7 +374,7 @@ theorem processMessage_frame_byKind [LawfulGasMeter Meter]
                 | (cases hm
                    exact Or.inl ⟨‹_›, rfl,
                      by first | rfl | (split <;> first | rfl | contradiction)⟩))
-              (skip _ hpa (.inl ‹_›))
+              (skip _ hpa hv (.inl ‹_›))
           · split at hdo
             · rename_i after hrp
               cases hdo
@@ -303,7 +385,7 @@ theorem processMessage_frame_byKind [LawfulGasMeter Meter]
                 | (cases hm
                    exact Or.inl ⟨‹_›, rfl,
                      by first | rfl | (split <;> first | rfl | contradiction)⟩))
-                (precompile hpa (Bool.eq_false_iff.mpr ‹_›) hrp)
+                (precompile hpa hv (Bool.eq_false_iff.mpr ‹_›) hrp)
             · rename_i hnone
               cases hdo
               exact call (by first
@@ -313,7 +395,8 @@ theorem processMessage_frame_byKind [LawfulGasMeter Meter]
                 | (cases hm
                    exact Or.inl ⟨‹_›, rfl,
                      by first | rfl | (split <;> first | rfl | contradiction)⟩))
-                (skip _ hpa (.inr (by split at hnone <;> first | exact hnone | contradiction)))
+                (skip _ hpa hv (.inr (by split at hnone <;> first | exact hnone | contradiction)))
+            · cases hdo
     refine ⟨callCase, ?_⟩
     intro message state substate meter held hn ended h
     rw [processCreateMessage_unfold] at h
@@ -346,7 +429,7 @@ theorem processMessage_rel_byKind [LawfulGasMeter Meter]
     -- It must hold of each stop and each precompile, from a frame with the invariant.
     (stop : ∀ evm : Evm fork Meter, Inv evm → R evm { evm with running := false })
     (precompile : ∀ {address : Nat} {evm after : Evm fork Meter},
-      runPrecompile fork address evm = some after → Inv evm → R evm after)
+      runPrecompile fork address evm = .ok (some after) → Inv evm → R evm after)
     -- A call must satisfy `Mcall` after its rollback, when its frame ends related to its start.
     --
     -- A call may use that relation only when its start frame has the invariant.
@@ -374,10 +457,11 @@ theorem processMessage_rel_byKind [LawfulGasMeter Meter]
         Mcreate message state substate meter ended.val) :=
   -- The proof is by strong induction on the gas of the message, for calls and creations together.
   processMessage_frame_byKind (F := fun a b => Inv a → R a b)
-    (fun runs _ h hinv =>
+    (fun runs _ _ h hinv =>
       rel_runFrame refl trans keeps halt (fun hinv _ h => steps hinv h)
         (fun caller message lt ended _ hran => runs caller message lt ended hran) hinv h)
-    (fun evm _ _ hinv => stop evm hinv) (fun _ _ h hinv => precompile h hinv) call create n
+    (fun evm _ _ _ hinv => stop evm hinv) (fun _ _ _ h hinv => precompile h hinv)
+    (fun evm _ _ hinv => stop evm hinv) (fun evm _ _ hinv => halt evm _ hinv) call create n
 
 /-- A relation of messages, as a relation of a caller and a child, is the same for both kinds. -/
 theorem childRelByKind_self
@@ -420,7 +504,7 @@ theorem processMessage_rel [LawfulGasMeter Meter]
     -- It must hold of each stop and each precompile, from a frame with the invariant.
     (stop : ∀ evm : Evm fork Meter, Inv evm → R evm { evm with running := false })
     (precompile : ∀ {address : Nat} {evm after : Evm fork Meter},
-      runPrecompile fork address evm = some after → Inv evm → R evm after)
+      runPrecompile fork address evm = .ok (some after) → Inv evm → R evm after)
     -- A call must satisfy `M` after its rollback, when its frame ends related to its start frame.
     --
     -- A call may use that relation only when its start frame has the invariant.

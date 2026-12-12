@@ -37,15 +37,25 @@ theorem stepRules_keepsNonceOrCode :
   trans := KeepsNonceOrCode.trans
   static h := keepsNonceOrCode_of_getAccountOptional fun address =>
     (h.state address List.not_mem_nil).1
-  sstore _ _ _ _ h := keepsNonceOrCode_of_getAccountOptional fun _ =>
+  sstore _ _ _ _ h _ := keepsNonceOrCode_of_getAccountOptional fun _ =>
     TransactionState.getAccountOptional_setStorage h
-  tstore _ _ _ _ := keepsNonceOrCode_of_getAccountOptional fun _ => rfl
+  tstore _ _ _ := keepsNonceOrCode_of_getAccountOptional fun _ => rfl
   log _ hs _ _ _ := by rw [hs]; exact .refl _
   selfdestruct _ _ h := by
     obtain ⟨run, rfl⟩ := finishSelfdestruct_steps h
     exact keepsNonceOrCode_selfdestructTransfer run.stateOk
   incrementNonce _ _ _ h := keepsNonceOrCode_incrementNonce h
+  selfDelegate _ evm delegate _ _ _ _ := by
+    obtain ⟨_, e⟩ := selfDelegateState_eq evm.state evm.message.currentTarget delegate
+    rw [e]
+    exact keepsNonceOrCode_of_getAccountOptional fun _ => rfl
   incorporate h := by rw [state_incorporateChild]; exact h
+
+/-- A successful APPROVE keeps each nonce or code: it raises one nonce and sets one balance. -/
+theorem keepsNonceOrCode_approveStep {evm after : Evm fork Meter}
+    (h : approveStep evm = .ok after) : KeepsNonceOrCode evm.state after.state :=
+  rel_approveStep KeepsNonceOrCode.refl KeepsNonceOrCode.trans keepsNonceOrCode_incrementNonce
+    keepsNonceOrCode_setAccountBalance keepsNonceOrCode_setStorage h
 
 /-! ## Messages -/
 
@@ -143,7 +153,9 @@ theorem keepsNonceOrCodeFrame_step {evm : Evm fork Meter} {result : StepResult f
     (h : step fork evm = .ok result) :
     StepResult.Keeps KeepsNonceOrCodeFrame
       (ChildRelByKind KeepsNonceOrCodeCall KeepsNonceOrCodeCreate) evm result := by
-  have r := stepRules_keepsNonceOrCodeFrame.step h
+  have r := stepRules_keepsNonceOrCodeFrame.step_of_approve (fun _ ha =>
+    ⟨⟨keepsNonceOrCode_approveStep ha, parent_approveStep ha⟩, (approveStep_eq_ok ha).2.1,
+      (approveStep_eq_ok ha).2.2.1⟩) h
   cases result with
   | next after => exact r
   | child caller message resume =>
