@@ -28,7 +28,7 @@ Each EIP gives its contracts, and each but EIP-8483 gives their addresses:
 [eip-7251]: https://eips.ethereum.org/EIPS/eip-7251#constants
 [eip-8282]: https://eips.ethereum.org/EIPS/eip-8282#constants
 [eip-7685]: https://eips.ethereum.org/EIPS/eip-7685#specification
-[eip-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#execution-layer
+[eip-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#execution-layer
 -/
 
 @[expose] public section
@@ -58,14 +58,14 @@ def BUILDER_EXIT_REQUEST_TYPE : UInt8 := 4
 
 [EIP-8483] gives `0x05` provisionally, the value of the consensus layer at Heze.
 
-[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#execution-layer -/
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#execution-layer -/
 def VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE : UInt8 := 5
 
 /-- The type of the PQ registration requests of builders, from EIP-8483, from Hegotá.
 
 [EIP-8483] gives `0x06` provisionally, the value of the consensus layer at Heze.
 
-[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#execution-layer -/
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#execution-layer -/
 def BUILDER_PQ_REGISTRATION_REQUEST_TYPE : UInt8 := 6
 
 /-! ## The queues of EIP-8483
@@ -80,9 +80,9 @@ A system call at the end of a block takes at most 1024 records from the queue.
 
 Only the leanXMSS key size and the leanXMSS signature size can change the sizes.
 
-[EIP-8483] gives the queues; its sizes are those of an older leanXMSS.
+[EIP-8483] gives the queues, with the sizes of the 144-bit leanXMSS.
 
-[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#execution-layer
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#execution-layer
 -/
 
 /-- The most records that a block takes from the queue of validators, 1024, by EIP-8483. -/
@@ -91,8 +91,10 @@ def MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_BLOCK : Nat := 1024
 /-- The most records that a block takes from the queue of builders, 1024, by EIP-8483. -/
 def MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_BLOCK : Nat := 1024
 
-/-- The bytes of the PQ data of a validator: a leanXMSS key, then 32 bytes without meaning. -/
-def VALIDATOR_PQ_DATA_SIZE : Nat := Cryptography.Xmss.XMSS_PUBKEY_SIZE + 32
+/-- The bytes of the PQ data of a validator, 72: a leanXMSS key, then 36 bytes without meaning.
+
+The consensus layer reads the same 72 bytes in a request. -/
+def VALIDATOR_PQ_DATA_SIZE : Nat := Cryptography.Xmss.XMSS_PUBKEY_SIZE + 36
 
 /-- The bytes of the input of a validator registration: a BLS key, then the PQ data. -/
 def VALIDATOR_PQ_REGISTRATION_INPUT_SIZE : Nat := 48 + VALIDATOR_PQ_DATA_SIZE
@@ -144,9 +146,9 @@ def BUILDER_EXIT_CONTRACT_ADDRESS : Address :=
 
 EIP-8483 leaves the address to be decided.
 
-This one is where the factory of EIP-7997 deploys the current code, so it changes with the code.
+hegota-devnet-0 deploys there the code of an earlier revision of EIP-8483, through EIP-7997.
 
-hegota-devnet-0 deploys it there. -/
+The address changes with the code, so the code of this revision may sit elsewhere. -/
 def VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS : Address :=
   toAddressMasked (BitVec.ofNat 256 0x0000cb477fCdAFcE22307A89f990BFF8f87795Aa)
 
@@ -154,9 +156,9 @@ def VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS : Address :=
 
 EIP-8483 leaves the address to be decided.
 
-This one is where the factory of EIP-7997 deploys the current code, so it changes with the code.
+hegota-devnet-0 deploys there the code of an earlier revision of EIP-8483, through EIP-7997.
 
-hegota-devnet-0 deploys it there. -/
+The address changes with the code, so the code of this revision may sit elsewhere. -/
 def BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS : Address :=
   toAddressMasked (BitVec.ofNat 256 0x000018973c6adDcd2AbdDE521F97BC7Bc5F4B9a3)
 

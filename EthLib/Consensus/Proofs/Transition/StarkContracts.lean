@@ -18,6 +18,8 @@ Each holds the leanXMSS keys of the attesters of its committee, in committee ord
 
 That message is the signing root of the data, under the domain of attesters at the target epoch.
 
+It is padded to 36 bytes.
+
 A block hands the statements of its attestations, one after another, with its proof to the check.
 
 A block without attestations carries the empty proof instead.
@@ -92,7 +94,7 @@ private theorem keys_mapM_ok_iff {state : BeaconState preset fork} {group : List
 
 /-- The statements of the groups of attesters hold their keys, each with the one message. -/
 private theorem statements_mapM_ok_iff {state : BeaconState preset fork}
-    {groups : List (List ValidatorIndex)} {message : Bytes32}
+    {groups : List (List ValidatorIndex)} {message : Bytes36}
     {statements : Array XMSSAggregateStatement} :
     (groups.toArray.mapM fun group => do
         let pubkeys ← group.toArray.mapM fun index => do
@@ -122,32 +124,34 @@ Each holds the leanXMSS keys of the attesters of its committee, in committee ord
 
 Each attester must be a validator.
 
-Each has the signing root of the data as message, under the domain of attesters at its target. -/
+Each has as message the signing root of the data, under the domain of attesters at its target.
+
+The message is that root padded to 36 bytes. -/
 theorem attestationStatementsOf_eq_ok_iff {state : BeaconState preset fork} (pq : .pq ≤ fork)
     {attestation : Attestation preset fork} {perSlot : UInt64} {active : Array ValidatorIndex}
     {shuffled : Array UInt64} {statements : Array XMSSAggregateStatement} :
     attestationStatementsOf config state pq attestation perSlot active shuffled =
         .ok statements ↔
-      ∃ domain message groups,
+      ∃ domain root groups,
         getDomain config state DOMAIN_BEACON_ATTESTER (some attestation.data.target.epoch) =
           .ok domain ∧
-        computeSigningRoot attestation.data domain = .ok message ∧
+        computeSigningRoot attestation.data domain = .ok root ∧
         committeesAttesterGroupsOf preset attestation.data.slot attestation.aggregationBits.bits
             perSlot active shuffled
             (getCommitteeIndices (attestation.committeeBits (Nat.le_trans (by decide) pq))) 0 =
           .ok groups ∧
         statements.toList.map (·.pubkeys.toList.map some) =
           groups.map (·.map fun index => state.validators.data[index.toNat]?.map (·.xmssPubkey)) ∧
-        ∀ statement ∈ statements, statement.message = message := by
+        ∀ statement ∈ statements, statement.message = padToMessage root := by
   unfold attestationStatementsOf
   simp only [bind_ok_iff]
   simp only [statements_mapM_ok_iff]
   simp only [liftAccessor, liftSsz, mapError_ok_iff]
   constructor
-  · rintro ⟨domain, domainOk, message, messageOk, groups, groupsOk, keys, messages⟩
-    exact ⟨domain, message, groups, domainOk, messageOk, groupsOk, keys, messages⟩
-  · rintro ⟨domain, message, groups, domainOk, messageOk, groupsOk, keys, messages⟩
-    exact ⟨domain, domainOk, message, messageOk, groups, groupsOk, keys, messages⟩
+  · rintro ⟨domain, domainOk, root, rootOk, groups, groupsOk, keys, messages⟩
+    exact ⟨domain, root, groups, domainOk, rootOk, groupsOk, keys, messages⟩
+  · rintro ⟨domain, root, groups, domainOk, rootOk, groupsOk, keys, messages⟩
+    exact ⟨domain, domainOk, root, rootOk, groups, groupsOk, keys, messages⟩
 
 /-- From PQ, the statements of an attestation that names no committee.
 

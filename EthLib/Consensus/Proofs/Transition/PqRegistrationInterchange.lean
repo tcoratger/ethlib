@@ -14,7 +14,7 @@ Two batches that both succeed from one state then reach one state in either orde
 
 [EIP-8483][eip-8483] defines the two kinds of registration requests.
 
-[eip-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#consensus-layer
+[eip-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#consensus-layer
 -/
 @[expose] public section
 

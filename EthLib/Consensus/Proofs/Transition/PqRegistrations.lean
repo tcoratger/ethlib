@@ -18,7 +18,7 @@ Each registration they add or replace is the one that a request names, as [EIP-8
 
 A validator gets one only before its exit starts, from the address of its execution credentials.
 
-[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#replacing-instead-of-dropping-existing-registrations
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#replacing-instead-of-dropping-existing-registrations
 -/
 
 @[expose] public section
@@ -192,7 +192,7 @@ private theorem keys_nodup_push_missing {list : Array ValidatorPQRegistration}
     miss list[j] (Array.getElem_mem inside) (by simp [equal])
   exact pqKey_ne_of_keyFree fresh inside other (by simpa using same.2)
 
-/-- A validator PQ registration request keeps the first 32 bytes of the registered data distinct.
+/-- A validator PQ registration request keeps the first 36 bytes of the registered data distinct.
 
 So if no two registrations share a key or a validator, no two validators come to hold one PQ key.
 
@@ -323,7 +323,7 @@ theorem removeBuilderPqRegistration_nodup {heze : .hegota ≤ fork ∧ fork < .p
 
 /-- The registrations from Heze hold distinct keys and distinct owners.
 
-For validators the key is the first 32 bytes of the data, and for builders it is all of it. -/
+For validators the key is the first 36 bytes of the data, and for builders it is all of it. -/
 def PqRegistrationsDistinct (state : BeaconState preset fork)
     (heze : .hegota ≤ fork ∧ fork < .pq) : Prop :=
   ((state.validatorPqRegistrations heze).data.toList.map (pqKey ·.pqData)).Nodup ∧
@@ -780,19 +780,21 @@ theorem processParentPqRegistrations_provenance {requests : ExecutionRequests pr
 /-! ## The two halves of the PQ data -/
 
 /-- The PQ key of a key followed by a root is that key. -/
-theorem pqKey_append (key : Bytes32) (root : Root) : pqKey (key ++ root) = key := by
+theorem pqKey_append (key : Bytes36) (root : Cryptography.Vrf.VRFRoot) :
+    pqKey (key ++ root) = key := by
   ext i inside
   simp only [pqKey, Vector.getElem_ofFn]
   exact (Vector.getElem_append_left' inside root).symm
 
 /-- The VRF root of a key followed by a root is that root. -/
-theorem pqVrfRoot_append (key : Bytes32) (root : Root) : pqVrfRoot (key ++ root) = root := by
+theorem pqVrfRoot_append (key : Bytes36) (root : Cryptography.Vrf.VRFRoot) :
+    pqVrfRoot (key ++ root) = root := by
   ext i inside
-  simp only [pqVrfRoot, Vector.getElem_ofFn, Nat.add_comm 32 i]
+  simp only [pqVrfRoot, Vector.getElem_ofFn, Nat.add_comm 36 i]
   exact (Vector.getElem_append_right' key inside).symm
 
-/-- Any 64 bytes of PQ data are its PQ key, then its VRF root. -/
-theorem pqKey_append_pqVrfRoot (pqData : Vector UInt8 64) :
+/-- Any 72 bytes of PQ data are its PQ key, then its VRF root. -/
+theorem pqKey_append_pqVrfRoot (pqData : Vector UInt8 72) :
     pqKey pqData ++ pqVrfRoot pqData = pqData := by
   ext i inside
   simp only [pqKey, pqVrfRoot, Vector.getElem_append, Vector.getElem_ofFn]
@@ -919,7 +921,7 @@ Builder `B` then takes the data `a` that `A` held at first, and `A` takes the da
 
 So the bound of two requests above is sharp. -/
 theorem processBuilderPqRegistrationRequest_thrice_swap {heze : .hegota ≤ fork ∧ fork < .pq}
-    {pA pB : Cryptography.Bls.BLSPubkey} {a b c : Bytes32} {addrA addrB : ExecutionAddress}
+    {pA pB : Cryptography.Bls.BLSPubkey} {a b c : Bytes36} {addrA addrB : ExecutionAddress}
     {iA iB : Fin (state.builders (Nat.le_trans (by decide) heze.1)).data.size}
     (foundA : findBuilderByPubkey state (Nat.le_trans (by decide) heze.1) pA = some iA)
     (foundB : findBuilderByPubkey state (Nat.le_trans (by decide) heze.1) pB = some iB)
@@ -938,12 +940,12 @@ theorem processBuilderPqRegistrationRequest_thrice_swap {heze : .hegota ≤ fork
       processBuilderPqRegistrationRequest second heze ⟨addrA, pA, b⟩ = .ok third ∧
       (third.builderPqRegistrations heze).data = #[⟨pA, b⟩, ⟨pB, a⟩] := by
   -- The registration of `A` is first and that of `B` second, whatever their data.
-  have ownA : ∀ x y : Bytes32, (#[⟨pA, x⟩, ⟨pB, y⟩] : Array BuilderPQRegistration).findIdx?
+  have ownA : ∀ x y : Bytes36, (#[⟨pA, x⟩, ⟨pB, y⟩] : Array BuilderPQRegistration).findIdx?
       (·.builderPubkey == pA) = some 0 := fun _ _ => by simp [List.findIdx?_cons]
-  have ownB : ∀ x y : Bytes32, (#[⟨pA, x⟩, ⟨pB, y⟩] : Array BuilderPQRegistration).findIdx?
+  have ownB : ∀ x y : Bytes36, (#[⟨pA, x⟩, ⟨pB, y⟩] : Array BuilderPQRegistration).findIdx?
       (·.builderPubkey == pB) = some 1 := fun _ _ => by simp [List.findIdx?_cons, keys]
   -- Each request writes over the registration of its builder.
-  have write : ∀ x y z : Bytes32,
+  have write : ∀ x y z : Bytes36,
       (#[⟨pA, x⟩, ⟨pB, y⟩] : Array BuilderPQRegistration).setIfInBounds 0 ⟨pA, z⟩ =
           #[⟨pA, z⟩, ⟨pB, y⟩] ∧
         (#[⟨pA, x⟩, ⟨pB, y⟩] : Array BuilderPQRegistration).setIfInBounds 1 ⟨pB, z⟩ =

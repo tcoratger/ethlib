@@ -16,7 +16,7 @@ A batch of two values can change the state again on replay, so the condition is 
 
 [EIP-8483][eip-8483] lets a builder register a PQ value that no builder holds yet.
 
-[eip-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#consensus-layer
+[eip-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#consensus-layer
 -/
 
 @[expose] public section
@@ -75,7 +75,7 @@ private theorem builderRegistration_present_of_change
 Each request succeeds without changing the state. -/
 theorem foldlM_processBuilderPqRegistrationRequest_of_data_mem
     {state after : BeaconState preset fork} {heze : .hegota ≤ fork ∧ fork < .pq}
-    {data : Bytes32} {requests : List BuilderPQRegistrationRequest}
+    {data : Bytes36} {requests : List BuilderPQRegistrationRequest}
     (same : ∀ request ∈ requests, request.pqData = data)
     (present : ((state.builderPqRegistrations heze).data.any (·.pqData == data)) = true)
     (folded : requests.foldlM (processBuilderPqRegistrationRequest · heze ·) state =
@@ -103,7 +103,7 @@ theorem foldlM_processBuilderPqRegistrationRequest_of_data_mem
 The requests before it keep the state, and the requests after it keep the state it writes. -/
 theorem foldlM_processBuilderPqRegistrationRequest_firstChange
     {state after : BeaconState preset fork} {heze : .hegota ≤ fork ∧ fork < .pq}
-    {data : Bytes32} {requests : List BuilderPQRegistrationRequest}
+    {data : Bytes36} {requests : List BuilderPQRegistrationRequest}
     (same : ∀ request ∈ requests, request.pqData = data)
     (folded : requests.foldlM (processBuilderPqRegistrationRequest · heze ·) state =
       .ok after) :
@@ -220,7 +220,7 @@ private theorem builderRegistrationBatch_of_all_steps
 It runs from the state that it reached. -/
 theorem foldlM_processBuilderPqRegistrationRequest_replay
     {state after : BeaconState preset fork} {heze : .hegota ≤ fork ∧ fork < .pq}
-    {data : Bytes32} {requests : List BuilderPQRegistrationRequest}
+    {data : Bytes36} {requests : List BuilderPQRegistrationRequest}
     (same : ∀ request ∈ requests, request.pqData = data)
     (folded : requests.foldlM (processBuilderPqRegistrationRequest · heze ·) state = .ok after) :
     requests.foldlM (processBuilderPqRegistrationRequest · heze ·) after = .ok after := by
@@ -264,7 +264,7 @@ The validator batch runs first and keeps the builder registrations.
 Running the builder batch again from the final state changes nothing. -/
 theorem processParentPqRegistrations_builder_replay
     {state after : BeaconState preset fork} (heze : .hegota ≤ fork ∧ fork < .pq)
-    (requests : ExecutionRequests preset fork) (data : Bytes32)
+    (requests : ExecutionRequests preset fork) (data : Bytes36)
     (common : ∀ request ∈ (requests.builderPqRegistrations heze.1).data.toList,
       request.pqData = data)
     (computed : processParentPqRegistrations state requests = .ok after) :

@@ -47,7 +47,7 @@ def getBuilderPqRegistrations (pre : BeaconState preset .hegota) :
 
 A later registration of the same validator takes the place of an earlier one. -/
 def validatorPqData (pre : BeaconState preset .hegota) :
-    Std.TreeMap ValidatorIndex (Vector UInt8 64) :=
+    Std.TreeMap ValidatorIndex (Vector UInt8 72) :=
   (getValidatorPqRegistrations pre).foldl (fun map r => map.insert r.validatorIndex r.pqData) {}
 
 /-- The validators of a Heze state, with their PQ keys. -/
@@ -89,7 +89,7 @@ def computeValidators (config : Config) (pre : BeaconState preset .hegota) :
 
 /-- The pending deposits of a Heze state, given its validators with their PQ keys.
 
-A deposit for a validator names its leanXMSS key, after 16 zero bytes, so it still names it.
+A deposit for a validator names its leanXMSS key, after 12 zero bytes, so it still names it.
 
 A deposit for a new key keeps its key field.
 

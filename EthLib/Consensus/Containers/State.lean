@@ -29,7 +29,7 @@ From Heze the places of the removed fields stay empty, so the other fields keep 
 
 Heze adds the PQ data that validators and builders register, for [EIP-8483].
 
-Heze gives that data no meaning, beyond its first 32 bytes being unique.
+Heze gives that data no meaning, beyond its first 36 bytes being unique.
 
 PQ removes the sync committees and that data.
 
@@ -38,7 +38,7 @@ It adds the validator preregistrations of [EIP-8205], those of builders, and agg
 [EIP-8530] specifies the aggregation committees.
 
 [EIP-7688]: https://eips.ethereum.org/EIPS/eip-7688#converted-types
-[EIP-8483]: https://github.com/ethereum/EIPs/blob/430e1563bfa9825a9b0d724d15a557196815e255/EIPS/eip-8483.md#consensus-layer
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#consensus-layer
 [EIP-8205]: https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md
 [EIP-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#aggregation-committees
 -/

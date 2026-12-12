@@ -298,7 +298,7 @@ The evidence is that of direct safety, relative to the anchor.
 
 It assumes that no two different keys of the run to the anchor derive one legacy key.
 
-Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+Such a derivation at the upgrade to PQ would be a collision of SHAKE256 at 36 bytes. -/
 private theorem Execution.justifiedState_or_evidence {Δ : ℕ}
     {last : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ last)
@@ -738,7 +738,7 @@ The evidence is relative to the anchor.
 
 It assumes that no two different keys of the run to the anchor derive one legacy key.
 
-Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+Such a derivation at the upgrade to PQ would be a collision of SHAKE256 at 36 bytes. -/
 private theorem Execution.activeEquivocatorsRegistered_or_evidence {anchor : Store preset}
     (anchorCtx : AnchorCtx (e := e) anchor)
     (slots : 0 < config.SLOT_DURATION_MS)
@@ -832,7 +832,7 @@ The claim holds from every start time.
 
 It assumes that no two different keys of the run to the anchor derive one legacy key.
 
-Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+Such a derivation at the upgrade to PQ would be a collision of SHAKE256 at 36 bytes. -/
 theorem Execution.honestHeadsExist_or_evidence_of_gloas {Δ : ℕ} (sync : e.Synchronous Δ)
     (gloas : .glamsterdam ≤ fork) {last : ℕ} (admitted : BlocksAdmitted e 0 Δ last)
     (fits : DelayFits fork config genesisTimeMs Δ) (prompt : Prompt e last)
@@ -904,7 +904,7 @@ The claim holds from every start time.
 
 It assumes that no two different keys of the run to the anchor derive one legacy key.
 
-Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+Such a derivation at the upgrade to PQ would be a collision of SHAKE256 at 36 bytes. -/
 theorem Execution.honestHeadsExist_or_evidence_of_gated {Δ : ℕ}
     {last : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ last)
@@ -954,7 +954,7 @@ The evidence is relative to the anchor.
 
 It assumes that no two different keys of the run to the anchor derive one legacy key.
 
-Such a derivation at the upgrade to PQ would be a collision of Keccak-256. -/
+Such a derivation at the upgrade to PQ would be a collision of SHAKE256 at 36 bytes. -/
 theorem Execution.callRolloverRead_or_evidence {Δ : ℕ}
     {last : ℕ}
     (dutyCtx : DutyCtx (e := e) Δ last)
@@ -1015,7 +1015,7 @@ The caller's head read at each rollover is derived, not assumed.
 
 It assumes that no two different keys of the run to the anchor derive one legacy key.
 
-Such a derivation at the upgrade to PQ would be a collision of Keccak-256.
+Such a derivation at the upgrade to PQ would be a collision of SHAKE256 at 36 bytes.
 
 It assumes that no upgrade falls within the horizon of the honest stores. -/
 theorem Execution.rootInFilteredTree_of_checked_or_evidence [DecidablePred (· ∈ J)]
@@ -1117,7 +1117,7 @@ The caller's head read, the lookahead bound and, from Gloas, the registry bound 
 
 It assumes that no two different keys of the run to the anchor derive one legacy key.
 
-Such a derivation at the upgrade to PQ would be a collision of Keccak-256.
+Such a derivation at the upgrade to PQ would be a collision of SHAKE256 at 36 bytes.
 
 It assumes that no upgrade falls at or before the epoch of the target. -/
 theorem Execution.honestTargetVotes_signed_of_checked_or_evidence {anchor : Store preset}

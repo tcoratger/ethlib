@@ -18,7 +18,7 @@ leanVM's Keccak-f[1600] and Keccak-256, over which leanXMSS and leanSPHINCS veri
 
 leanVM defines both in [`formal/Statement/Keccak.lean`][keccak].
 
-[keccak]: https://github.com/leanEthereum/leanVM/blob/7784c66c30b7dd8e06423058190a7cb4f73511ef/formal/Statement/Keccak.lean
+[keccak]: https://github.com/leanEthereum/leanVM/blob/ae8153db6b1d4e1baa47e4921bbf64352d99e7f0/formal/Statement/Keccak.lean
 -/
 
 @[expose] public section
@@ -93,7 +93,7 @@ theorem State.ofLeanVM_keccakF1600 (a : KeccakState) :
       intro a
       rw [List.foldl_cons, List.foldl_cons, ih, State.ofLeanVM_round, round_eq_iotaWith]
   rw [keccakF_eq_rounds, rounds, keccakF1600, constants, List.foldl_map, fold, List.drop_zero,
-    List.take_of_length_le (by rw [List.length_finRange])]
+    List.take_of_length_le (by rw [List.length_finRange]; exact Nat.le_refl _)]
 
 /-- leanVM's Keccak-f[1600] is EthLib's, read and written back on leanVM's lanes. -/
 theorem keccakF1600_eq_toLeanVM (a : KeccakState) :

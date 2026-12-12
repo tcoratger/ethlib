@@ -98,14 +98,16 @@ theorem isValidSignatureAtEpoch_of_signAtEpoch {α : Type} [SszType α]
 
 /-- From PQ a leanXMSS signature at an epoch is the signature of the signing root there.
 
-It is made at the leaf given, and fails only when the domain or the root does. -/
+It is made at the leaf given, and fails only when the domain or the root does.
+
+The message is that root padded to 36 bytes. -/
 theorem xmssSignAtEpoch_eq_ok_iff {α : Type} [SszType α] {state : BeaconState preset fork}
     {prover : XMSSProver} {domainType : DomainType} {epoch : Epoch} {object : α}
     {leafIndex : UInt64} {key : Bytes32} {signature : XMSSSignature} :
     xmssSignAtEpoch config state prover domainType epoch object leafIndex key = .ok signature ↔
       ∃ domain root, getDomain config state domainType (some epoch) = .ok domain ∧
         computeSigningRoot object domain = .ok root ∧
-        signature = prover.sign key leafIndex root := by
+        signature = prover.sign key leafIndex (padToMessage root) := by
   unfold xmssSignAtEpoch
   simp only [bind_ok_iff, mapError_ok_iff, pure, Except.pure, Except.ok.injEq]
   constructor
@@ -114,14 +116,17 @@ theorem xmssSignAtEpoch_eq_ok_iff {α : Type} [SszType α] {state : BeaconState 
   · rintro ⟨domain, root, domained, rooted, rfl⟩
     exact ⟨domain, domained, root, rooted, rfl⟩
 
-/-- From PQ a leanXMSS signature at an epoch signs the signing root there, at the leaf given. -/
+/-- From PQ a leanXMSS signature at an epoch signs the signing root there, at the leaf given.
+
+The message is that root padded to 36 bytes. -/
 theorem xmssSignAtEpoch_ok {α : Type} [SszType α] {state : BeaconState preset fork}
     {prover : XMSSProver} {domainType : DomainType} {epoch : Epoch} {object : α}
     {leafIndex : UInt64} {key : Bytes32} {signature : XMSSSignature}
     (signed : xmssSignAtEpoch config state prover domainType epoch object leafIndex key =
       .ok signature) :
     ∃ domain root, getDomain config state domainType (some epoch) = .ok domain ∧
-      computeSigningRoot object domain = .ok root ∧ signature = prover.sign key leafIndex root :=
+      computeSigningRoot object domain = .ok root ∧
+        signature = prover.sign key leafIndex (padToMessage root) :=
   xmssSignAtEpoch_eq_ok_iff.mp signed
 
 /-- From PQ a leanXMSS signature at an epoch passes the check of a signature of the fork there.
@@ -142,7 +147,7 @@ theorem isValidForkSignatureAtEpoch_of_xmssSignAtEpoch {α : Type} [SszType α]
   simp only [isValidForkSignatureAtEpoch, signingRootAtEpoch, domained, rooted, bind,
     Except.bind, Except.mapError, pure, Except.pure]
   rw [checks.verifyAt_of_pq_le pq, signs]
-  exact congrArg Except.ok (keyPair root)
+  exact congrArg Except.ok (keyPair (padToMessage root))
 
 /-- Before PQ, a block signed by its proposer passes the check of the block's signature.
 
@@ -192,7 +197,7 @@ theorem verifyBlockSignature_of_getBlockXmssSignature {state : BeaconState prese
   simp only [liftAccessor, liftSsz, registered, domainDefault, rooted, Except.mapError, bind,
     Except.bind, pure, Except.pure]
   rw [checks.verifyAt_of_pq_le pq, signs]
-  exact congrArg Except.ok (keyPair root)
+  exact congrArg Except.ok (keyPair (padToMessage root))
 
 /-- Before PQ the RANDAO reveal of the proposer passes the RANDAO check of its block.
 
@@ -228,7 +233,7 @@ theorem processRandao_ne_invalidRandaoReveal {config : Config} (before : fork < 
 
 /-- From PQ the VRF reveal of the slot, from the seed of the proposer's VRF root, is valid.
 
-The slot of the state must be below `2^31`, the number of leaves of the tree. -/
+The slot of the state must be below `2^32`, the number of leaves of the tree. -/
 theorem randaoRevealValid_computeVrfProof {config : Config} {checks : SignatureChecks}
     (pq : .pq ≤ fork) {state : BeaconState preset fork} {body : BeaconBlockBody preset fork}
     {proposer : Validator} {vrfSeed : Bytes32}
@@ -246,7 +251,7 @@ theorem randaoRevealValid_computeVrfProof {config : Config} {checks : SignatureC
 
 The reveal is that of the slot of the state, from the seed of the proposer's VRF root.
 
-The slot must be below `2^31`, the number of leaves of the tree.
+The slot must be below `2^32`, the number of leaves of the tree.
 
 The processing of the reveal may still fail for another reason, never for an invalid reveal. -/
 theorem processRandao_ne_invalidRandaoReveal_of_vrf {config : Config} {checks : SignatureChecks}

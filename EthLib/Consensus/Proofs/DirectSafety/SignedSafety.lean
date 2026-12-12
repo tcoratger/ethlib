@@ -24,7 +24,7 @@ It is under the leanXMSS key of that validator.
 
 When a run reaches PQ, the theorems take that the upgrade lies in the shared prefix.
 
-The keys stay distinct across the upgrade, unless Keccak-256 collides in two legacy keys.
+The keys stay distinct across the upgrade, unless SHAKE256 collides at 36 bytes in two legacy keys.
 
 This module does not show that a block of either run could include a slashing of those keys.
 -/
@@ -76,7 +76,7 @@ Then it is a leanXMSS signature by a validator with `key` there.
 
 It is under the leanXMSS key that the validator holds there. -/
 def VoteSignedIn (config : Config) (genesisRoot : Root) (reference : ForkedBeaconState preset)
-    (signed : BLSPubkey → ByteArray → Prop) (xmssSigned : XMSSPubkey → Bytes32 → Prop)
+    (signed : BLSPubkey → ByteArray → Prop) (xmssSigned : XMSSPubkey → Bytes36 → Prop)
     (key : BLSPubkey) (version : Version) (data : AttestationData) (root : Root) : Prop :=
   SignedIn config genesisRoot signed key DOMAIN_BEACON_ATTESTER version data root ∨
     .pq ≤ reference.fork ∧ ∃ v ∈ reference.state.validators.data, v.pubkey = key ∧
@@ -97,7 +97,7 @@ A vote before PQ counts only under `key` itself.
 
 So a pair across the PQ fork needs a BLS key equal to the key at the reference state. -/
 def SignedConflict (config : Config) (genesisRoot : Root) (reference : ForkedBeaconState preset)
-    (signed : BLSPubkey → ByteArray → Prop) (xmssSigned : XMSSPubkey → Bytes32 → Prop)
+    (signed : BLSPubkey → ByteArray → Prop) (xmssSigned : XMSSPubkey → Bytes36 → Prop)
     (key : BLSPubkey) : Prop :=
   -- They are two attestation data that the test of slashable votes flags.
   --
@@ -150,7 +150,7 @@ theorem AttestationCheck.voteSignedIn {g e : ForkedBeaconState preset}
     {run : Run config checks g e} {key : BLSPubkey} (c : AttestationCheck run key)
     (genesis : Genesis config checks g) {signed : BLSPubkey → ByteArray → Prop}
     (aggregate : checks.AggregateSoundOn (· ∈ aggregateCalls run) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     (proofs : checks.xmss.AggregateSoundOn (· ∈ xmssAggregateCalls run) xmssSigned)
     {reference : ForkedBeaconState preset} (keysRef : KeysOfFork reference.state)
     (held : ∃ r ∈ reference.state.validators.data, r.pubkey = key)
@@ -205,7 +205,7 @@ theorem _root_.EthLib.Consensus.Run.voteSignedIn_of_accepted {g e : ForkedBeacon
       preset.EPOCHS_PER_HISTORICAL_VECTOR.toNat)
     {signed : BLSPubkey → ByteArray → Prop}
     (aggregate : checks.AggregateSoundOn (· ∈ aggregateCalls run) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     (stark : checks.xmss.AggregateSoundOn (· ∈ starkCalls run) xmssSigned)
     (proofs : checks.xmss.AggregateSoundOn (· ∈ xmssAggregateCalls run) xmssSigned)
     {key : BLSPubkey} {reference : ForkedBeaconState preset} (keysRef : KeysOfFork reference.state)
@@ -287,7 +287,7 @@ They hold for any check and any relation, since the runs make no such call. -/
 theorem xmssSoundOn_of_lt_pq {g x a b : ForkedBeaconState preset}
     (shared : Run config checks g x) (left : Run config checks x a)
     (right : Run config checks x b) (beforeA : a.fork < .pq) (beforeB : b.fork < .pq)
-    (xmssSigned : XMSSPubkey → Bytes32 → Prop) :
+    (xmssSigned : XMSSPubkey → Bytes36 → Prop) :
     checks.xmss.AggregateSoundOn
         (· ∈ starkCalls (shared.append left) ∪ starkCalls (shared.append right)) xmssSigned ∧
       checks.xmss.AggregateSoundOn
@@ -533,7 +533,7 @@ private theorem signedConflict_of_accountable_of_distinct {g x a b : ForkedBeaco
       (· ∈ aggregateCalls (shared.append left) ∪ aggregateCalls (shared.append right)) signed)
     (single : checks.VerifySoundOn
       (· ∈ verifyCalls (shared.append left) ∪ verifyCalls (shared.append right)) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     (stark : checks.xmss.AggregateSoundOn
       (· ∈ starkCalls (shared.append left) ∪ starkCalls (shared.append right)) xmssSigned)
     (proofs : checks.xmss.AggregateSoundOn
@@ -602,7 +602,7 @@ private theorem signedConflict_of_accountable_of_distinct {g x a b : ForkedBeaco
 
 /-- The unslashed active keys at `x` that signed two different roots of two conflicting objects. -/
 noncomputable def signedConflictKeys (config : Config) (genesisRoot : Root)
-    (signed : BLSPubkey → ByteArray → Prop) (xmssSigned : XMSSPubkey → Bytes32 → Prop)
+    (signed : BLSPubkey → ByteArray → Prop) (xmssSigned : XMSSPubkey → Bytes36 → Prop)
     (x : ForkedBeaconState preset) : Finset BLSPubkey := by
   classical
   exact (unslashedKeys x.state).filter (SignedConflict config genesisRoot x signed xmssSigned)
@@ -611,7 +611,7 @@ noncomputable def signedConflictKeys (config : Config) (genesisRoot : Root)
 
 Otherwise SHA-256 collides in the signing roots that the checks of the runs compute.
 
-Or two keys of the registry derive one legacy key at the upgrade to PQ: Keccak-256 collides.
+Or two keys of the registry derive one legacy key at the upgrade to PQ, a SHAKE256 collision.
 
 Each check before PQ is a BLS check, and each check from PQ a leanXMSS check.
 
@@ -637,7 +637,7 @@ theorem signedConflict_of_accountable {g x a b : ForkedBeaconState preset}
       (· ∈ aggregateCalls (shared.append left) ∪ aggregateCalls (shared.append right)) signed)
     (single : checks.VerifySoundOn
       (· ∈ verifyCalls (shared.append left) ∪ verifyCalls (shared.append right)) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     -- From PQ: the proofs of the attestations of blocks.
     (stark : checks.xmss.AggregateSoundOn
       (· ∈ starkCalls (shared.append left) ∪ starkCalls (shared.append right)) xmssSigned)
@@ -682,7 +682,7 @@ theorem signedConflict_of_accountable_of_lt_pq {g x a b : ForkedBeaconState pres
       (· ∈ aggregateCalls (shared.append left) ∪ aggregateCalls (shared.append right)) signed)
     (single : checks.VerifySoundOn
       (· ∈ verifyCalls (shared.append left) ∪ verifyCalls (shared.append right)) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     {key : BLSPubkey} (member : key ∈ accountableKeys shared left right) :
     SignedConflict config g.state.genesisValidatorsRoot x signed xmssSigned key ∨
       SigningEvidence (shared.append left) (shared.append right) := by
@@ -699,7 +699,7 @@ theorem signedConflict_of_accountable_of_lt_pq {g x a b : ForkedBeaconState pres
 
 Otherwise SHA-256 collides in the signing roots that the checks of the runs compute.
 
-Or two keys of the registry derive one legacy key at the upgrade to PQ: Keccak-256 collides.
+Or two keys of the registry derive one legacy key at the upgrade to PQ, a SHAKE256 collision.
 
 The hypotheses are those of the signatures of one accountable key. -/
 theorem accountableKeys_subset_signedConflictKeys {g x a b : ForkedBeaconState preset}
@@ -713,7 +713,7 @@ theorem accountableKeys_subset_signedConflictKeys {g x a b : ForkedBeaconState p
       (· ∈ aggregateCalls (shared.append left) ∪ aggregateCalls (shared.append right)) signed)
     (single : checks.VerifySoundOn
       (· ∈ verifyCalls (shared.append left) ∪ verifyCalls (shared.append right)) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     (stark : checks.xmss.AggregateSoundOn
       (· ∈ starkCalls (shared.append left) ∪ starkCalls (shared.append right)) xmssSigned)
     (proofs : checks.xmss.AggregateSoundOn
@@ -753,7 +753,7 @@ theorem accountableKeys_subset_signedConflictKeys_of_lt_pq {g x a b : ForkedBeac
       (· ∈ aggregateCalls (shared.append left) ∪ aggregateCalls (shared.append right)) signed)
     (single : checks.VerifySoundOn
       (· ∈ verifyCalls (shared.append left) ∪ verifyCalls (shared.append right)) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop} :
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop} :
     accountableKeys shared left right ⊆
         signedConflictKeys config g.state.genesisValidatorsRoot signed xmssSigned x ∨
       SigningEvidence (shared.append left) (shared.append right) := by
@@ -771,7 +771,7 @@ Its hypotheses are those of direct accountable safety and the signature assumpti
 
 Otherwise SHA-256 collides in the root of a header or in a signing root, or a root is zero.
 
-Or two keys of the prefix derive one legacy key at the upgrade to PQ: Keccak-256 collides.
+Or two keys of the prefix derive one legacy key at the upgrade to PQ: SHAKE256 collides at 36 bytes.
 
 It assumes that a run that reaches PQ reaches it in the shared prefix.
 
@@ -794,7 +794,7 @@ theorem accountable_safety_signed {g x a b : ForkedBeaconState preset}
     (single : checks.VerifySoundOn
       (· ∈ verifyCalls (shared.append left) ∪ verifyCalls (shared.append right)) signed)
     -- From PQ it needs those on the proof and leanXMSS calls of both runs.
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     (stark : checks.xmss.AggregateSoundOn
       (· ∈ starkCalls (shared.append left) ∪ starkCalls (shared.append right)) xmssSigned)
     (proofs : checks.xmss.AggregateSoundOn
@@ -821,7 +821,7 @@ theorem accountable_safety_signed {g x a b : ForkedBeaconState preset}
       HashEvidence ((shared.append left).hashObjects ++ (shared.append right).hashObjects) ∨
       -- Or SHA-256 collides in the signing roots that the checks of the runs compute.
       SigningEvidence (shared.append left) (shared.append right) ∨
-      -- Or two keys of the prefix derive one legacy key at the upgrade to PQ: Keccak-256 collides.
+      -- Or two keys of the prefix derive one legacy key at the upgrade to PQ, a SHAKE256 collision.
       LegacyKeyCollision shared.legacyKeys := by
   classical
   rcases accountableKeys_subset_signedConflictKeys shared left right genesis parameters.lookahead
@@ -842,7 +842,7 @@ The signers of conflicting objects hold at least a third of the unslashed active
 
 Otherwise SHA-256 collides in the root of a header or in a signing root, or a root is zero.
 
-Or two keys of the prefix derive one legacy key at the upgrade to PQ: Keccak-256 collides.
+Or two keys of the prefix derive one legacy key at the upgrade to PQ: SHAKE256 collides at 36 bytes.
 
 When the unslashed active keys stay those of `x` on both tails, the drift is zero.
 
@@ -864,7 +864,7 @@ theorem accountable_safety_signed_third {g x a b : ForkedBeaconState preset}
       (· ∈ aggregateCalls (shared.append left) ∪ aggregateCalls (shared.append right)) signed)
     (single : checks.VerifySoundOn
       (· ∈ verifyCalls (shared.append left) ∪ verifyCalls (shared.append right)) signed)
-    {xmssSigned : XMSSPubkey → Bytes32 → Prop}
+    {xmssSigned : XMSSPubkey → Bytes36 → Prop}
     (stark : checks.xmss.AggregateSoundOn
       (· ∈ starkCalls (shared.append left) ∪ starkCalls (shared.append right)) xmssSigned)
     (proofs : checks.xmss.AggregateSoundOn
@@ -891,7 +891,7 @@ theorem accountable_safety_signed_third {g x a b : ForkedBeaconState preset}
       HashEvidence ((shared.append left).hashObjects ++ (shared.append right).hashObjects) ∨
       -- Or SHA-256 collides in the signing roots that the checks of the runs compute.
       SigningEvidence (shared.append left) (shared.append right) ∨
-      -- Or two keys of the prefix derive one legacy key at the upgrade to PQ: Keccak-256 collides.
+      -- Or two keys of the prefix derive one legacy key at the upgrade to PQ, a SHAKE256 collision.
       LegacyKeyCollision shared.legacyKeys := by
   classical
   rcases accountableKeys_subset_signedConflictKeys shared left right genesis parameters.lookahead

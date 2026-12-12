@@ -17,7 +17,7 @@ A registration counts unless its key is the legacy key of a validator of the sta
 A validator without one takes the keys derived from its BLS key, and exits by the current epoch.
 
 [EIP-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#key-migration
-[EIP-8483]: https://github.com/ethereum/EIPs/blob/edba685d7f9a99910c0b5bb5d8c99ffd58e9f56d/EIPS/eip-8483.md#consensus-layer
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#consensus-layer
 -/
 
 @[expose] public section
@@ -31,7 +31,7 @@ variable {preset : Preset}
 /-- A fold of the eligible insertions gives, at an index, the data of its last eligible one. -/
 private theorem lookup_eq_last_eligible (rs : Array ValidatorPQRegistration)
     (eligible : ValidatorPQRegistration → Bool) (k : ValidatorIndex) :
-    ((rs.filter eligible).foldl (fun (m : Std.TreeMap ValidatorIndex (Vector UInt8 64)) r =>
+    ((rs.filter eligible).foldl (fun (m : Std.TreeMap ValidatorIndex (Vector UInt8 72)) r =>
       m.insert r.validatorIndex r.pqData) {})[k]? =
     (rs.findRev? (fun r => r.validatorIndex == k && eligible r)).map (·.pqData) := by
   obtain ⟨rs⟩ := rs
