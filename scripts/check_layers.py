@@ -2,12 +2,11 @@
 
 import re
 import sys
-import tomllib
 from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence, Set as AbstractSet
 from functools import cache
 from pathlib import Path
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
 from soundness_facts import strip_lean
 
@@ -28,6 +27,24 @@ LAYERS = {
 AGGREGATORS = {"EthLib", "EthLib.Proofs", "EthLib.Exports"}
 # The packages of the Lean toolchain, which a specification and a C export may import.
 TOOLCHAIN = {"Init", "Std", "Lean"}
+# The C exports that may also import leanVM's statement package.
+LEANVM_EXPORTS = frozenset(
+    {"EthLib.Cryptography.Exports.LeanXmss", "EthLib.Execution.Exports.LeanSphincs"}
+)
+# The root of their Lake library, which imports them; only a property imports one of the three.
+LEANVM_ROOT = "EthLib.Engine.Exports.LeanVM"
+# The second root of that library, the exports with the STARK stand-in of the PQ vectors.
+# It imports the first root, and only a property imports it.
+LEANVM_TEST_ROOT = "EthLib.Engine.Exports.PyspecStark"
+# Each export that imports leanVM, and the only export that may import it, if any.
+LEANVM_SOLE_IMPORTER: Final[Mapping[str, str | None]] = {
+    module: LEANVM_ROOT for module in LEANVM_EXPORTS
+} | {
+    LEANVM_ROOT: LEANVM_TEST_ROOT,
+    LEANVM_TEST_ROOT: None,
+}
+# The first component of the modules of leanVM's statement package.
+LEANVM_STATEMENT = "Statement"
 # The only modules that may `import all` a module outside EthLib, as BUILDING.md states.
 TOOLCHAIN_HOME = ("EthLib", "Base", "Proofs", "Toolchain")
 # The first tier of Cryptography: hashes and Merkle trees, which import no other part of it.
@@ -413,9 +430,18 @@ def import_problems(module: str, imported: str) -> list[str]:
     source, target = kind(module), kind(imported)
     package = module_parts(imported)[0]
     if package != "EthLib":
-        if source != "property" and package not in TOOLCHAIN:
+        # leanVM defines leanSPHINCS and leanXMSS, so two exports take their verification from it.
+        allowed = package in TOOLCHAIN or (module in LEANVM_EXPORTS and package == LEANVM_STATEMENT)
+        if source != "property" and not allowed:
             problems.append(f"{KIND_NAMES[source]} imports only EthLib and the toolchain")
         return problems
+    # Besides a property, only one export may import each export that imports leanVM.
+    if imported in LEANVM_SOLE_IMPORTER and source != "property":
+        importer = LEANVM_SOLE_IMPORTER[imported]
+        if importer is None:
+            problems.append("only a property imports an export that imports leanVM")
+        elif module != importer:
+            problems.append(f"only a property or {importer} imports {imported}")
     if source == "specification" and target != "specification":
         problems.append(f"a specification never imports {KIND_NAMES[target]}")
     if (
@@ -448,6 +474,9 @@ class KindsError(ValueError):
 
 def read_kinds(text: str) -> Kinds:
     """The declarations of a kinds file, or a `KindsError` that says what is wrong."""
+    # Imported here, since `setup.py` imports this module through `mathlib_cache` on Python 3.10.
+    import tomllib
+
     try:
         declared: dict[str, object] = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:

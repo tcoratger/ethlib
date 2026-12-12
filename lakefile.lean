@@ -37,6 +37,40 @@ require "leanprover-community" / "mathlib" @ git "v4.36.0"
 require VCVio from git "https://github.com/Verified-zkEVM/VCVio.git" @
   "de1c84d6a948a3f7f6b379d94dd4358904188b34"
 
+-- VCVio's own PolyFun, at the commit that this VCVio pins.
+--
+-- The leanVM statement package below pins the same VCVio and PolyFun commits.
+--
+-- Bump the three together, so that leanVM's sources build against the commits that they pin.
+require PolyFun from git "https://github.com/Verified-zkEVM/PolyFun" @
+  "7f64d8b21a0e52d5f84b1a9477e9e65e44edf429"
+
+-- leanXMSS and leanSPHINCS, two post-quantum signature schemes, from leanVM's statement package.
+--
+-- It imports Mathlib and VCVio.
+--
+-- So only a module of the properties, or an export of `LeanVMExports`, may import it.
+--
+-- The package turns warnings into errors, also as a dependency.
+--
+-- So a VCVio bump must also build its modules that EthLib imports.
+require statement from git "https://github.com/leanEthereum/leanVM" @
+  "ae8153db6b1d4e1baa47e4921bbf64352d99e7f0" / "formal/Statement"
+
+-- leanVM's proofs of leanXMSS, for its proofs that the byte codecs are inverses only.
+--
+-- Only a module of the properties may import it, and only its module of the codecs.
+--
+-- It requires `statement` and `common` by paths inside its own clone of leanVM.
+--
+-- Through `statement`, it also requires `fast_fields` by a path.
+--
+-- Lake keeps one copy of each package, which may come from either clone.
+--
+-- So the two pins must stay equal.
+require «lean-xmss-security» from git "https://github.com/leanEthereum/leanVM" @
+  "ae8153db6b1d4e1baa47e4921bbf64352d99e7f0" / "formal/lean_xmss"
+
 @[default_target]
 lean_lib «EthLib» where
   -- Lean v4.36.0, Source Files and Modules, section 5.4.
@@ -97,9 +131,40 @@ lean_lib «Exports» where
     .one `EthLib.Base.Exports.Echo, .one `EthLib.Base.Exports.Fin,
     .one `EthLib.Base.Exports.PyDerive, .one `EthLib.Base.Exports.PyValue,
     .one `EthLib.Base.Exports.PyValueJson,
-    .andSubmodules `EthLib.Cryptography.Exports, .andSubmodules `EthLib.Networking.Exports,
-    .andSubmodules `EthLib.Execution.Exports, .andSubmodules `EthLib.Consensus.Exports,
-    .andSubmodules `EthLib.Serialization.Exports, .andSubmodules `EthLib.Engine.Exports]
+    -- Each cryptography export by name, since the one that imports leanVM has a library below.
+    .one `EthLib.Cryptography.Exports, .one `EthLib.Cryptography.Exports.Aes,
+    .one `EthLib.Cryptography.Exports.Bip39, .one `EthLib.Cryptography.Exports.Bls,
+    .one `EthLib.Cryptography.Exports.ChaCha20Poly1305, .one `EthLib.Cryptography.Exports.Crc32,
+    .one `EthLib.Cryptography.Exports.Crc32c, .one `EthLib.Cryptography.Exports.Ethash,
+    .one `EthLib.Cryptography.Exports.Hmac, .one `EthLib.Cryptography.Exports.Keccak,
+    .one `EthLib.Cryptography.Exports.KeyDerivation, .one `EthLib.Cryptography.Exports.Keystore,
+    .one `EthLib.Cryptography.Exports.Kzg, .one `EthLib.Cryptography.Exports.PasswordKdf,
+    .one `EthLib.Cryptography.Exports.Secp256k1, .one `EthLib.Cryptography.Exports.Secp256r1,
+    .one `EthLib.Cryptography.Exports.Sha256, .one `EthLib.Cryptography.Exports.Sha512,
+    .one `EthLib.Cryptography.Exports.Tls13, .one `EthLib.Cryptography.Exports.X25519,
+    .andSubmodules `EthLib.Networking.Exports,
+    -- Each execution export by name, since the one that imports leanVM has a library below.
+    .one `EthLib.Execution.Exports, .one `EthLib.Execution.Exports.Blocks,
+    .one `EthLib.Execution.Exports.E2hs, .one `EthLib.Execution.Exports.Era1,
+    .one `EthLib.Execution.Exports.Ere, .one `EthLib.Execution.Exports.Errors,
+    .one `EthLib.Execution.Exports.Evm, .one `EthLib.Execution.Exports.Fees,
+    .one `EthLib.Execution.Exports.Network, .one `EthLib.Execution.Exports.Pow,
+    .one `EthLib.Execution.Exports.Precompiles, .one `EthLib.Execution.Exports.Rpc,
+    .one `EthLib.Execution.Exports.Session, .one `EthLib.Execution.Exports.Snap,
+    .one `EthLib.Execution.Exports.State, .one `EthLib.Execution.Exports.Transactions,
+    .one `EthLib.Execution.Exports.Transition, .one `EthLib.Execution.Exports.Trie,
+    .andSubmodules `EthLib.Consensus.Exports,
+    .andSubmodules `EthLib.Serialization.Exports,
+    -- Each Engine export by name, since the root of the exports that import leanVM is one.
+    .one `EthLib.Engine.Exports, .one `EthLib.Engine.Exports.BeaconApiEvents,
+    .one `EthLib.Engine.Exports.BuildPayload, .one `EthLib.Engine.Exports.Capabilities,
+    .one `EthLib.Engine.Exports.Errors, .one `EthLib.Engine.Exports.ExecutionEngine,
+    .one `EthLib.Engine.Exports.ForkchoiceUpdated, .one `EthLib.Engine.Exports.GetBlobs,
+    .one `EthLib.Engine.Exports.GetPayload, .one `EthLib.Engine.Exports.GetProof,
+    .one `EthLib.Engine.Exports.Jwt, .one `EthLib.Engine.Exports.NewPayload,
+    .one `EthLib.Engine.Exports.Node, .one `EthLib.Engine.Exports.Params,
+    .one `EthLib.Engine.Exports.PayloadBodies, .one `EthLib.Engine.Exports.PreparePayload,
+    .one `EthLib.Engine.Exports.TransitionConfiguration]
   -- This builds the objects that `setup.py` links.
   precompileModules := true
   -- This keeps the specification's shared library out of each export's trace.
@@ -110,6 +175,35 @@ lean_lib «Exports» where
   --
   -- So that library cannot change what an export elaborates to.
   platformIndependent := true
+  defaultFacets := #[LeanLib.leanArtsFacet, LeanLib.staticExportFacet]
+
+/-- The C exports that import leanVM's statement package, and with it Mathlib and VCVio.
+
+leanVM defines leanSPHINCS and leanXMSS, so these exports take their verification from there.
+
+One root imports the module of each scheme, and holds the consensus exports that check leanXMSS.
+
+It is a library of its own, since a module of `Exports` loads the shared libraries of its imports.
+
+That would build the shared libraries of Mathlib and VCVio.
+
+A second root runs some of those exports with the stand-in for STARK proofs of the PQ vectors.
+
+Only the tests of the vectors call it, and only an extension built for the tests links it.
+
+`setup.py` links its objects, and `scripts/leanvm_deps.py` archives those of the other packages. -/
+@[default_target]
+lean_lib «LeanVMExports» where
+  requiresModuleSystem := true
+  roots := #[`EthLib.Engine.Exports.LeanVM, `EthLib.Engine.Exports.PyspecStark]
+  globs := #[.one `EthLib.Engine.Exports.LeanVM, .one `EthLib.Execution.Exports.LeanSphincs,
+    .one `EthLib.Cryptography.Exports.LeanXmss, .one `EthLib.Engine.Exports.PyspecStark]
+  libName := "EthLib_LeanVMExports"
+  -- Off, so that no shared library of Mathlib or VCVio is built.
+  precompileModules := false
+  -- The export re-elaborates only when a module that it imports changes, as in `Exports`.
+  platformIndependent := true
+  -- The static facet builds the object that `setup.py` links.
   defaultFacets := #[LeanLib.leanArtsFacet, LeanLib.staticExportFacet]
 
 /-- Python conversion types and the proofs of their laws.
@@ -176,7 +270,7 @@ lean_lib «KernelVectors» where
 
 /-- Writes the binding contract from the Lean docstrings and error codes.
 
-Run it after `lake build Exports` with `lake exe gen-bindings`.
+Run it after `lake build Exports LeanVMExports` with `lake exe gen-bindings`.
 
 With `--check`, it fails when a generated file is stale. -/
 lean_exe «gen-bindings» where

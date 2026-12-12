@@ -31,7 +31,7 @@ jobs:
   # Both the Python vector suites and the parallel proof shards reuse these artifacts.
   spec-exports:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       BUILD_TIMING_SOURCE_SHA: ${{ github.sha }}
       BUILD_TIMING_SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -83,7 +83,7 @@ jobs:
           bash scripts/install_elan.sh
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      # The library and the exports import no module of Mathlib or of the other packages.
+      # The library and the library `Exports` import no module of Mathlib or of the other packages.
       # So this step only loads the workspace, and clones the packages when their cache missed.
       - name: fetch the dependencies
         run: lake env true
@@ -94,6 +94,73 @@ jobs:
 
       - name: exports
         run: bash scripts/build_timing_report.sh run exports_build "$BUILD_TIMING_RESULTS" -- lake build --wfail Exports
+
+      # The exports that import leanVM can reach part of Mathlib through leanVM's packages.
+      # So this step fetches only the part of the Mathlib cache that they reach.
+      # An empty list means that they reach no module of Mathlib, so the step fetches nothing.
+      # With no module, `lake exe cache get` would fetch the whole cache.
+      # The step `no Mathlib module built from source` still fails if Lake builds one.
+      - name: fetch the Mathlib cache of the leanVM exports
+        shell: bash
+        run: |
+          listed=$(uv run --no-project --python 3.12 python scripts/mathlib_cache.py modules \
+            EthLib/Cryptography/Exports/LeanXmss.lean EthLib/Execution/Exports/LeanSphincs.lean)
+          if [ -z "$listed" ]; then
+            echo "scripts/mathlib_cache.py listed no module, so no Mathlib cache is fetched"
+            exit 0
+          fi
+          mapfile -t modules <<< "$listed"
+          lake exe cache get "${modules[@]}"
+
+      # The Mathlib cache does not hold these packages, so without this step every run builds them.
+      - name: restore dependency builds
+        if: inputs.clean_build != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .lake/packages/VCVio/.lake/build
+            .lake/packages/PolyFun/.lake/build
+            .lake/packages/cslib/.lake/build
+          key: ethlib-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lake-manifest.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ethlib-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lake-manifest.json') }}-
+            ethlib-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-
+
+      - name: leanVM exports
+        run: >-
+          bash scripts/build_timing_report.sh run leanvm_build "$BUILD_TIMING_RESULTS" --
+          lake build --wfail LeanVMExports
+
+      # A cached module that the list above missed would build from source, which only slows the run.
+      - name: no Mathlib module built from source
+        run: >-
+          uv run --no-project --python 3.12 python scripts/mathlib_cache.py check-log
+          "$BUILD_TIMING_LOG_DIR/leanvm_build.log"
+
+      # The archive holds the objects of the other packages that the leanVM exports reach.
+      # They depend only on the toolchain, the manifest, the exports and the scripts that lists them.
+      - name: restore the archive of leanVM's packages
+        id: leanvm-deps
+        if: inputs.clean_build != true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lake/build/lib/libEthLib_LeanVMDeps.a
+          key: ethlib-leanvm-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'EthLib/Cryptography/Exports/LeanXmss.lean', 'EthLib/Execution/Exports/LeanSphincs.lean', 'scripts/leanvm_deps.py', 'scripts/mathlib_cache.py') }}
+
+      # Lake compiles each object from the C file of its module, which the caches above hold.
+      - name: archive of leanVM's packages
+        if: steps.leanvm-deps.outputs.cache-hit != 'true'
+        run: >-
+          bash scripts/build_timing_report.sh run leanvm_deps "$BUILD_TIMING_RESULTS" --
+          uv run --no-project --python 3.12 python scripts/leanvm_deps.py
+
+      # The key names the content, so a run of a pull request saves it too, for its own later runs.
+      - name: save the archive of leanVM's packages
+        if: steps.leanvm-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lake/build/lib/libEthLib_LeanVMDeps.a
+          key: ethlib-leanvm-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'EthLib/Cryptography/Exports/LeanXmss.lean', 'EthLib/Execution/Exports/LeanSphincs.lean', 'scripts/leanvm_deps.py', 'scripts/mathlib_cache.py') }}
 
       - name: build the gas coverage runner
         run: |
@@ -119,6 +186,22 @@ jobs:
         with:
           name: ethlib-spec-exports
           path: ${{ runner.temp }}/ethlib-spec-exports
+          compression-level: 1
+          retention-days: 1
+
+      # Only the jobs that link the Python extension need the archive of leanVM's packages.
+      # So it has an artifact of its own, and the proof shards do not download it.
+      - name: stage the archive of leanVM's packages
+        run: >-
+          uv run --no-project --python 3.12 python scripts/proof_shards.py stage leanvm-deps
+          --out-dir "$RUNNER_TEMP/ethlib-leanvm-deps"
+
+      - name: upload the archive of leanVM's packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ethlib-leanvm-deps
+          path: ${{ runner.temp }}/ethlib-leanvm-deps
+          if-no-files-found: error
           compression-level: 1
           retention-days: 1
 
@@ -365,6 +448,12 @@ jobs:
           name: ethlib-spec-exports
           path: .lake/build
 
+      - name: download the archive of leanVM's packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ethlib-leanvm-deps
+          path: .lake/build
+
       - name: download proof shard artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -424,7 +513,9 @@ jobs:
       # Verify that the downloaded spec and export artifacts are up-to-date.
       - name: exports
         id: exports
-        run: bash scripts/build_timing_report.sh run exports_build "$BUILD_TIMING_RESULTS" -- lake build --wfail Exports
+        run: >-
+          bash scripts/build_timing_report.sh run exports_build "$BUILD_TIMING_RESULTS" --
+          lake build --wfail Exports LeanVMExports
 
       # The C docstrings, the contract and the type stub must match the Lean docstrings and codes.
       - name: binding contract
@@ -449,6 +540,14 @@ jobs:
         env:
           ETHLIB_SKIP_LAKE: "1"
         run: bash scripts/build_timing_report.sh run bindings_build "$BUILD_TIMING_RESULTS" -- uv sync --frozen --extra test
+
+      # This extension holds no module of the tests, as a wheel of a release.
+      # So the PQ vectors and the binding contract run here as they run in the test of a wheel.
+      - name: suites without the module of the tests
+        if: ${{ !cancelled() && steps.bindings.outcome == 'success' }}
+        run: >-
+          uv run --no-sync pytest -n auto
+          bindings/python/tests/consensus/test_pq_vectors.py bindings/python/tests/contract
 
       # Finish the remaining unsharded umbrella modules and `EthLib.Engine.Proofs`.
       - name: proofs
@@ -677,6 +776,9 @@ jobs:
       BUILD_TIMING_SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
       # uv sync and uv run use this Python instead of the one in .python-version.
       UV_PYTHON: ${{ matrix.python }}
+      # The extension holds the module that only the tests use, and the suites require it.
+      # The release workflow never sets this variable, so no wheel holds that module.
+      ETHLIB_TEST_EXPORTS: "1"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -696,6 +798,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ethlib-spec-exports
+          path: .lake/build
+
+      - name: download the archive of leanVM's packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ethlib-leanvm-deps
           path: .lake/build
 
       # `setup.py` needs the Lean toolchain headers and `libleanshared` to link the extension.
@@ -904,6 +1012,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ethlib-spec-exports
+          path: .lake/build
+
+      - name: download the archive of leanVM's packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ethlib-leanvm-deps
           path: .lake/build
 
       - name: install Lean
