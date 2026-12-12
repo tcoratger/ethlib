@@ -1,6 +1,8 @@
 module
 
+public import EthLib.Consensus.Containers.AggregationCommittee
 public import EthLib.Consensus.Containers.Block
+public import EthLib.Consensus.Containers.Preregistration
 public import EthLib.Consensus.Containers.Builder
 public import EthLib.Serialization.Ssz.Typed.RootedList
 public import EthLib.Serialization.Ssz.Typed.RootedValue
@@ -9,7 +11,7 @@ public import EthLib.Serialization.Ssz.Typed.Since
 /-!
 # `Consensus.Containers.State`
 
-The beacon state, one type for every fork from Phase 0 to Heze.
+The beacon state, one type for every fork from Phase 0 to PQ.
 
 Each fork adds its fields after those of the forks before.
 
@@ -25,7 +27,20 @@ Its registry, its balances, its flags and its queues then have no limit in their
 
 From Heze the places of the removed fields stay empty, so the other fields keep theirs.
 
+Heze adds the PQ data that validators and builders register, for [EIP-8483].
+
+Heze gives that data no meaning, beyond its first 36 bytes being unique.
+
+PQ removes the sync committees and that data.
+
+It adds the validator preregistrations of [EIP-8205], those of builders, and aggregation committees.
+
+[EIP-8530] specifies the aggregation committees.
+
 [EIP-7688]: https://eips.ethereum.org/EIPS/eip-7688#converted-types
+[EIP-8483]: https://github.com/ethereum/EIPs/blob/03b1c726e1f3c8a2a3ad3a9793e7253c110bb811/EIPS/eip-8483.md#consensus-layer
+[EIP-8205]: https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md
+[EIP-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#aggregation-committees
 -/
 
 @[expose] public section
@@ -34,11 +49,12 @@ namespace EthLib.Consensus
 
 open Base Cryptography.Bls Serialization.Ssz
 
-/-- The registry of validators, with its Merkle tree before Gloas.
+/-- The registry of validators, with its Merkle tree; each validator has the layout of the fork.
 
 From Gloas, this list and every other list of the state have no limit in their type. -/
 abbrev Validators (preset : Preset) (fork : Fork) :=
-  RootedForkList .glamsterdam fork Validator preset.VALIDATOR_REGISTRY_LIMIT.toNat none
+  @RootedForkList .glamsterdam fork Validator (Validator.sszAt fork)
+    preset.VALIDATOR_REGISTRY_LIMIT.toNat none
 
 /-- The balance of each validator, in the order of the registry. -/
 abbrev Balances (preset : Preset) (fork : Fork) :=
@@ -89,7 +105,7 @@ On 2026-11-03 EIP-8015 was a Draft that EIP-8081 only considers for Hegotá.
 [EIP-6110]: https://eips.ethereum.org/EIPS/eip-6110#consensus-layer
 [EIP-7917]: https://eips.ethereum.org/EIPS/eip-7917#specification
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#modified-containers
-[EIP-8015]: https://eips.ethereum.org/EIPS/eip-8015#beaconstate-modifications
+[EIP-8015]: https://github.com/ethereum/EIPs/blob/0ebff04bf89b696d51ebf2ff9d029940ef3ed693/EIPS/eip-8015.md#beaconstate-modifications
 -/
 structure BeaconState (preset : Preset) (fork : Fork) where
   /-- The time of the genesis, in seconds since the Unix epoch. -/
@@ -149,10 +165,10 @@ structure BeaconState (preset : Preset) (fork : Fork) where
   finalizedCheckpoint : Checkpoint
   /-- From Altair: the inactivity score of each validator. -/
   inactivityScores : Since .altair fork (InactivityScores preset fork)
-  /-- From Altair: the sync committee of the current period, with its root. -/
-  currentSyncCommittee : Since .altair fork (Rooted (SyncCommittee preset))
-  /-- From Altair: the sync committee of the next period, with its root. -/
-  nextSyncCommittee : Since .altair fork (Rooted (SyncCommittee preset))
+  /-- From Altair to Heze: the sync committee of the current period, with its root. -/
+  currentSyncCommittee : During .altair .pq fork (Rooted (SyncCommittee preset))
+  /-- From Altair to Heze: the sync committee of the next period, with its root. -/
+  nextSyncCommittee : During .altair .pq fork (Rooted (SyncCommittee preset))
   /-- From Bellatrix to Fulu: the header of the latest execution payload. -/
   latestExecutionPayloadHeader :
     During .bellatrix .glamsterdam fork (ExecutionPayloadHeader preset fork)
@@ -188,7 +204,7 @@ structure BeaconState (preset : Preset) (fork : Fork) where
     Since .fusaka fork
       (Vector ValidatorIndex ((preset.MIN_SEED_LOOKAHEAD.toNat + 1) * preset.SLOTS_PER_EPOCH.toNat))
   /-- From Gloas: the registry of builders. -/
-  builders : Since .glamsterdam fork Builders
+  builders : Since .glamsterdam fork (Builders fork)
   /-- From Gloas: the builder at which the next withdrawal sweep of builders starts. -/
   nextWithdrawalBuilderIndex : Since .glamsterdam fork BuilderIndex
   /-- From Gloas: whether the block of each recent slot has a payload. -/
@@ -202,7 +218,17 @@ structure BeaconState (preset : Preset) (fork : Fork) where
   /-- From Gloas: the withdrawals that the payload of the latest block must apply. -/
   payloadExpectedWithdrawals : Since .glamsterdam fork (Withdrawals preset fork)
   /-- From Gloas: the payload committees of the previous, current and lookahead epochs. -/
-  ptcWindow : Since .glamsterdam fork (PayloadTimelinessCommitteeWindow preset)
+  ptcWindow : Since .glamsterdam fork (PayloadTimelinessCommitteeWindow preset fork)
+  /-- At Heze: the PQ data that validators registered. -/
+  validatorPqRegistrations : During .hegota .pq fork ValidatorPQRegistrations
+  /-- At Heze: the PQ data that builders registered. -/
+  builderPqRegistrations : During .hegota .pq fork BuilderPQRegistrations
+  /-- From PQ: the validator keys bound to credentials and a VRF root, until a deposit uses them. -/
+  validatorPreregistrations : Since .pq fork ValidatorPreregistrations
+  /-- From PQ: the builder keys bound to an address, until a deposit uses them. -/
+  builderPreregistrations : Since .pq fork BuilderPreregistrations
+  /-- From PQ: the aggregation committees of the previous, current and lookahead epochs. -/
+  aggregationCommitteeWindow : Since .pq fork (AggregationCommitteeWindow preset)
 
 namespace BeaconState
 
@@ -216,7 +242,8 @@ def names (fork : Fork) : List String :=
   sinceNames .altair fork ["previous_epoch_participation", "current_epoch_participation"] ++
   ["justification_bits", "previous_justified_checkpoint", "current_justified_checkpoint",
     "finalized_checkpoint"] ++
-  sinceNames .altair fork ["inactivity_scores", "current_sync_committee", "next_sync_committee"] ++
+  sinceNames .altair fork ["inactivity_scores"] ++
+  duringNames .altair .pq fork ["current_sync_committee", "next_sync_committee"] ++
   duringNames .bellatrix .glamsterdam fork ["latest_execution_payload_header"] ++
   sinceNames .glamsterdam fork ["latest_block_hash"] ++
   sinceNames .shapella fork
@@ -230,17 +257,28 @@ def names (fork : Fork) : List String :=
   sinceNames .glamsterdam fork
     ["builders", "next_withdrawal_builder_index", "execution_payload_availability",
       "builder_pending_payments", "builder_pending_withdrawals", "latest_execution_payload_bid",
-      "payload_expected_withdrawals", "ptc_window"]
+      "payload_expected_withdrawals", "ptc_window"] ++
+  duringNames .hegota .pq fork ["validator_pq_registrations", "builder_pq_registrations"] ++
+  sinceNames .pq fork
+    ["validator_preregistrations", "builder_preregistrations", "aggregation_committee_window"]
 
 /-- From Gloas: the layout of a state, forty-six places in their order.
 
-From Heze the places of the four removed fields stay empty. -/
+From Heze the places of the four removed fields stay empty, and two places for PQ data follow.
+
+From PQ the places of the sync committees and of the PQ data stay empty, and three places follow. -/
 def activeFields (fork : Fork) : List Bool :=
-  if .hegota ≤ fork then
+  if .pq ≤ fork then
+    List.replicate 8 true ++ List.replicate 3 false ++ List.replicate 11 true ++
+      List.replicate 2 false ++ List.replicate 4 true ++ [false] ++ List.replicate 17 true ++
+      List.replicate 2 false ++ List.replicate 3 true
+  else if .hegota ≤ fork then
     List.replicate 8 true ++ List.replicate 3 false ++ List.replicate 17 true ++ [false] ++
-      List.replicate 17 true
+      List.replicate 19 true
   else List.replicate 46 true
 
+-- The answer has one instance per field and per bounded element type, past the default size.
+set_option synthInstance.maxSize 256 in
 instance {preset : Preset} {fork : Fork} : SszType (BeaconState preset fork) :=
   .forkContainer .glamsterdam fork (activeFields fork) (names fork)
     (fun s => (s.genesisTime, s.genesisValidatorsRoot, s.slot, s.forkVersions, s.latestBlockHeader,
@@ -257,7 +295,9 @@ instance {preset : Preset} {fork : Fork} : SszType (BeaconState preset fork) :=
       s.pendingDeposits, s.pendingPartialWithdrawals, s.pendingConsolidations,
       s.proposerLookahead, s.builders, s.nextWithdrawalBuilderIndex,
       s.executionPayloadAvailability, s.builderPendingPayments, s.builderPendingWithdrawals,
-      s.latestExecutionPayloadBid, s.payloadExpectedWithdrawals, s.ptcWindow))
+      s.latestExecutionPayloadBid, s.payloadExpectedWithdrawals, s.ptcWindow,
+      s.validatorPqRegistrations, s.builderPqRegistrations, s.validatorPreregistrations,
+      s.builderPreregistrations, s.aggregationCommitteeWindow))
     (fun (genesisTime, genesisValidatorsRoot, slot, forkVersions, latestBlockHeader, blockRoots,
         stateRoots, historicalRoots, eth1Data, eth1DataVotes, eth1DepositIndex, validators,
         balances, randaoMixes, slashings, previousEpochAttestations, currentEpochAttestations,
@@ -270,7 +310,8 @@ instance {preset : Preset} {fork : Fork} : SszType (BeaconState preset fork) :=
         pendingDeposits, pendingPartialWithdrawals, pendingConsolidations, proposerLookahead,
         builders, nextWithdrawalBuilderIndex, executionPayloadAvailability, builderPendingPayments,
         builderPendingWithdrawals, latestExecutionPayloadBid, payloadExpectedWithdrawals,
-        ptcWindow) =>
+        ptcWindow, validatorPqRegistrations, builderPqRegistrations, validatorPreregistrations,
+        builderPreregistrations, aggregationCommitteeWindow) =>
       ⟨genesisTime, genesisValidatorsRoot, slot, forkVersions, latestBlockHeader, blockRoots,
         stateRoots, historicalRoots, eth1Data, eth1DataVotes, eth1DepositIndex, validators,
         balances, randaoMixes, slashings, previousEpochAttestations, currentEpochAttestations,
@@ -283,7 +324,8 @@ instance {preset : Preset} {fork : Fork} : SszType (BeaconState preset fork) :=
         pendingDeposits, pendingPartialWithdrawals, pendingConsolidations, proposerLookahead,
         builders, nextWithdrawalBuilderIndex, executionPayloadAvailability, builderPendingPayments,
         builderPendingWithdrawals, latestExecutionPayloadBid, payloadExpectedWithdrawals,
-        ptcWindow⟩)
+        ptcWindow, validatorPqRegistrations, builderPqRegistrations, validatorPreregistrations,
+        builderPreregistrations, aggregationCommitteeWindow⟩)
 
 /-- The registry holds at most the number of validators that the preset allows.
 

@@ -13,7 +13,9 @@ The three functions are total, so their exports have no error path.
 
 The permutation takes a state of exactly 200 bytes, and its export rejects any other length.
 
-Keccak has no error type, so that rejection has code 0.
+The export of SHAKE256 rejects an output above `2^24` bytes.
+
+Keccak has no error type, so these rejections have code 0.
 -/
 
 public section

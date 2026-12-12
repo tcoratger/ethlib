@@ -23,7 +23,7 @@ Gloas also rejects an indexed attestation with more indices than one slot can ho
 
 namespace EthLib.Consensus
 
-open Base Uint64 Cryptography.Bls Serialization.Ssz.SszType
+open Base Uint64 Cryptography.Bls Serialization.Ssz.SszType Cryptography.Xmss Cryptography.Vrf
 
 variable {preset : Preset} {fork : Base.Fork}
 
@@ -57,22 +57,54 @@ def processBlockHeader (state : BeaconState preset fork) (block : BeaconBlock pr
       { slot := block.slot, proposerIndex := block.proposerIndex, parentRoot := block.parentRoot,
         stateRoot := Vector.replicate 32 0, bodyRoot } }
 
-/-- The state after the RANDAO reveal of a block. -/
+/-- Whether the RANDAO reveal of a body is valid for a validator, at the slot of a state.
+
+Before PQ it is the proposer's BLS signature of the current epoch, under the RANDAO domain.
+
+From PQ it is the proposer's VRF reveal of the slot, under its VRF root. -/
+def randaoRevealValid (config : Config) (checks : SignatureChecks)
+    (state : BeaconState preset fork) (body : BeaconBlockBody preset fork) (proposer : Validator) :
+    Except TransitionError Bool :=
+  if before : fork < .pq then do
+    -- Before PQ: the signature of the current epoch `e`, under the RANDAO domain.
+    let domain ← liftAccessor (getDomain config state DOMAIN_RANDAO)
+    let signingRoot ← liftSsz (computeSigningRoot (getCurrentEpoch state) domain)
+    return checks.verify proposer.pubkey (bytesOfVector signingRoot) (body.randaoReveal before)
+  -- From PQ: the reveal opens the leaf of the slot under the VRF root of the proposer.
+  else return isValidVrfProof proposer.vrfRoot state.slot (body.vrfReveal (Nat.le_of_not_lt before))
+
+/-- The mix that the RANDAO reveal of a body makes of the mix of the epoch. -/
+def BeaconBlockBody.mixReveal (body : BeaconBlockBody preset fork) (mix : Bytes32) : Bytes32 :=
+  -- Before PQ: the mix XOR the SHA-256 hash of the reveal.
+  if before : fork < .pq then
+    Vector.zipWith (· ^^^ ·) mix
+      (Cryptography.Hash.Sha256.hash32 (bytesOfVector (body.randaoReveal before)))
+  -- From PQ: `SHA-256(mix || secret || DOMAIN_RANDAO)`.
+  --
+  -- The secret is that of the slot that the reveal opens.
+  else
+    let secret := (body.vrfReveal (Nat.le_of_not_lt before))[0]
+    Cryptography.Hash.Sha256.hash32
+      (bytesOfVector mix ++ bytesOfVector secret ++ bytesOfVector DOMAIN_RANDAO)
+
+/-- The state after the RANDAO reveal of a block.
+
+From PQ the reveal is a VRF reveal of the slot, as [EIP-8530][eip-8530] specifies.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#randao-reveals
+-/
 def processRandao (config : Config) (checks : SignatureChecks) (state : BeaconState preset fork)
     (body : BeaconBlockBody preset fork) : Except TransitionError (BeaconState preset fork) := do
   -- The current epoch `e` and the proposer of the slot.
   let epoch := getCurrentEpoch state
   let index ← liftAccessor (getBeaconProposerIndex state)
   let proposer ← liftAccessor (getValidator state index)
-  -- The reveal is the proposer's signature of `e`, under the RANDAO domain.
-  let domain ← liftAccessor (getDomain config state DOMAIN_RANDAO)
-  let signingRoot ← liftSsz (computeSigningRoot epoch domain)
-  ensure (checks.verify proposer.pubkey (bytesOfVector signingRoot)
-    body.randaoReveal = true) (.invalidRandaoReveal index epoch)
-  -- The new mix is the mix of `e` XOR the SHA-256 hash of the reveal.
+  -- The reveal is valid for the proposer.
+  let valid ← randaoRevealValid config checks state body proposer
+  ensure (valid = true) (.invalidRandaoReveal index epoch)
+  -- The reveal is mixed into the mix of `e`.
   let mix ← liftAccessor (getRandaoMix state epoch)
-  let mix :=
-    Vector.zipWith (· ^^^ ·) mix (Cryptography.Hash.Sha256.hash32 (bytesOfVector body.randaoReveal))
+  let mix := body.mixReveal mix
   -- It is entry `e mod EPOCHS_PER_HISTORICAL_VECTOR` of the mixes.
   let randaoMixes ← liftAccessor (writeCircularRooted state.randaoMixes epoch mix)
   return { state with randaoMixes }
@@ -122,9 +154,30 @@ def isSlashableAttestationData (data1 data2 : AttestationData) : Bool :=
 
 /-- Whether an indexed attestation is valid.
 
-An index that names no validator is an error. -/
-def isValidIndexedAttestation (config : Config) (checks : SignatureChecks)
-    (state : BeaconState preset fork) (attestation : IndexedAttestation preset fork) :
+Before PQ its signature is the aggregate BLS signature of its validators on its data.
+
+From PQ its STARK proof proves one statement: the leanXMSS keys of its validators, in order.
+
+The message of that statement is the signing root of its data.
+
+[EIP-8530][eip-8530] describes the proofs that replace the signatures.
+
+An index that names no validator is an error.
+
+The keys and the domain come from the state, read at its own fork, which may differ.
+
+The domain takes the fork versions of that state, as the source's domain does.
+
+EthLib's choice: from PQ, a state before PQ gives the zero leanXMSS key.
+
+The proof is checked against that key.
+
+The source reads that key unguarded, so it leaves that case open.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#attestation-proofs
+-/
+def isValidIndexedAttestation (config : Config) (checks : SignatureChecks) {stateFork : Base.Fork}
+    (state : BeaconState preset stateFork) (attestation : IndexedAttestation preset fork) :
     Except TransitionError Bool := do
   let indices := attestation.attestingIndices.data.toList
   -- The indices are nonempty and strictly increasing: sorted, with each index once.
@@ -132,7 +185,7 @@ def isValidIndexedAttestation (config : Config) (checks : SignatureChecks)
   -- Their type bounds their count, so decoding has checked it.
   if indices = [] ∨ indices ≠ sortedSet indices then
     return false
-  else
+  else if before : fork < .pq then
     -- The public keys of the validators at the indices, in order.
     let pubkeys ← indices.toArray.mapM fun index => do
       return (← liftAccessor (getValidator state index)).pubkey
@@ -142,23 +195,87 @@ def isValidIndexedAttestation (config : Config) (checks : SignatureChecks)
     -- The signature is their aggregate signature of the data, which FastAggregateVerify checks.
     let signingRoot ← liftSsz (computeSigningRoot attestation.data domain)
     return checks.fastAggregateVerify pubkeys (bytesOfVector signingRoot)
-      attestation.signature
+      (attestation.signature before)
+  else
+    -- From PQ: the leanXMSS keys of the validators at the indices, in order.
+    let pubkeys ← indices.toArray.mapM fun index => do
+      return (← liftAccessor (getValidator state index)).xmssPubkey
+    -- The domain of attesters at the target epoch of the data.
+    let domain ← liftAccessor
+      (getDomain config state DOMAIN_BEACON_ATTESTER (some attestation.data.target.epoch))
+    -- The proof proves the one statement of those keys on the signing root of the data.
+    let signingRoot ← liftSsz (computeSigningRoot attestation.data domain)
+    return checks.xmss.verifyAggregates #[{ pubkeys, message := padToMessage signingRoot }]
+      ⟨(attestation.proof (Nat.le_of_not_lt before)).data⟩
 
-/-- The check that a signed header is signed by a key, in the epoch of its slot. -/
+/-- From PQ: the statements that the signatures of an attestation prove, cut from a given shuffle.
+
+There is one statement for each committee of the attestation, in increasing order of index.
+
+It holds the leanXMSS keys of the attesters of that committee, in committee order.
+
+Its message is the signing root of the data, under the domain of attesters at the target epoch.
+
+A STARK proof states the signatures of these statements; [EIP-8530][eip-8530] describes the proofs.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#attestation-proofs
+-/
+def attestationStatementsOf (config : Config) (state : BeaconState preset fork)
+    (pq : .pq ≤ fork) (attestation : Attestation preset fork) (perSlot : UInt64)
+    (active : Array ValidatorIndex) (shuffled : Array UInt64) :
+    Except TransitionError (Array XMSSAggregateStatement) := do
+  -- The message: the signing root of the data, under the domain of attesters at its target epoch.
+  let domain ← liftAccessor
+    (getDomain config state DOMAIN_BEACON_ATTESTER (some attestation.data.target.epoch))
+  -- leanXMSS signs the root padded to 36 bytes.
+  let message := padToMessage (← liftSsz (computeSigningRoot attestation.data domain))
+  -- The attesters of each committee of the committee bits, in order, its bits after the others.
+  let committees := getCommitteeIndices (attestation.committeeBits (Nat.le_trans (by decide) pq))
+  let groups ← liftAccessor (committeesAttesterGroupsOf preset attestation.data.slot
+    attestation.aggregationBits.bits perSlot active shuffled committees 0)
+  -- Each committee gives the leanXMSS keys of its attesters, with the message.
+  groups.toArray.mapM fun group => do
+    let pubkeys ← group.toArray.mapM fun index => do
+      return (← liftAccessor (getValidator state index)).xmssPubkey
+    return { pubkeys, message }
+
+/-- From PQ: the statements that the signatures of an attestation prove.
+
+The committees share one shuffle of the epoch of the slot, computed once.
+
+An attestation that names no committee computes no shuffle. -/
+def getAttestationStatements (config : Config) (state : BeaconState preset fork)
+    (pq : .pq ≤ fork) (attestation : Attestation preset fork) :
+    Except TransitionError (Array XMSSAggregateStatement) := do
+  -- The rule reads no committee for an empty list, so it reads no shuffle either.
+  if getCommitteeIndices (attestation.committeeBits (Nat.le_trans (by decide) pq)) = [] then
+    -- No committee is cut, so the count, the active validators and the shuffle go unread.
+    attestationStatementsOf config state pq attestation 0 #[] #[]
+  else
+    -- The active validators, the shuffle and the count of committees per slot of the epoch.
+    let epoch := computeEpochAtSlot preset attestation.data.slot
+    let (active, shuffled) ← liftAccessor (attesterShuffle state epoch)
+    attestationStatementsOf config state pq attestation
+      (getCommitteeCountPerSlot config state epoch) active shuffled
+
+/-- The check that a signed header is signed by a signer, in the epoch of its slot.
+
+The signer has a BLS key and a leanXMSS key, and the fork reads one of them. -/
 def checkHeaderSignature (config : Config) (checks : SignatureChecks)
-    (state : BeaconState preset fork) (pubkey : BLSPubkey) (signed : SignedBeaconBlockHeader) :
-    Except TransitionError Unit := do
+    (state : BeaconState preset fork) (pubkey : BLSPubkey) (xmssPubkey : XMSSPubkey)
+    (signed : SignedBeaconBlockHeader fork) : Except TransitionError Unit := do
   -- The domain of proposers at the epoch of the slot of the header.
   let domain ← liftAccessor (getDomain config state DOMAIN_BEACON_PROPOSER
     (some (computeEpochAtSlot preset signed.message.slot)))
-  -- The signature of the header verifies under the key.
+  -- The signature of the header verifies under the key: BLS before PQ, leanXMSS from PQ.
   let signingRoot ← liftSsz (computeSigningRoot signed.message domain)
-  ensure (checks.verify pubkey (bytesOfVector signingRoot) signed.signature = true)
+  ensure (checks.verifyAt pubkey xmssPubkey signingRoot signed.signature signed.xmssSignature =
+      true)
     (.invalidHeaderSignature signed.message.proposerIndex signingRoot)
 
 /-- The state after a proposer slashing. -/
 def processProposerSlashing (config : Config) (checks : SignatureChecks)
-    (state : BeaconState preset fork) (slashing : ProposerSlashing) :
+    (state : BeaconState preset fork) (slashing : ProposerSlashing fork) :
     Except TransitionError (BeaconState preset fork) := do
   let header1 := slashing.signedHeader1.message
   let header2 := slashing.signedHeader2.message
@@ -174,8 +291,10 @@ def processProposerSlashing (config : Config) (checks : SignatureChecks)
   ensure (isSlashableValidator proposer (getCurrentEpoch state) = true)
     (.notSlashable header1.proposerIndex)
   -- The proposer signed both headers.
-  checkHeaderSignature config checks state proposer.pubkey slashing.signedHeader1
-  checkHeaderSignature config checks state proposer.pubkey slashing.signedHeader2
+  checkHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
+    slashing.signedHeader1
+  checkHeaderSignature config checks state proposer.pubkey proposer.xmssPubkey
+    slashing.signedHeader2
   -- The proposer is slashed.
   liftAccessor (slashValidator config state header1.proposerIndex)
 
@@ -225,9 +344,9 @@ def verifyBlockSignature (config : Config) (checks : SignatureChecks)
   -- The key of the proposer that the block names, and the domain of proposers at the current epoch.
   let proposer ← liftAccessor (getValidator state signed.message.proposerIndex)
   let domain ← liftAccessor (getDomain config state DOMAIN_BEACON_PROPOSER)
-  -- The signature of the block verifies under that key.
+  -- The signature of the block verifies under that key: BLS before PQ, leanXMSS from PQ.
   let signingRoot ← liftSsz (computeSigningRoot signed.message domain)
-  return checks.verify proposer.pubkey (bytesOfVector signingRoot)
-    signed.signature
+  return checks.verifyAt proposer.pubkey proposer.xmssPubkey signingRoot signed.signature
+    signed.xmssSignature
 
 end EthLib.Consensus

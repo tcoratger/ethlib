@@ -3,6 +3,7 @@ module
 public import EthLib.Base.Except
 public import EthLib.Consensus.Mutators
 public import EthLib.Cryptography.Bls.Signatures
+public import EthLib.Cryptography.Xmss.Checks
 
 /-!
 # `Consensus.Transition.Basic`
@@ -18,7 +19,7 @@ The signature checks are an argument, so a test can run a step without checking 
 
 namespace EthLib.Consensus
 
-open Base Serialization.Ssz
+open Base Serialization.Ssz Cryptography.Xmss
 
 open scoped HexRepr
 
@@ -285,6 +286,20 @@ inductive TransitionError where
   | wrongPayloadRequestsRoot (root expected : Root)
   /-- From Gloas: a payload is for another slot than that of the state. -/
   | wrongPayloadSlot (slot stateSlot : Slot)
+  /-- From Heze: the full parent is of Gloas, but the block carries PQ registrations for it.
+
+  It holds the number of PQ registration requests. -/
+  | preForkParentPqRegistrations (count : Nat)
+  /-- From PQ: the proof of a block does not prove the signatures of its attestations.
+
+  It holds the number of statements that the proof had to prove.
+
+  A block without attestations whose proof is not empty fails with a count of zero statements. -/
+  | invalidStarkProof (statements : Nat)
+  /-- From PQ: the full parent is of Heze, but the block carries requests that PQ adds for it.
+
+  It holds the number of preregistration and voluntary exit requests. -/
+  | preForkParentPqRequests (count : Nat)
   deriving DecidableEq, Repr
 
 /-- The stable code of an error, one per constructor, for the C exports.
@@ -375,6 +390,9 @@ def TransitionError.code : TransitionError → UInt32
   | .wrongPayloadBlockHash .. => 87
   | .wrongPayloadRequestsRoot .. => 88
   | .wrongPayloadSlot .. => 89
+  | .preForkParentPqRegistrations _ => 90
+  | .invalidStarkProof _ => 91
+  | .preForkParentPqRequests _ => 92
 
 /-- The message of an error: its constructor and its values, on one line, with roots in hex.
 
@@ -396,20 +414,27 @@ def liftAccessor {α : Type} (result : Except AccessorError α) : Except Transit
 def liftSsz {α : Type} (result : Except Err α) : Except TransitionError α :=
   result.mapError .ssz
 
-/-- The BLS signature checks that the transition runs.
+/-- The signature checks that the transition runs.
 
-Each takes the public keys, the message as bytes, and the signature. -/
+Each BLS check takes the public keys, the message as bytes, and the signature.
+
+From PQ, the leanXMSS checks take their place. -/
 structure SignatureChecks where
   /-- The check of one signature by one key. -/
   verify : Cryptography.Bls.BLSPubkey → ByteArray → Cryptography.Bls.BLSSignature → Bool
   /-- The check of one signature by several keys on one message. -/
   fastAggregateVerify :
     Array Cryptography.Bls.BLSPubkey → ByteArray → Cryptography.Bls.BLSSignature → Bool
+  /-- From PQ: the checks of leanXMSS signatures and of their STARK proofs. -/
+  xmss : XMSSChecks
 
-/-- The checks of the BLS signature scheme, which the transition runs on a real chain. -/
+/-- The checks of the BLS signature scheme, which the transition runs on a real chain before PQ.
+
+They reject every leanXMSS signature and proof: a chain at PQ supplies the checks of leanXMSS. -/
 def SignatureChecks.bls : SignatureChecks where
   verify := Cryptography.Bls.Signatures.verify
   fastAggregateVerify := Cryptography.Bls.Signatures.fastAggregateVerify
+  xmss := .rejectAll
 
 /-- Checks that accept every signature.
 
@@ -417,5 +442,22 @@ The consensus test vectors use them for the cases that carry placeholder signatu
 def SignatureChecks.acceptAll : SignatureChecks where
   verify _ _ _ := true
   fastAggregateVerify _ _ _ := true
+  xmss := .acceptAll
+
+/-- Whether a signer signed a signing root, in the signature scheme of a fork.
+
+Before PQ it is a BLS signature, which the BLS check verifies on the bytes of the root.
+
+From PQ it is a leanXMSS signature, which the leanXMSS check verifies at the leaf it carries.
+
+The signer has a key of each scheme, and the fork reads one of them. -/
+def SignatureChecks.verifyAt (checks : SignatureChecks) {fork : Fork}
+    (blsKey : Cryptography.Bls.BLSPubkey) (xmssKey : XMSSPubkey) (signingRoot : Root)
+    (bls : Until .pq fork Cryptography.Bls.BLSSignature) (xmss : Since .pq fork XMSSSignature) :
+    Bool :=
+  -- Before PQ: the BLS check of the bytes of the signing root.
+  if before : fork < .pq then checks.verify blsKey (bytesOfVector signingRoot) (bls before)
+  -- From PQ: the leanXMSS check of the signing root, padded to 36 bytes.
+  else checks.xmss.verify xmssKey (padToMessage signingRoot) (xmss (Nat.le_of_not_lt before))
 
 end EthLib.Consensus

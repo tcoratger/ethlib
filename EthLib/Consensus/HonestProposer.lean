@@ -26,6 +26,8 @@ From Altair, the proposer joins the contributions of the sync subcommittees into
 
 From Electra, the proposer joins the network aggregates of one vote into one attestation.
 
+From PQ, it merges the STARK proofs of those aggregates into the proof of the block.
+
 It also reads the requests of the execution layer from their bytes, as [EIP-7685] gives them.
 
 From Fulu, a node with validators custodies more data columns, by the balance of its validators.
@@ -43,7 +45,7 @@ The steps that read the network or the execution layer are not specified here.
 
 namespace EthLib.Consensus
 
-open Base Uint64 Cryptography.Bls Serialization.Ssz
+open Base Uint64 Cryptography.Bls Serialization.Ssz Cryptography.Xmss
 
 variable {preset : Preset} {fork : Fork}
 
@@ -81,8 +83,10 @@ inductive ProposerError where
   | unknownPowBlock (hash : Hash32)
   /-- From Gloas: a step of the fork choice fails. -/
   | forkChoice (error : ForkChoiceError)
-  /-- From Heze: the inclusion lists of the payload cannot be read. -/
+  /-- A duty of a validator fails. -/
   | duty (error : ValidatorDutyError)
+  /-- From PQ: the merged proof of a block has more bytes than the limit of a proof. -/
+  | proofTooLarge (size limit : Nat)
 
 /-- The code of an error at the C boundary, one for each constructor. -/
 def ProposerError.code : ProposerError → UInt32
@@ -102,6 +106,7 @@ def ProposerError.code : ProposerError → UInt32
   | .unknownPowBlock _ => 14
   | .forkChoice _ => 15
   | .duty _ => 16
+  | .proofTooLarge .. => 17
 
 /-- The message of an error, with the values that its check compared. -/
 instance : ToString ProposerError where
@@ -127,6 +132,7 @@ instance : ToString ProposerError where
     | .unknownPowBlock hash => s!"no known proof-of-work block has hash {hexString hash.toList}"
     | .forkChoice error => s!"fork choice: {error}"
     | .duty error => s!"validator duty: {error}"
+    | .proofTooLarge size limit => s!"the merged proof of {size} bytes exceeds the limit {limit}"
 
 /-! ## The Eth1 vote -/
 
@@ -259,8 +265,9 @@ It fails when the transition rejects the block, and when the state after it has 
 def computeNewStateRoot (config : Config) (checks : SignatureChecks)
     (engine : ExecutionEngine preset fork) (state : BeaconState preset fork)
     (block : BeaconBlock preset fork) : Except ProposerError Root := do
-  -- The block with an empty signature, 96 zero bytes.
-  let signed : SignedBeaconBlock preset fork := ⟨block, Vector.replicate 96 0⟩
+  -- The block with an empty signature, all zero bytes: BLS before PQ, leanXMSS from PQ.
+  let signed : SignedBeaconBlock preset fork :=
+    ⟨block, fun _ => Vector.replicate 96 0, fun _ => Vector.replicate _ 0⟩
   -- The state transition on it, without the checks of the result.
   let post ← (stateTransition config checks engine state signed false).mapError .transition
   -- The root of the state after it.
@@ -280,7 +287,7 @@ def committeeOfAggregate (electra : .pectra ≤ fork) (aggregate : Attestation p
 
 /-- From Electra: one attestation on chain from network aggregates of the same data, or none.
 
-It is none when the aggregate signature is the point at infinity.
+Before PQ it is none when the aggregate signature is the point at infinity.
 
 A proposer does not include an attestation then.
 
@@ -288,7 +295,7 @@ It fails on an aggregate without a committee bit, and on an empty list.
 
 Before Gloas it fails when the aggregation bits exceed the limit of an attestation.
 
-It also fails when a signature does not decode. -/
+Before PQ it also fails when a signature does not decode. -/
 def computeOnChainAggregate (electra : .pectra ≤ fork)
     (networkAggregates : List (Attestation preset fork)) :
     Except ProposerError (Option (Attestation preset fork)) := do
@@ -302,11 +309,17 @@ def computeOnChainAggregate (electra : .pectra ≤ fork)
   let bits := (aggregates.map (·.2.aggregationBits.bits)).foldl (· ++ ·) #[]
   -- They fit in the limit of an attestation.
   if bound : bits.size ≤ maxAttesters preset fork then
-    -- The signature is the aggregate of their signatures.
+    -- Before PQ the signature is the aggregate of their signatures.
     --
     -- At the point at infinity there is no attestation.
-    let some signature ← (blsAggregateSignatures
-      (aggregates.map (·.2.signature)).toArray).mapError .bls | return none
+    --
+    -- From PQ an attestation carries no signature, and the proof of the block covers it.
+    let aggregated : Option (Until .pq fork BLSSignature) ← if before : fork < .pq then do
+        let aggregate ← (blsAggregateSignatures
+          (aggregates.map (·.2.signature before)).toArray).mapError .bls
+        pure (aggregate.map fun signature _ => signature)
+      else pure (some fun early => absurd early before)
+    let some signature := aggregated | return none
     -- The committees of the aggregates, in order.
     let committees := aggregates.map (·.1)
     return some {
@@ -315,9 +328,29 @@ def computeOnChainAggregate (electra : .pectra ≤ fork)
       signature
       -- Committee bit `i` is set when `i` is among them.
       committeeBits := fun _ =>
-        ⟨Vector.ofFn fun index : Fin preset.MAX_COMMITTEES_PER_SLOT.toNat =>
+        ⟨Vector.ofFn fun index : Fin (maxCommitteesPerSlot preset fork).toNat =>
           committees.contains index.val.toUInt64⟩ }
   else throw (.tooManyBits bits.size (maxAttesters preset fork))
+
+/-- From PQ: the proof of a block, merged from the proofs of its network aggregates.
+
+The proofs come in the order of the attestations of the block, and within each by committee.
+
+The merged proof then proves the statements of those attestations, in that order.
+
+Without a proof to merge it returns the empty proof, which a block without attestations keeps.
+
+A merged proof past the limit of a proof is an error. -/
+def getBlockProof (prover : XMSSProver) (proofs : Array (AttestationProof preset)) :
+    Except ProposerError (AttestationProof preset) :=
+  -- Without a proof to merge, the proof is empty, since a STARK cannot prove an empty set.
+  if proofs.size = 0 then .ok ⟨#[], Nat.zero_le _⟩
+  else
+    -- One proof of the union of the claims of the proofs.
+    let merged := prover.mergeProofs (proofs.map fun proof => ⟨proof.data⟩)
+    -- It fits in the limit of a proof.
+    if fits : merged.data.size ≤ preset.MAX_STARK_PROOF_SIZE.toNat then .ok ⟨merged.data, fits⟩
+    else .error (.proofTooLarge merged.data.size preset.MAX_STARK_PROOF_SIZE.toNat)
 
 /-! ## The sync aggregate -/
 
@@ -363,11 +396,22 @@ def processSyncCommitteeContributions (contributions : List (SyncCommitteeContri
 
 /-! ## Execution requests -/
 
-/-- From Electra: the types of the request lists, in their order: three, and from Gloas five. -/
+/-- From Electra: the types of the request lists, in their order: three, from Gloas five.
+
+From Heze there are seven, and from PQ ten. -/
 def requestTypes (fork : Fork) : List UInt8 :=
   -- The deposit, withdrawal and consolidation types, then from Gloas the two builder types.
   [DEPOSIT_REQUEST_TYPE[0], WITHDRAWAL_REQUEST_TYPE[0], CONSOLIDATION_REQUEST_TYPE[0]] ++
-    if .glamsterdam ≤ fork then [BUILDER_DEPOSIT_REQUEST_TYPE[0], BUILDER_EXIT_REQUEST_TYPE[0]]
+    (if .glamsterdam ≤ fork then [BUILDER_DEPOSIT_REQUEST_TYPE[0], BUILDER_EXIT_REQUEST_TYPE[0]]
+    else []) ++
+    -- From Heze the two types of PQ registrations follow.
+    (if .hegota ≤ fork then
+      [VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE[0], BUILDER_PQ_REGISTRATION_REQUEST_TYPE[0]]
+    else []) ++
+    -- From PQ the two types of preregistrations and the type of voluntary exits follow.
+    if .pq ≤ fork then
+      [VALIDATOR_PREREGISTRATION_REQUEST_TYPE[0], BUILDER_PREREGISTRATION_REQUEST_TYPE[0],
+        VOLUNTARY_EXIT_REQUEST_TYPE[0]]
     else []
 
 /-- From Electra: the requests with the list of one type decoded from its SSZ bytes.
@@ -390,6 +434,27 @@ def setRequestList (requests : ExecutionRequests preset fork) (type : UInt8) (da
     else if type = BUILDER_EXIT_REQUEST_TYPE[0] then
       let builderExits ← (SszType.deserialize _ data).mapError .ssz
       return { requests with builderExits := fun _ => builderExits }
+    -- From Heze the PQ registrations of validators and of builders have a type too.
+    else if heze : .hegota ≤ fork then
+      if type = VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE[0] then
+        let registrations ← (SszType.deserialize _ data).mapError .ssz
+        return { requests with validatorPqRegistrations := fun _ => registrations }
+      else if type = BUILDER_PQ_REGISTRATION_REQUEST_TYPE[0] then
+        let registrations ← (SszType.deserialize _ data).mapError .ssz
+        return { requests with builderPqRegistrations := fun _ => registrations }
+      -- From PQ the preregistrations and the voluntary exits have a type too.
+      else if pq : .pq ≤ fork then
+        if type = VALIDATOR_PREREGISTRATION_REQUEST_TYPE[0] then
+          let preregistrations ← (SszType.deserialize _ data).mapError .ssz
+          return { requests with validatorPreregistrations := fun _ => preregistrations }
+        else if type = BUILDER_PREREGISTRATION_REQUEST_TYPE[0] then
+          let preregistrations ← (SszType.deserialize _ data).mapError .ssz
+          return { requests with builderPreregistrations := fun _ => preregistrations }
+        else if type = VOLUNTARY_EXIT_REQUEST_TYPE[0] then
+          let exits ← (SszType.deserialize _ data).mapError .ssz
+          return { requests with voluntaryExits := fun _ => exits }
+        else return requests
+      else return requests
     else return requests
   else return requests
 

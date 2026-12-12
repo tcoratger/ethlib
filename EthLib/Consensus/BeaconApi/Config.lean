@@ -177,8 +177,22 @@ def presetEntries (preset : Preset) : List (String × SpecValue) := [
     spec preset.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD),
   ("MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD", spec preset.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD),
   ("MAX_BUILDERS_PER_WITHDRAWALS_SWEEP", spec preset.MAX_BUILDERS_PER_WITHDRAWALS_SWEEP),
-  ("INCLUSION_LIST_COMMITTEE_SIZE", spec preset.INCLUSION_LIST_COMMITTEE_SIZE),
-  ("MAX_SIGNED_INCLUSION_LIST_SIZE", spec preset.MAX_SIGNED_INCLUSION_LIST_SIZE),
+  ("MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD",
+    spec preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD),
+  ("MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD",
+    spec preset.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD),
+  ("MAX_COMMITTEES_PER_SLOT_PQ", spec preset.MAX_COMMITTEES_PER_SLOT_PQ),
+  ("PTC_SIZE_PQ", spec preset.PTC_SIZE_PQ),
+  ("MIN_ATTESTATION_INCLUSION_DELAY_PQ", spec preset.MIN_ATTESTATION_INCLUSION_DELAY_PQ),
+  ("MAX_STARK_PROOF_SIZE", spec preset.MAX_STARK_PROOF_SIZE),
+  ("MAX_ATTESTATIONS_PQ", spec preset.MAX_ATTESTATIONS_PQ),
+  ("MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
+    spec preset.MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD),
+  ("MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
+    spec preset.MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD),
+  ("PREREGISTRATIONS_LIMIT", spec preset.PREREGISTRATIONS_LIMIT),
+  ("PREREGISTRATION_EXPIRY_EPOCHS", spec preset.PREREGISTRATION_EXPIRY_EPOCHS),
+  ("MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD", spec preset.MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD),
   ("UPDATE_TIMEOUT", spec preset.UPDATE_TIMEOUT),
   ("FIELD_ELEMENTS_PER_EXT_BLOB", spec preset.FIELD_ELEMENTS_PER_EXT_BLOB),
   ("CELLS_PER_EXT_BLOB", spec preset.CELLS_PER_EXT_BLOB),
@@ -215,6 +229,8 @@ def configEntries (config : Config) : List (String × SpecValue) := [
   ("GLOAS_FORK_EPOCH", spec config.GLOAS_FORK_EPOCH),
   ("HEZE_FORK_VERSION", spec config.HEZE_FORK_VERSION),
   ("HEZE_FORK_EPOCH", spec config.HEZE_FORK_EPOCH),
+  ("PQ_FORK_VERSION", spec config.PQ_FORK_VERSION),
+  ("PQ_FORK_EPOCH", spec config.PQ_FORK_EPOCH),
   ("SLOT_DURATION_MS", spec config.SLOT_DURATION_MS),
   ("SECONDS_PER_ETH1_BLOCK", spec config.SECONDS_PER_ETH1_BLOCK),
   ("MIN_VALIDATOR_WITHDRAWABILITY_DELAY", spec config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY),
@@ -232,7 +248,6 @@ def configEntries (config : Config) : List (String × SpecValue) := [
   ("CONTRIBUTION_DUE_BPS_GLOAS", spec config.CONTRIBUTION_DUE_BPS_GLOAS),
   ("PAYLOAD_DUE_BPS", spec config.PAYLOAD_DUE_BPS),
   ("PAYLOAD_ATTESTATION_DUE_BPS", spec config.PAYLOAD_ATTESTATION_DUE_BPS),
-  ("INCLUSION_LIST_DUE_BPS", spec config.INCLUSION_LIST_DUE_BPS),
   ("INACTIVITY_SCORE_BIAS", spec config.INACTIVITY_SCORE_BIAS),
   ("INACTIVITY_SCORE_RECOVERY_RATE", spec config.INACTIVITY_SCORE_RECOVERY_RATE),
   ("EJECTION_BALANCE", spec config.EJECTION_BALANCE),
@@ -273,13 +288,18 @@ def configEntries (config : Config) : List (String × SpecValue) := [
     spec config.MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS),
   ("MAX_REQUEST_PAYLOADS", spec config.MAX_REQUEST_PAYLOADS),
   ("MIN_TRANSACTION_GAS", spec config.MIN_TRANSACTION_GAS),
-  ("MAX_REQUEST_INCLUSION_LIST", spec config.MAX_REQUEST_INCLUSION_LIST),
-  ("MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS", spec config.MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS),
-  ("MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST",
-    spec config.MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST),
   ("BLOB_SCHEDULE", spec config.BLOB_SCHEDULE),
   ("GAS_LIMIT_SCHEDULE", spec config.GAS_LIMIT_SCHEDULE),
-  ("CONFIRMATION_BYZANTINE_THRESHOLD", spec config.CONFIRMATION_BYZANTINE_THRESHOLD)]
+  ("CONFIRMATION_BYZANTINE_THRESHOLD", spec config.CONFIRMATION_BYZANTINE_THRESHOLD),
+  ("UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY",
+    spec config.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY),
+  ("AGGREGATION_CUTOFF_BPS", spec config.AGGREGATION_CUTOFF_BPS),
+  ("AGGREGATE_DUE_BPS_PQ", spec config.AGGREGATE_DUE_BPS_PQ),
+  ("AGGREGATOR_DELAY_BPS", spec config.AGGREGATOR_DELAY_BPS),
+  ("X_MAX_COMMITTEE_COUNT_PER_SLOT", spec config.X_MAX_COMMITTEE_COUNT_PER_SLOT),
+  ("X_COMMITTEE_COUNTS", spec config.X_COMMITTEE_COUNTS),
+  ("ATTESTATION_SUBNET_COUNT_PQ", spec config.ATTESTATION_SUBNET_COUNT_PQ),
+  ("SUBNETS_PER_NODE_PQ", spec config.SUBNETS_PER_NODE_PQ)]
 
 /-- The spec map of a configuration and a preset: each value under the name of the source. -/
 def specMap (config : Config) (preset : Preset) : List (String × Json) :=
@@ -301,9 +321,9 @@ def nextForkEntry (config : Config) (fork : Fork) : Option ForkVersions :=
       currentVersion := config.forkVersion next
       epoch }
 
-/-- The consensus forks before Heze, in order: those that have a next fork. -/
+/-- The consensus forks before PQ, in order: those that have a next fork. -/
 def forksWithNextFork : List Fork :=
-  [.phase0, .altair, .bellatrix, .shapella, .dencun, .pectra, .fusaka, .glamsterdam]
+  [.phase0, .altair, .bellatrix, .shapella, .dencun, .pectra, .fusaka, .glamsterdam, .hegota]
 
 /-- The fork schedule of a configuration, Phase 0 first. -/
 def forkSchedule (config : Config) : List ForkVersions :=
@@ -311,7 +331,7 @@ def forkSchedule (config : Config) : List ForkVersions :=
   --
   -- Phase 0 has the genesis version as both versions, and epoch 0.
   --
-  -- Each later consensus fork up to Heze follows, with the version before it and its fork epoch.
+  -- Each later consensus fork up to PQ follows, with the version before it and its fork epoch.
   --
   -- A fork at the farthest epoch, which is not yet scheduled, is listed too.
   { previousVersion := config.GENESIS_FORK_VERSION

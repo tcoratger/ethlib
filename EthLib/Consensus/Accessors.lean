@@ -91,6 +91,12 @@ inductive AccessorError where
       (justifiedRoot : Root)
   /-- From Gloas: an attestation for the block of its own slot has a nonzero index. -/
   | sameSlotIndexNotZero (index : CommitteeIndex)
+  /-- From PQ: the window of aggregation committees holds no committees for the slot. -/
+  | aggregationSlotOutOfRange (slot stateSlot : Slot)
+  /-- From PQ: the slot has no aggregation committee at the index.
+
+  It holds the index and the number of aggregation committees of the slot. -/
+  | aggregationIndexOutOfRange (index : CommitteeIndex) (count : Nat)
   deriving DecidableEq, Repr
 
 /-- Whether a validator is active in an epoch: from its activation epoch, before its exit epoch. -/
@@ -318,25 +324,52 @@ def getSeed (state : BeaconState preset fork) (epoch : Epoch) (domainType : Doma
   return Cryptography.Hash.Sha256.hash32
     ⟨domainType.toArray ++ (ByteOrder.toLE 8 epoch.toNat).toArray ++ mix.toArray⟩
 
-/-- The number of committees in each slot, for a number of active validators.
+/-- The number of committees in each slot of an epoch, for a number of active validators.
 
-It aims at a target size of committee, from one up to the most committees in a slot. -/
-def committeeCountOf (preset : Preset) (active : UInt64) : UInt64 :=
+Before PQ it aims at a target size of committee, from one up to the most committees in a slot.
+
+From PQ the configuration sets the most committees in a slot.
+
+A nonempty list of counts then replaces the rule, on test networks only.
+
+Each count holds for eight epochs in turn, from genesis.
+
+In a valid configuration each count is from one up to that limit.
+
+That limit is at most the number of committee bits.
+
+An invalid count is not repaired: a count of zero fails the committee lookup. -/
+def committeeCountOf (config : Config) (preset : Preset) (fork : Base.Fork) (epoch : Epoch)
+    (active : UInt64) : UInt64 :=
   -- Let `q = floor(floor(n / SLOTS_PER_EPOCH) / TARGET_COMMITTEE_SIZE)`, for `n` active validators.
-  --
-  -- The count is `max(1, min(MAX_COMMITTEES_PER_SLOT, q))`.
-  max 1 (min preset.MAX_COMMITTEES_PER_SLOT
-    (active / preset.SLOTS_PER_EPOCH / preset.TARGET_COMMITTEE_SIZE))
+  let q := active / preset.SLOTS_PER_EPOCH / preset.TARGET_COMMITTEE_SIZE
+  if .pq ≤ fork then
+    match config.X_COMMITTEE_COUNTS with
+    -- From PQ, with no list, the count is `max(1, min(X_MAX_COMMITTEE_COUNT_PER_SLOT, q))`.
+    | [] => max 1 (min config.X_MAX_COMMITTEE_COUNT_PER_SLOT q)
+    -- With a list of `L` counts, epoch `e` takes the count at `floor(e / 8) mod L`.
+    | first :: rest =>
+      (first :: rest)[(epoch / 8).toNat % (rest.length + 1)]'(Nat.mod_lt _ (Nat.succ_pos _))
+  -- Before PQ the count is `max(1, min(MAX_COMMITTEES_PER_SLOT, q))`.
+  else max 1 (min preset.MAX_COMMITTEES_PER_SLOT q)
 
-/-- The number of committees in each slot of an epoch. -/
-def getCommitteeCountPerSlot (state : BeaconState preset fork) (epoch : Epoch) : UInt64 :=
-  committeeCountOf preset (getActiveValidatorIndices state epoch).length.toUInt64
+/-- The number of committees in each slot of an epoch.
 
-/-- The committee count, or an error when an active position or the active count needs 65 bits. -/
-def getCommitteeCountPerSlotChecked (state : BeaconState preset fork) (epoch : Epoch) :
-    Except AccessorError UInt64 := do
+The count follows the rules of a fork, by default that of the state.
+
+The fork choice passes the current fork when it reads a state of an earlier fork. -/
+def getCommitteeCountPerSlot (config : Config) (state : BeaconState preset fork) (epoch : Epoch)
+    (rulesFork : Base.Fork := fork) : UInt64 :=
+  committeeCountOf config preset rulesFork epoch
+    (getActiveValidatorIndices state epoch).length.toUInt64
+
+/-- The committee count, or an error when an active position or the active count needs 65 bits.
+
+The count follows the rules of a fork, by default that of the state. -/
+def getCommitteeCountPerSlotChecked (config : Config) (state : BeaconState preset fork)
+    (epoch : Epoch) (rulesFork : Base.Fork := fork) : Except AccessorError UInt64 := do
   let active ← getActiveValidatorIndicesChecked state epoch
-  return committeeCountOf preset (← liftArith (ofNatChecked active.length))
+  return committeeCountOf config preset rulesFork epoch (← liftArith (ofNatChecked active.length))
 
 /-- The committee of a slot with a given index, cut from active validators in a shuffled order.
 
@@ -374,13 +407,17 @@ def attesterShuffle (state : BeaconState preset fork) (epoch : Epoch) :
 
 The committees of an epoch are numbered across its slots, in the order of the slots.
 
+Their count follows the rules of a fork, by default that of the state.
+
 It fails as the shuffle does, for more than `2^40` active validators. -/
-def getBeaconCommittee (state : BeaconState preset fork) (slot : Slot) (index : CommitteeIndex) :
+def getBeaconCommittee (config : Config) (state : BeaconState preset fork) (slot : Slot)
+    (index : CommitteeIndex) (rulesFork : Base.Fork := fork) :
     Except AccessorError (Array ValidatorIndex) := do
   -- The shuffle of the epoch of the slot, then the committee cut from it.
   let epoch := computeEpochAtSlot preset slot
   let (active, shuffled) ← attesterShuffle state epoch
-  beaconCommitteeOf preset slot index (getCommitteeCountPerSlot state epoch) active shuffled
+  beaconCommitteeOf preset slot index (getCommitteeCountPerSlot config state epoch rulesFork) active
+    shuffled
 
 /-- The members of the beacon committees of a slot, committee after committee.
 
@@ -398,11 +435,11 @@ def slotCommitteeMembersOf (preset : Preset) (slot : Slot) (perSlot : UInt64)
 /-- The members of the beacon committees of a slot, committee after committee.
 
 The committees share one shuffle of the active validators, computed once for the slot. -/
-def slotCommitteeMembers (state : BeaconState preset fork) (slot : Slot) :
+def slotCommitteeMembers (config : Config) (state : BeaconState preset fork) (slot : Slot) :
     Except AccessorError (Array ValidatorIndex) := do
   let epoch := computeEpochAtSlot preset slot
   let (active, shuffled) ← attesterShuffle state epoch
-  slotCommitteeMembersOf preset slot (getCommitteeCountPerSlot state epoch) active shuffled
+  slotCommitteeMembersOf preset slot (getCommitteeCountPerSlot config state epoch) active shuffled
 
 /-- The number of draws that read one hash: 16 from Electra, 32 before. -/
 def drawsPerHash (fork : Base.Fork) : Nat :=
@@ -601,6 +638,25 @@ def committeesAttestersOf (preset : Preset) (slot : Slot) (bits : Array Bool) (p
     return here ++ (← committeesAttestersOf preset slot bits perSlot active shuffled rest
       (offset + committee.size))
 
+/-- From PQ: the attesters of each committee in a list, one list per committee, in its order.
+
+The bits of the committees follow one another, from an offset.
+
+The committees are cut from the given active validators, shuffle and count of committees per slot.
+
+Each list keeps the order of its committee, with no sorting. -/
+def committeesAttesterGroupsOf (preset : Preset) (slot : Slot) (bits : Array Bool)
+    (perSlot : UInt64) (active : Array ValidatorIndex) (shuffled : Array UInt64) :
+    List CommitteeIndex → Nat → Except AccessorError (List (List ValidatorIndex))
+  | [], _ => .ok []
+  | index :: rest, offset => do
+    -- The attesters of each committee, its bits from the offset.
+    let committee ← beaconCommitteeOf preset slot index perSlot active shuffled
+    let here ← committeeAttesters bits offset committee
+    -- The offset then grows by the size of the committee.
+    return here :: (← committeesAttesterGroupsOf preset slot bits perSlot active shuffled rest
+      (offset + committee.size))
+
 /-- The validators that an attestation shows as signers, cut from a given shuffle, as a set.
 
 The committees are cut from the given active validators, shuffle and count of committees per slot.
@@ -629,9 +685,14 @@ The committees share one shuffle of the epoch of the slot, computed once.
 
 From Electra, an attestation that names no committee computes no shuffle.
 
+The committees come from the state, read at its own fork, which may differ.
+
+Their count follows the rules of the fork of the attestation, as the source counts them.
+
 [EIP-7549]: https://eips.ethereum.org/EIPS/eip-7549#consensus-layer
 -/
-def getAttestingIndices (state : BeaconState preset fork) (attestation : Attestation preset fork) :
+def getAttestingIndices (config : Config) {stateFork : Base.Fork}
+    (state : BeaconState preset stateFork) (attestation : Attestation preset fork) :
     Except AccessorError (List ValidatorIndex) :=
   -- The rule reads no committee for an empty list, so it reads no shuffle either.
   if ∃ electra : .pectra ≤ fork, getCommitteeIndices (attestation.committeeBits electra) = [] then
@@ -640,27 +701,36 @@ def getAttestingIndices (state : BeaconState preset fork) (attestation : Attesta
     let epoch := computeEpochAtSlot preset attestation.data.slot
     -- Each committee alone reads the shuffle before its cut, so reading it first changes no error.
     let (active, shuffled) ← attesterShuffle state epoch
-    attestingIndicesOf attestation (getCommitteeCountPerSlot state epoch) active shuffled
+    attestingIndicesOf attestation (getCommitteeCountPerSlot config state epoch fork) active
+      shuffled
 
 /-- An attestation with the given indices of its signers in place of its bits.
+
+Before PQ it keeps the signature of the attestation.
+
+From PQ it takes the given STARK proof of their signatures, which an attestation does not carry.
 
 The indices keep their given order.
 
 A list of indices past its limit is an error. -/
-def indexedAttestationOf (attestation : Attestation preset fork) (indices : List ValidatorIndex) :
+def indexedAttestationOf (attestation : Attestation preset fork) (indices : List ValidatorIndex)
+    (proof : Since .pq fork (AttestationProof preset)) :
     Except AccessorError (IndexedAttestation preset fork) := do
-  -- The indices, the data and the signature, with the indices within the limit.
+  -- The indices, the data, the signature and the proof, with the indices within the limit.
   if fits : indices.length ≤ maxAttesters preset fork then
     return ⟨.ofSszList ⟨indices.toArray, by simpa using fits⟩, attestation.data,
-      attestation.signature⟩
+      attestation.signature, proof⟩
   else throw (.tooManyAttesters indices.length (maxAttesters preset fork))
 
 /-- An attestation with the sorted indices of its signers in place of its bits.
 
+From PQ it takes the given STARK proof of their signatures.
+
 The list of indices has a limit, which a list of signers of one slot stays within. -/
-def getIndexedAttestation (state : BeaconState preset fork)
-    (attestation : Attestation preset fork) :
+def getIndexedAttestation (config : Config) {stateFork : Base.Fork}
+    (state : BeaconState preset stateFork) (attestation : Attestation preset fork)
+    (proof : Since .pq fork (AttestationProof preset)) :
     Except AccessorError (IndexedAttestation preset fork) := do
-  indexedAttestationOf attestation (← getAttestingIndices state attestation)
+  indexedAttestationOf attestation (← getAttestingIndices config state attestation) proof
 
 end EthLib.Consensus

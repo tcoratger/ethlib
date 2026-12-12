@@ -37,7 +37,8 @@ def consensus (fork : Fork) : Fork :=
   -- A fork of only the execution layer keeps the consensus fork before it.
   --
   -- So does a fork of only the blob schedule: BPO1 to BPO5 are Fusaka on the consensus layer.
-  if hegota ≤ fork then hegota
+  if pq ≤ fork then pq
+  else if hegota ≤ fork then hegota
   else if glamsterdam ≤ fork then glamsterdam
   else if fusaka ≤ fork then fusaka
   else if pectra ≤ fork then pectra
@@ -56,12 +57,27 @@ open Base
 
 namespace Config
 
+/-- The first epoch of each consensus fork in a configuration, and nothing for other forks. -/
+def activationEpoch (config : Config) : Fork → Option Epoch
+  | .phase0 => some 0
+  | .altair => some config.ALTAIR_FORK_EPOCH
+  | .bellatrix => some config.BELLATRIX_FORK_EPOCH
+  | .shapella => some config.CAPELLA_FORK_EPOCH
+  | .dencun => some config.DENEB_FORK_EPOCH
+  | .pectra => some config.ELECTRA_FORK_EPOCH
+  | .fusaka => some config.FULU_FORK_EPOCH
+  | .glamsterdam => some config.GLOAS_FORK_EPOCH
+  | .hegota => some config.HEZE_FORK_EPOCH
+  | .pq => some config.PQ_FORK_EPOCH
+  | _ => none
+
 /-- The fork of the consensus layer at an epoch.
 
 It is the latest consensus fork whose first epoch is at or before the epoch. -/
 def consensusForkAtEpoch (config : Config) (epoch : Epoch) : Fork :=
   -- From the latest fork down, the first whose fork epoch is at most the epoch.
-  if config.HEZE_FORK_EPOCH ≤ epoch then .hegota
+  if config.PQ_FORK_EPOCH ≤ epoch then .pq
+  else if config.HEZE_FORK_EPOCH ≤ epoch then .hegota
   else if config.GLOAS_FORK_EPOCH ≤ epoch then .glamsterdam
   else if config.FULU_FORK_EPOCH ≤ epoch then .fusaka
   else if config.ELECTRA_FORK_EPOCH ≤ epoch then .pectra
@@ -75,7 +91,7 @@ def consensusForkAtEpoch (config : Config) (epoch : Epoch) : Fork :=
 def forkVersion (config : Config) (fork : Fork) : Version :=
   -- A fork that changes only the execution layer, or only the blob schedule, keeps that version.
   --
-  -- The configuration lists the forks up to Heze, the last fork on the timeline.
+  -- The configuration lists the forks up to PQ, the last fork on the timeline.
   match fork.consensus with
   | .altair => config.ALTAIR_FORK_VERSION
   | .bellatrix => config.BELLATRIX_FORK_VERSION
@@ -85,6 +101,7 @@ def forkVersion (config : Config) (fork : Fork) : Version :=
   | .fusaka => config.FULU_FORK_VERSION
   | .glamsterdam => config.GLOAS_FORK_VERSION
   | .hegota => config.HEZE_FORK_VERSION
+  | .pq => config.PQ_FORK_VERSION
   -- Phase 0 has the genesis version.
   | _ => config.GENESIS_FORK_VERSION
 
@@ -104,7 +121,8 @@ def nextConsensusFork (config : Config) : Fork → Option (Fork × Epoch)
   | .pectra => some (.fusaka, config.FULU_FORK_EPOCH)
   | .fusaka => some (.glamsterdam, config.GLOAS_FORK_EPOCH)
   | .glamsterdam => some (.hegota, config.HEZE_FORK_EPOCH)
-  -- Heze has none yet.
+  | .hegota => some (.pq, config.PQ_FORK_EPOCH)
+  -- PQ has none yet.
   --
   -- A fork that is not a consensus fork has none: no state is of it, so nothing upgrades from it.
   --
@@ -181,6 +199,26 @@ def blobScheduleValid (preset : Preset) (config : Config) : Bool :=
       config.FULU_FORK_EPOCH ≤ entry.EPOCH &&
         -- Fulu: the limit of each entry is at most the number of blob commitments in a block.
         entry.MAX_BLOBS_PER_BLOCK ≤ preset.MAX_BLOB_COMMITMENTS_PER_BLOCK
+
+/-- From PQ: whether the committee counts of a configuration pass the checks made on reading it.
+
+The most committees in a slot is at most the number of committee bits of the preset.
+
+Each count of the rotation is a power of two, from one up to that most, and no count repeats.
+
+So a rotation that lists counts has a most of at least one, as an enabled rotation needs.
+
+With no counts, a most of zero passes, and from PQ still gives one committee in each slot.
+
+The checks on the genesis state of a rotation are not made here. -/
+def committeeCountsValid (preset : Preset) (config : Config) : Bool :=
+  -- The most committees in a slot fits the committee bits.
+  config.X_MAX_COMMITTEE_COUNT_PER_SLOT ≤ preset.MAX_COMMITTEES_PER_SLOT_PQ &&
+    -- No count repeats.
+    decide config.X_COMMITTEE_COUNTS.Nodup &&
+    config.X_COMMITTEE_COUNTS.all fun count =>
+      -- Each count `c` is from one up to the most, and `c & (c - 1) = 0`.
+      1 ≤ count && count ≤ config.X_MAX_COMMITTEE_COUNT_PER_SLOT && count &&& (count - 1) == 0
 
 /-- From Gloas: the gas limit that the schedule recommends at an epoch, if any.
 

@@ -19,6 +19,10 @@ A text that is no identifier gives its error body as the answer, with code 400.
 An answer is tagged, so an error body never reads as a found value.
 
 An identifier that names nothing in the store gives none.
+
+The answers that read a store take the checks of signatures as their first argument.
+
+Their C exports sit in the root of the exports that import leanVM, which check leanXMSS from PQ.
 -/
 
 public section
@@ -73,27 +77,28 @@ def withParsed {α : Type} (parsed : Except BeaconApi.ErrorMessage α)
   | .ok id => .found (answer id)
   | .error error => .refused error.code.toUInt32 error.message
 
-/-- What a state identifier names, as a read with no validator. -/
-def stateRead {preset : Preset} {fork : Fork} (config : Config) (store : Store preset fork)
-    (id : BeaconApi.StateId) : Option (ApiRead × BeaconState preset fork) :=
-  (BeaconApi.resolveStateId config store id).map fun (root, state) =>
-    (⟨root, state.slot, BeaconApi.isFinalizedRoot store root, none⟩, state)
+/-- What a state identifier names, as a read with no validator, and the state with its fork. -/
+def stateRead {preset : Preset} (fork : Fork) (config : Config) (store : Store preset)
+    (id : BeaconApi.StateId) : Option (ApiRead × ForkedBeaconState preset) :=
+  (BeaconApi.resolveStateId config fork store id).map fun (root, forked) =>
+    (⟨root, forked.state.slot, BeaconApi.isFinalizedRoot fork store root, none⟩, forked)
 
 /-- The answer to a query against a store. -/
-def answerQuery {preset : Preset} {fork : Fork} (config : Config) (store : Store preset fork) :
+def answerQuery {preset : Preset} (fork : Fork) (config : Config) (store : Store preset) :
     ApiQuery → ApiAnswer
   | .state text => withParsed (BeaconApi.parseStateId text) fun id =>
-    (stateRead config store id).map (·.1)
+    (stateRead fork config store id).map (·.1)
   | .block text => withParsed (BeaconApi.parseBlockId text) fun id =>
-    (BeaconApi.resolveBlockId config store id).bind fun root =>
+    (BeaconApi.resolveBlockId config fork store id).bind fun root =>
       store.blocks[root]?.map fun block =>
-        ⟨root, block.slot, BeaconApi.isFinalizedRoot store root, none⟩
+        ⟨root, block.slot, BeaconApi.isFinalizedRoot fork store root, none⟩
   | .validator stateText validatorText =>
     let ids := do
-      return (← BeaconApi.parseStateId stateText, ← BeaconApi.parseValidatorId validatorText)
+      return (← BeaconApi.parseStateId stateText, ← BeaconApi.parseValidatorId fork validatorText)
     withParsed ids fun (stateId, validatorId) =>
-      (stateRead config store stateId).bind fun (read, state) =>
-        (BeaconApi.resolveValidatorId state validatorId).map fun index =>
+      -- The validator is found in the state at its own fork.
+      (stateRead fork config store stateId).bind fun (read, forked) =>
+        (BeaconApi.resolveValidatorId forked.state validatorId).map fun index =>
           { read with index := some index }
 
 /-- The fork choice case that builds a store: the preset, the fork, the anchor and the steps.
@@ -109,37 +114,33 @@ abbrev StoreCaseArgs (α : Type) :=
 
 The configuration of the preset takes the given replacements, if any.
 
-A case with its own configuration passes it that way. -/
-def storeOfCaseWith (case : StoreCase) (replacements : Option PyValue) :
-    Result ((preset : Preset) × (fork : Fork) × Config × Store preset fork) := do
+A case with its own configuration passes it that way.
+
+The given checks of signatures run when the flag of the case asks for them. -/
+def storeOfCaseWith (checks : SignatureChecks) (case : StoreCase) (replacements : Option PyValue) :
+    Result ((preset : Preset) × Fork × Config × Store preset) := do
   let (name, fork, anchorState, anchorBlock, steps, verify) := case
   let preset ← presetOf name
-  let fork ← forkOf fork.toUTF8
+  let fork ← forkOf fork.toUTF8 .pq
   let config ← configWithValue name replacements
-  let checks := if verify then SignatureChecks.bls else SignatureChecks.acceptAll
+  let checks := if verify then checks else SignatureChecks.acceptAll
   let anchorState ← decodeInput (BeaconState preset fork) anchorState
   let anchorBlock ← decodeInput (BeaconBlock preset fork) anchorBlock
   let (store, _) ← replayForkChoice config checks anchorState anchorBlock steps
   return ⟨preset, fork, config, store⟩
 
-/-- The configuration and the store after the steps of a fork choice case. -/
-def storeOfCase (case : StoreCase) :
-    Result ((preset : Preset) × (fork : Fork) × Config × Store preset fork) :=
-  storeOfCaseWith case none
+/-- The configuration and the store after the steps of a fork choice case, with given checks. -/
+def storeOfCase (checks : SignatureChecks) (case : StoreCase) :
+    Result ((preset : Preset) × Fork × Config × Store preset) :=
+  storeOfCaseWith checks case none
 
 /-- The answer to each query, against the store after the steps of a fork choice case. -/
-def apiResolve (args : String × String × ByteArray × ByteArray × List ForkChoiceStep × Bool ×
+def apiResolve (checks : SignatureChecks)
+    (args : String × String × ByteArray × ByteArray × List ForkChoiceStep × Bool ×
     List ApiQuery) : Result (List ApiAnswer) := do
   let (name, fork, anchorState, anchorBlock, steps, verify, queries) := args
-  let ⟨_, _, config, store⟩ ← storeOfCase (name, fork, anchorState, anchorBlock, steps, verify)
-  return queries.map (answerQuery config store)
-
-/-- The answer to each query, against the store after the steps of a fork choice case.
-
-The arguments are the preset, the fork, the anchor state and the anchor block in SSZ, and the steps.
-
-Then come whether the signature checks run, and the queries. -/
-@[export eth_consensus_api_resolve]
-def apiResolveExport (args : PyValue) : Result PyValue := pyExport apiResolve args
+  let ⟨_, fork, config, store⟩ ←
+    storeOfCase checks (name, fork, anchorState, anchorBlock, steps, verify)
+  return queries.map (answerQuery fork config store)
 
 end EthLib.Consensus.Exports

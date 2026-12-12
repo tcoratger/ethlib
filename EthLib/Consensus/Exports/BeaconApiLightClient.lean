@@ -46,9 +46,12 @@ instance : ExportError BeaconApi.ChunkError where
 def apiLightClientBootstrapOf (args : StoreCaseArgs (Option PyValue × Root)) :
     Result PyValue := do
   let (name, fork, anchorState, anchorBlock, steps, verify, replacements, root) := args
-  let ⟨_, _, _, store⟩ ← storeOfCase (name, fork, anchorState, anchorBlock, steps, verify)
+  -- PQ removes the light client, so a case at PQ has no bootstrap.
+  let _ ← lightClientForkOf fork.toUTF8
+  let ⟨_, _, _, store⟩ ← storeOfCase .bls (name, fork, anchorState, anchorBlock, steps, verify)
   let config ← configWithValue name replacements
-  let envelope ← toResult none (BeaconApi.bootstrapResponse config store root)
+  -- The answer is versioned by the fork of the block, not by the fork of the case.
+  let envelope ← toResult none (BeaconApi.bootstrapAnswer config store root)
   return PyValue.ofJson envelope.toJson
 
 /-- The JSON response of the bootstrap endpoint, as a `dict`.
@@ -66,9 +69,13 @@ def apiLightClientBootstrapExport (args : PyValue) : Result PyValue :=
 def apiLightClientBootstrapSszOf (args : StoreCaseArgs (Option PyValue × Root)) :
     Result ByteArray := do
   let (name, fork, anchorState, anchorBlock, steps, verify, replacements, root) := args
-  let ⟨_, _, _, store⟩ ← storeOfCase (name, fork, anchorState, anchorBlock, steps, verify)
+  -- PQ removes the light client, so a case at PQ has no bootstrap.
+  let _ ← lightClientForkOf fork.toUTF8
+  let ⟨_, _, _, store⟩ ← storeOfCase .bls (name, fork, anchorState, anchorBlock, steps, verify)
   let config ← configWithValue name replacements
-  toResult none do BeaconApi.apiSszOr500 (← BeaconApi.bootstrapFor config store root)
+  -- The bootstrap is at the fork of the block, not at the fork of the case.
+  toResult none do
+    BeaconApi.apiSszOr500 (← BeaconApi.bootstrapAtBlockFork config store root).2
 
 /-- The SSZ body of the bootstrap answer, as `bytes`.
 
@@ -81,7 +88,7 @@ def apiLightClientBootstrapSszExport (args : PyValue) : Result PyValue :=
 def knownUpdates (preset : Preset) (known : List (UInt64 × String × ByteArray)) :
     Result (Std.TreeMap UInt64 (AnyLightClientUpdate preset)) :=
   known.foldlM (init := ∅) fun map (period, fork, data) => do
-    let fork ← forkOf fork.toUTF8
+    let fork ← lightClientForkOf fork.toUTF8
     return map.insert period ⟨fork, ← decodeInput (LightClientUpdate preset fork) data⟩
 
 /-- The arguments of an updates request: the configuration, the known updates and the range. -/

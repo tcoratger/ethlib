@@ -33,18 +33,23 @@ variable {preset : Preset} {fork : Fork}
 
 /-! ## Subcommittees -/
 
-/-- From Altair: the sync committee of a period, when the state holds it.
+/-- From Altair to Heze: the sync committee of a period, when the state holds it.
 
-A state holds the committee of the period of its epoch, and the committee of the next period. -/
+A state holds the committee of the period of its epoch, and the committee of the next period.
+
+From PQ a state holds no sync committee. -/
 def syncCommitteeOfPeriod (state : BeaconState preset fork) (altair : .altair ≤ fork)
     (period : UInt64) : Option (SyncCommittee preset) :=
-  -- Let `q` be the period of the current epoch.
-  let currentPeriod := computeSyncCommitteePeriod preset (getCurrentEpoch state)
-  -- The current committee in period `q`.
-  if period = currentPeriod then some (state.currentSyncCommittee altair).value
-  -- The next committee in period `q + 1`.
-  else if period.toNat = currentPeriod.toNat + 1 then some (state.nextSyncCommittee altair).value
-  -- The state holds no committee of any other period.
+  if early : fork < .pq then
+    -- Let `q` be the period of the current epoch.
+    let currentPeriod := computeSyncCommitteePeriod preset (getCurrentEpoch state)
+    -- The current committee in period `q`.
+    if period = currentPeriod then some (state.currentSyncCommittee ⟨altair, early⟩).value
+    -- The next committee in period `q + 1`.
+    else if period.toNat = currentPeriod.toNat + 1 then
+      some (state.nextSyncCommittee ⟨altair, early⟩).value
+    -- The state holds no committee of any other period.
+    else none
   else none
 
 /-- From Altair: the sync committee that signs in a slot, when the state holds it.
@@ -136,7 +141,7 @@ def isValidContributionSignature (config : Config) (checks : SignatureChecks)
 
 /-- From Altair: the checks of a sync committee message on a subnet, at a time in milliseconds. -/
 def validateSyncCommitteeMessage (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (altair : .altair ≤ fork) (message : SyncCommitteeMessage)
+    (store : Store preset) (altair : .altair ≤ fork) (message : SyncCommitteeMessage)
     (currentTimeMs subnetId : UInt64) : Except ForkChoiceError ValidationResult :=
   -- IGNORE when a valid message of the validator for the slot and the subnet was already seen.
   --
@@ -147,7 +152,7 @@ def validateSyncCommitteeMessage (config : Config) (checks : SignatureChecks) (s
   let current ← store.isCurrentSlot config message.slot currentTimeMs
   (ignoreUnless current "message is not for the current slot").andThenM fun _ => do
   -- The checks that follow read the state after the head.
-  let state ← store.headState config
+  let state ← store.headState config fork checks
   -- REJECT unless the validator index names a validator of that state.
   match state.validators.data[message.validatorIndex.toNat]? with
   | none => return .reject "validator index out of range"
@@ -176,7 +181,7 @@ def Seen.recordSyncCommitteeMessage (seen : Seen) (message : SyncCommitteeMessag
 
 /-- From Altair: the checks of a signed contribution on its topic, at a time in milliseconds. -/
 def validateContributionAndProof (config : Config) (checks : SignatureChecks) (seen : Seen)
-    (store : Store preset fork) (altair : .altair ≤ fork)
+    (store : Store preset) (altair : .altair ≤ fork)
     (signed : SignedContributionAndProof preset) (currentTimeMs : UInt64) :
     Except ForkChoiceError ValidationResult :=
   let proof := signed.message
@@ -204,7 +209,7 @@ def validateContributionAndProof (config : Config) (checks : SignatureChecks) (s
   (rejectUnless (isSyncCommitteeAggregator preset proof.selectionProof)
     "validator is not selected as aggregator").andThenM fun _ => do
   -- The checks that follow read the state after the head.
-  let state ← store.headState config
+  let state ← store.headState config fork checks
   -- REJECT unless the aggregator index names a validator of that state.
   match state.validators.data[proof.aggregatorIndex.toNat]? with
   | none => return .reject "aggregator index out of range"

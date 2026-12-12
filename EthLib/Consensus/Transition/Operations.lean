@@ -4,6 +4,7 @@ public import EthLib.Consensus.Participation
 public import EthLib.Consensus.PayloadTimeliness
 public import EthLib.Consensus.Transition.Block
 public import EthLib.Consensus.Transition.BuilderRequests
+public import EthLib.Consensus.Transition.Preregistrations
 public import EthLib.Consensus.Transition.Requests
 public import EthLib.Consensus.Transition.Withdrawals
 public import EthLib.Serialization.Ssz.Merkle.Branch
@@ -44,7 +45,7 @@ Where a later fork changes a rule, the step fails as not yet specified there.
 
 namespace EthLib.Consensus
 
-open Base Uint64 Cryptography.Bls Serialization.Ssz Serialization.Ssz.SszType
+open Base Uint64 Cryptography.Bls Serialization.Ssz Serialization.Ssz.SszType Cryptography.Xmss
 
 variable {preset : Preset} {fork : Base.Fork}
 
@@ -162,19 +163,23 @@ The bits must reach past each committee, else the attestation is invalid.
 
 The committees share one shuffle of the active validators, computed once for the list.
 
-A list that names no committee computes no shuffle. -/
-def attestationCommitteesSize (state : BeaconState preset fork) (data : AttestationData)
-    (bits : Array Bool) : List CommitteeIndex → Nat → Except TransitionError Nat
+A list that names no committee computes no shuffle.
+
+Their count follows the rules of a fork, by default that of the state. -/
+def attestationCommitteesSize (config : Config) (state : BeaconState preset fork)
+    (data : AttestationData) (bits : Array Bool) (rulesFork : Base.Fork := fork) :
+    List CommitteeIndex → Nat → Except TransitionError Nat
   | [], offset => pure offset
   | index :: rest, offset => do
-    let count ← liftAccessor (getCommitteeCountPerSlotChecked state data.target.epoch)
+    let count ←
+      liftAccessor (getCommitteeCountPerSlotChecked config state data.target.epoch rulesFork)
     -- A first index out of range fails here, before the shuffle is computed.
     ensure (index < count) (.committeeIndexOutOfRange index count)
     let epoch := computeEpochAtSlot preset data.slot
     let (active, shuffled) ← liftAccessor (attesterShuffle state epoch)
     -- The walk checks the first index again, and that check never fails.
-    attestationCommitteesSizeOf preset data.slot bits count (getCommitteeCountPerSlot state epoch)
-      active shuffled (index :: rest) offset
+    attestationCommitteesSizeOf preset data.slot bits count
+      (getCommitteeCountPerSlot config state epoch rulesFork) active shuffled (index :: rest) offset
 
 /-- The check that an attestation has one bit for each member of its committees.
 
@@ -182,11 +187,16 @@ From Electra its committee bits name the committees, as [EIP-7549] specifies.
 
 From Gloas its index is its vote on the payload, as [EIP-7732] specifies.
 
+The committees come from the state, read at its own fork, which may differ.
+
+Their count follows the rules of the fork of the attestation, as the source counts them.
+
 [EIP-7549]: https://eips.ethereum.org/EIPS/eip-7549#consensus-layer
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#state-transition
 -/
-def checkAttestationCommittees (state : BeaconState preset fork)
-    (attestation : Attestation preset fork) : Except TransitionError Unit := do
+def checkAttestationCommittees (config : Config) {stateFork : Base.Fork}
+    (state : BeaconState preset stateFork) (attestation : Attestation preset fork) :
+    Except TransitionError Unit := do
   let data := attestation.data
   let bits := attestation.aggregationBits.bits
   if electra : .pectra ≤ fork then
@@ -195,16 +205,17 @@ def checkAttestationCommittees (state : BeaconState preset fork)
     -- In Electra and Fulu the index is 0, as EIP-7549 specifies.
     else ensure (data.index = 0) (.attestationIndexNotZero data.index)
     -- The committees that the committee bits name, in increasing order, each with an attester.
-    let size ← attestationCommitteesSize state data bits
+    let size ← attestationCommitteesSize config state data bits fork
       (getCommitteeIndices (attestation.committeeBits electra)) 0
     -- The aggregation bits number the members of those committees together.
     ensure (bits.size = size) (.aggregationBitsLength bits.size size)
   else
     -- Before Electra the index names one committee of the slot.
-    let count ← liftAccessor (getCommitteeCountPerSlotChecked state data.target.epoch)
+    let count ←
+      liftAccessor (getCommitteeCountPerSlotChecked config state data.target.epoch fork)
     ensure (data.index < count) (.committeeIndexOutOfRange data.index count)
     -- The aggregation bits number its members.
-    let committee ← liftAccessor (getBeaconCommittee state data.slot data.index)
+    let committee ← liftAccessor (getBeaconCommittee config state data.slot data.index fork)
     ensure (bits.size = committee.size) (.aggregationBitsLength bits.size committee.size)
 
 /-- From Gloas: the position of the pending payment of the block at a slot.
@@ -272,14 +283,14 @@ def processAttestationAltair (config : Config) (checks : SignatureChecks)
     -- It is the epoch of the slot of the attestation.
     ensure (data.target.epoch = computeEpochAtSlot preset data.slot)
       (.attestationTargetNotSlotEpoch data.target.epoch (computeEpochAtSlot preset data.slot))
-    -- The attestation is included at least `MIN_ATTESTATION_INCLUSION_DELAY` slots after its slot.
+    -- The attestation is included at least the least delay of the fork after its slot.
     let earliest ←
-      liftAccessor (liftArith (addChecked data.slot preset.MIN_ATTESTATION_INCLUSION_DELAY))
+      liftAccessor (liftArith (addChecked data.slot (minAttestationInclusionDelay preset fork)))
     ensure (earliest ≤ state.slot) (.attestationTooEarly data.slot state.slot)
     -- Before Deneb, at most one epoch after it.
     checkInclusionDeadline state data.slot
     -- It has one bit for each member of its committees.
-    checkAttestationCommittees state attestation
+    checkAttestationCommittees config state attestation
     -- The flags that its source, target and head earn at its inclusion delay.
     --
     -- From Gloas the head flag also needs the payload vote to match at the parent slot.
@@ -287,17 +298,21 @@ def processAttestationAltair (config : Config) (checks : SignatureChecks)
     -- A source that is not the justified checkpoint is an error here.
     let earned ← liftAccessor
       (getAttestationParticipationFlagIndices state data (state.slot - data.slot) parentSlot)
-    -- Its signature is the aggregate signature of its attesters.
-    let indexed ← liftAccessor (getIndexedAttestation state attestation)
-    let valid ← isValidIndexedAttestation config checks state indexed
-    ensure (valid = true) (.invalidAttestation data.slot indexed.attestingIndices.data.size)
+    -- Before PQ its signature is the aggregate signature of its attesters.
+    --
+    -- From PQ it carries none, and the proof of the block shows the signatures of its attesters.
+    if before : fork < .pq then
+      let indexed ←
+        liftAccessor (getIndexedAttestation config state attestation (.absent before))
+      let valid ← isValidIndexedAttestation config checks state indexed
+      ensure (valid = true) (.invalidAttestation data.slot indexed.attestingIndices.data.size)
     -- The flags of the epoch of the target.
     let current := data.target.epoch == currentEpoch
     let participation := if current then state.currentEpochParticipation altair
       else state.previousEpochParticipation altair
     -- Each attester gets the flags it earned, and the numerator `n` sums the rewards of new flags.
     let total ← liftAccessor (getTotalActiveBalance state)
-    let attesters ← liftAccessor (getAttestingIndices state attestation)
+    let attesters ← liftAccessor (getAttestingIndices config state attestation)
     let (updated, numerator) ←
       attesters.foldlM (addAttesterFlags state total earned) (participation, 0)
     let state := setEpochParticipation state current updated
@@ -341,9 +356,9 @@ def processAttestation (config : Config) (checks : SignatureChecks)
     let latest ← liftAccessor (liftArith (addChecked data.slot preset.SLOTS_PER_EPOCH))
     ensure (state.slot ≤ latest) (.attestationTooLate data.slot state.slot)
     -- The index names a committee of the slot, and the bits number its members.
-    let count ← liftAccessor (getCommitteeCountPerSlotChecked state data.target.epoch)
+    let count ← liftAccessor (getCommitteeCountPerSlotChecked config state data.target.epoch)
     ensure (data.index < count) (.committeeIndexOutOfRange data.index count)
-    let committee ← liftAccessor (getBeaconCommittee state data.slot data.index)
+    let committee ← liftAccessor (getBeaconCommittee config state data.slot data.index)
     let bits := attestation.aggregationBits.bits
     ensure (bits.size = committee.size) (.aggregationBitsLength bits.size committee.size)
     -- The pending attestation keeps its bits, its data, its inclusion delay and the proposer.
@@ -360,28 +375,58 @@ def processAttestation (config : Config) (checks : SignatureChecks)
     -- It joins the pending attestations of the target epoch.
     let updated ← recordPendingAttestation state before current pending
     -- Its signature is then the aggregate signature of the members whose bit is set.
-    let indexed ← liftAccessor (getIndexedAttestation updated attestation)
+    let indexed ← liftAccessor
+      (getIndexedAttestation config updated attestation (.absent (Nat.lt_trans before (by decide))))
     let valid ← isValidIndexedAttestation config checks updated indexed
     ensure (valid = true) (.invalidAttestation data.slot indexed.attestingIndices.data.size)
     return updated
 
 /-! ## Deposits -/
 
+/-- From PQ: the VRF root and the exit and withdrawable epochs of the validator a deposit creates.
+
+Before PQ the root is not read, and both epochs are `FAR_FUTURE_EPOCH`.
+
+The exit comes no later than the withdrawal. -/
+structure DepositExtras where
+  /-- From PQ: the VRF root of the validator. -/
+  vrfRoot : Cryptography.Vrf.VRFRoot
+  /-- The exit epoch of the validator. -/
+  exitEpoch : Epoch
+  /-- The withdrawable epoch of the validator. -/
+  withdrawableEpoch : Epoch
+  /-- The exit comes no later than the withdrawal. -/
+  ordered : exitEpoch ≤ withdrawableEpoch
+
+/-- The extras of a validator that neither exits nor withdraws, with a zero VRF root. -/
+def DepositExtras.none : DepositExtras :=
+  ⟨Validator.zeroVrfRoot, FAR_FUTURE_EPOCH, FAR_FUTURE_EPOCH, UInt64.le_refl _⟩
+
 /-- The validator that a deposit creates.
 
 From Electra the largest effective balance depends on its credentials, as [EIP-7251] specifies.
 
+From PQ the key is the request form of the leanXMSS key, and the extras give the VRF root.
+
 [EIP-7251]: https://eips.ethereum.org/EIPS/eip-7251#consensus-layer-1
 -/
 def getValidatorFromDeposit (preset : Preset) (fork : Base.Fork) (pubkey : BLSPubkey)
-    (withdrawalCredentials : Bytes32) (amount : Gwei) : Validator :=
+    (withdrawalCredentials : Bytes32) (amount : Gwei) (extras : DepositExtras := .none) :
+    Validator :=
   -- It is not slashed.
   --
-  -- Its eligibility, activation, exit and withdrawable epochs are `FAR_FUTURE_EPOCH`.
+  -- Its eligibility and activation epochs are `FAR_FUTURE_EPOCH`, and the extras give the others.
+  --
+  -- From PQ its key is the request form of the leanXMSS key that the deposit names.
   let validator : Validator :=
-    { pubkey, withdrawalCredentials, effectiveBalance := 0, slashed := false
+    { pubkey := depositRegistryKey fork pubkey, withdrawalCredentials, effectiveBalance := 0
+      slashed := false
       activationEligibilityEpoch := FAR_FUTURE_EPOCH, activationEpoch := FAR_FUTURE_EPOCH
-      exitEpoch := FAR_FUTURE_EPOCH, withdrawableEpoch := FAR_FUTURE_EPOCH }
+      exitEpoch := extras.exitEpoch, withdrawableEpoch := extras.withdrawableEpoch
+      -- Before PQ the PQ fields are zero; from PQ the key field carries the leanXMSS key.
+      xmssPubkey :=
+        if .pq ≤ fork then computeDepositPubkey pubkey.bytes else Validator.zeroXmssPubkey
+      vrfRoot := if .pq ≤ fork then extras.vrfRoot else Validator.zeroVrfRoot }
   -- Its effective balance is `min(a - a mod EFFECTIVE_BALANCE_INCREMENT, M)`.
   --
   -- Here `a` is the amount and `M` the largest effective balance.
@@ -393,13 +438,13 @@ def getValidatorFromDeposit (preset : Preset) (fork : Base.Fork) (pubkey : BLSPu
 
 A list at its limit is an error, and so is a registry of `2^64` validators or more. -/
 def addValidatorToRegistryAltair (state : BeaconState preset fork) (altair : .altair ≤ fork)
-    (pubkey : BLSPubkey) (withdrawalCredentials : Bytes32) (amount : Gwei) :
-    Except TransitionError (BeaconState preset fork) :=
+    (pubkey : BLSPubkey) (withdrawalCredentials : Bytes32) (amount : Gwei)
+    (extras : DepositExtras := .none) : Except TransitionError (BeaconState preset fork) :=
   liftAccessor do
     -- The index is the size of the registry.
     let index ← getIndexForNewValidator state
     -- The validator and its balance go at that index.
-    let validator := getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount
+    let validator := getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount extras
     let validators ← setOrAppendRooted state.validators index validator
     let balances ← setOrAppendList state.balances index amount
     -- It has no participation flag in either epoch, and an inactivity score of 0.
@@ -416,11 +461,11 @@ def addValidatorToRegistryAltair (state : BeaconState preset fork) (altair : .al
 
 A registry at its limit is an error. -/
 def addValidatorToRegistry (state : BeaconState preset fork) (pubkey : BLSPubkey)
-    (withdrawalCredentials : Bytes32) (amount : Gwei) :
+    (withdrawalCredentials : Bytes32) (amount : Gwei) (extras : DepositExtras := .none) :
     Except TransitionError (BeaconState preset fork) :=
   -- From Altair a new validator also gets participation flags and an inactivity score.
   if altair : .altair ≤ fork then
-    addValidatorToRegistryAltair state altair pubkey withdrawalCredentials amount
+    addValidatorToRegistryAltair state altair pubkey withdrawalCredentials amount extras
   -- Before Altair the validator and its balance are appended.
   else
     if fits : state.validators.data.size < preset.VALIDATOR_REGISTRY_LIMIT.toNat ∧
@@ -428,11 +473,49 @@ def addValidatorToRegistry (state : BeaconState preset fork) (pubkey : BLSPubkey
       .ok { state with
         validators :=
           state.validators.push
-            (getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount)
+            (getValidatorFromDeposit preset fork pubkey withdrawalCredentials amount extras)
             (withinBound_forkLimit_none fun _ => fits.1)
         balances := ⟨state.balances.data.push amount,
           withinBound_forkLimit_none fun _ => by simp only [Array.size_push]; omega⟩ }
     else .error (.registryFull preset.VALIDATOR_REGISTRY_LIMIT.toNat)
+
+/-- From PQ: whether a deposit is accepted without a signature check, since it carries none. -/
+def depositSignatureAccepted (config : Config) (checks : SignatureChecks) (fork : Base.Fork)
+    (deposit : PendingDeposit) : Except TransitionError Bool :=
+  -- Before PQ the deposit carries the signature of its key.
+  if .pq ≤ fork then pure true
+  else isValidDepositSignature config checks deposit.pubkey deposit.withdrawalCredentials
+    deposit.amount deposit.signature
+
+/-- The extras of the validator that a deposit creates.
+
+From PQ they hold its VRF root.
+
+For a legacy deposit they hold an exit now and a withdrawal after the least delay, without churn.
+
+A withdrawable epoch past `2^64` never occurs, since the deposit checks it first. -/
+def depositExtras (config : Config) (state : BeaconState preset fork) (deposit : PendingDeposit) :
+    DepositExtras :=
+  if .pq ≤ fork then
+    let vrfRoot := computeDepositVrfRoot deposit.pubkey.bytes deposit.signature
+    -- The exit is the current epoch `e`, and the withdrawal `e + D` for the least delay `D`.
+    let epoch := getCurrentEpoch state
+    let delay := config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY
+    if legacy : isLegacyPubkey deposit.pubkey.bytes = true ∧
+        epoch.toNat + delay.toNat < 2 ^ 64 then
+      ⟨vrfRoot, epoch, epoch + delay, by
+        rw [UInt64.le_iff_toNat_le, UInt64.toNat_add, Nat.mod_eq_of_lt legacy.2]
+        omega⟩
+    else { DepositExtras.none with vrfRoot }
+  else .none
+
+/-- From PQ: the check that the withdrawable epoch of a legacy deposit's validator fits 64 bits. -/
+def checkDepositExtras (config : Config) (state : BeaconState preset fork)
+    (deposit : PendingDeposit) : Except TransitionError Unit :=
+  if .pq ≤ fork ∧ isLegacyPubkey deposit.pubkey.bytes = true then
+    discard <| liftAccessor (liftArith
+      (addChecked (getCurrentEpoch state) config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY))
+  else pure ()
 
 /-- The state after a deposit is credited.
 
@@ -444,13 +527,18 @@ From Heze a deposit to a new key with BLS withdrawal credentials changes nothing
 
 It is not refunded, as [EIP-8365] specifies.
 
-[EIP-8365]: https://eips.ethereum.org/EIPS/eip-8365#deposit-processing
+From PQ a deposit names a leanXMSS key and carries no signature, as [EIP-8530] specifies.
+
+[EIP-8365]: https://github.com/ethereum/EIPs/blob/718595d75a86eafcf6f005c2b79e23ef941381e5/EIPS/eip-8365.md#deposit-processing
+[EIP-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#execution-requests
 -/
 def applyPendingDeposit (config : Config) (checks : SignatureChecks)
     (state : BeaconState preset fork) (deposit : PendingDeposit) :
     Except TransitionError (BeaconState preset fork) :=
-  -- The first validator with the key, if any.
-  match state.validators.data.findIdx? (·.pubkey == deposit.pubkey) with
+  -- The first validator with the key in the form of the registry, if any.
+  --
+  -- From PQ a legacy BLS key names the leanXMSS key derived from it.
+  match state.validators.data.findIdx? (·.pubkey == depositRegistryKey fork deposit.pubkey) with
   | none =>
     -- From Heze a new key with BLS withdrawal credentials changes nothing, as EIP-8365 specifies.
     if .hegota ≤ fork ∧ deposit.withdrawalCredentials[0] = BLS_WITHDRAWAL_PREFIX[0] then
@@ -458,14 +546,19 @@ def applyPendingDeposit (config : Config) (checks : SignatureChecks)
     else do
       -- A new key gets a new validator if the deposit carries its signature.
       --
-      -- An invalid signature changes nothing.
-      if ← isValidDepositSignature config checks deposit.pubkey deposit.withdrawalCredentials
-          deposit.amount deposit.signature then
+      -- An invalid signature changes nothing; from PQ no signature is checked.
+      if ← depositSignatureAccepted config checks fork deposit then
+        -- From PQ the new validator takes its VRF root, and a legacy one exits at once.
+        checkDepositExtras config state deposit
         addValidatorToRegistry state deposit.pubkey deposit.withdrawalCredentials deposit.amount
+          (depositExtras config state deposit)
       else return state
   -- A known key adds the amount to the balance of that validator.
+  --
+  -- From PQ a legacy deposit tops up the validator of its derived key, whatever its credentials.
   | some position => liftAccessor do
-    increaseBalance state (← liftArith (ofNatChecked position)) deposit.amount
+    let index ← liftArith (ofNatChecked position)
+    increaseBalance state index deposit.amount
 
 /-- From Electra: the state after the deposit of an amount to a key, as [EIP-7251] specifies.
 
@@ -477,7 +570,7 @@ def applyDepositElectra (config : Config) (checks : SignatureChecks)
     Except TransitionError (BeaconState preset fork) := do
   -- The pending deposit has the genesis slot, which tells it apart from a request.
   let deposit : PendingDeposit := ⟨pubkey, withdrawalCredentials, amount, signature, GENESIS_SLOT⟩
-  match state.validators.data.findIdx? (·.pubkey == pubkey) with
+  match state.validators.data.findIdx? (·.pubkey == depositRegistryKey fork pubkey) with
   | none =>
     -- A new key with a valid signature gets a new validator with a balance of 0.
     if ← isValidDepositSignature config checks pubkey withdrawalCredentials amount signature then
@@ -539,7 +632,10 @@ def recordDepositRequestsStart (state : BeaconState preset fork) (index : UInt64
 
 /-- From Electra: the state after a deposit that the execution layer requests, as [EIP-6110] adds.
 
+From PQ the deposit first meets the preregistration of its key, as [EIP-8205] adds.
+
 [EIP-6110]: https://eips.ethereum.org/EIPS/eip-6110#consensus-layer
+[EIP-8205]: https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md#consensus-layer
 -/
 def processDepositRequest (state : BeaconState preset fork) (electra : .pectra ≤ fork)
     (request : DepositRequest) : Except TransitionError (BeaconState preset fork) :=
@@ -547,9 +643,16 @@ def processDepositRequest (state : BeaconState preset fork) (electra : .pectra �
   --
   -- From Fulu nothing is recorded.
   let state := recordDepositRequestsStart state request.index
-  -- The deposit joins the pending deposits, at the current slot.
-  liftAccessor (addPendingDeposit state electra
-    ⟨request.pubkey, request.withdrawalCredentials, request.amount, request.signature, state.slot⟩)
+  -- From PQ a preregistration of the key binds its credentials and VRF root.
+  --
+  -- A request that does not match changes nothing, and else it uses the preregistration up.
+  match usePreregistration state request with
+  | none => return state
+  | some state =>
+    -- The deposit joins the pending deposits, at the current slot.
+    liftAccessor (addPendingDeposit state electra
+      ⟨request.pubkey, request.withdrawalCredentials, request.amount, request.signature,
+        state.slot⟩)
 
 /-! ## Voluntary exits -/
 
@@ -658,17 +761,44 @@ def processExecutionRequests (config : Config) (state : BeaconState preset fork)
   let state ← requests.withdrawals.data.foldlM (processWithdrawalRequest config · electra.1 ·) state
   requests.consolidations.data.foldlM (processConsolidationRequest config · electra.1 ·) state
 
-/-- From Capella: the state after the changes of BLS credentials of a block.
+/-- From Capella to Heze: the state after the changes of BLS credentials of a block.
 
-Before Capella the state stays the same. -/
+At the other forks the block holds none, and the state stays the same. -/
 def processBlsToExecutionChanges (config : Config) (checks : SignatureChecks)
     (state : BeaconState preset fork) (body : BeaconBlockBody preset fork) :
     Except TransitionError (BeaconState preset fork) :=
-  -- From Capella each change of the block, in order.
-  if capella : .shapella ≤ fork then
-    (body.blsToExecutionChanges capella).data.foldlM (processBlsToExecutionChange config checks)
-      state
-  else pure state
+  -- Each change of the block, in order.
+  body.credentialChanges.foldlM (processBlsToExecutionChange config checks) state
+
+/-- From PQ: the statements of the attestations of a block, one after another, in its order. -/
+def getBlockStatements (config : Config) (state : BeaconState preset fork)
+    (body : BeaconBlockBody preset fork) (pq : .pq ≤ fork) :
+    Except TransitionError (Array XMSSAggregateStatement) :=
+  -- The statements of each attestation, in order.
+  body.attestations.data.foldlM (init := #[]) fun statements attestation =>
+    return statements ++ (← getAttestationStatements config state pq attestation)
+
+/-- From PQ: the check of the proof of a block, over the signatures of all its attestations.
+
+The statements of the attestations follow one another, in the order of the block.
+
+A block without attestations carries the empty proof, since a STARK cannot prove an empty set.
+
+[EIP-8530][eip-8530] describes the proof of a block.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#attestation-proofs
+-/
+def processStark (config : Config) (checks : SignatureChecks) (state : BeaconState preset fork)
+    (body : BeaconBlockBody preset fork) (pq : .pq ≤ fork) : Except TransitionError Unit :=
+  -- Without attestations the proof is empty, and no check of a proof runs.
+  if body.attestations.data.size = 0 then
+    ensure ((body.proof pq).data.size = 0) (.invalidStarkProof 0)
+  else do
+    -- The statements of the attestations of the block.
+    let statements ← getBlockStatements config state body pq
+    -- The proof of the block proves them all.
+    ensure (checks.xmss.verifyAggregates statements ⟨(body.proof pq).data⟩ = true)
+      (.invalidStarkProof statements.size)
 
 /-- From Gloas: the state after the operations of a block.
 
@@ -684,17 +814,20 @@ def processOperationsGloas (config : Config) (checks : SignatureChecks)
     (state : BeaconState preset fork) (body : BeaconBlockBody preset fork)
     (gloas : .glamsterdam ≤ fork) (parentSlot : Slot) :
     Except TransitionError (BeaconState preset fork) := do
-  have capella : .shapella ≤ fork := Nat.le_trans (by decide) gloas
-  let changes := (body.blsToExecutionChanges capella).data
-  let payloadAttestations := (body.payloadAttestations gloas).data
+  -- From PQ the block holds no voluntary exit, no change of credentials and no payload vote.
+  --
+  -- Their steps then have nothing to run.
+  let payloadAttestations := body.payloadVotes
   -- The proposer slashings, the attester slashings, then the attestations.
   let state ← body.proposerSlashings.data.foldlM (processProposerSlashing config checks) state
   let state ← body.attesterSlashings.data.foldlM (processAttesterSlashing config checks) state
   -- The attestations read the slot of the parent block, for their payload vote.
   let state ← body.attestations.data.foldlM (processAttestation config checks · parentSlot ·) state
+  -- From PQ the proof of the block shows the signatures of all its attestations.
+  if pq : .pq ≤ fork then processStark config checks state body pq
   -- The voluntary exits and the changes of credentials follow, and the payload attestations last.
-  let state ← body.voluntaryExits.data.foldlM (processVoluntaryExit config checks) state
-  let state ← changes.foldlM (processBlsToExecutionChange config checks) state
+  let state ← body.exits.foldlM (processVoluntaryExit config checks) state
+  let state ← processBlsToExecutionChanges config checks state body
   payloadAttestations.foldlM (processPayloadAttestation config checks · gloas ·) state
 
 /-- The state after the operations of a block. -/
@@ -716,7 +849,7 @@ def processOperations (config : Config) (checks : SignatureChecks)
     let state ←
       body.attestations.data.foldlM (processAttestation config checks · parentSlot ·) state
     let state ← deposits.foldlM (processDeposit config checks before) state
-    let state ← body.voluntaryExits.data.foldlM (processVoluntaryExit config checks) state
+    let state ← body.exits.foldlM (processVoluntaryExit config checks) state
     -- From Capella the changes of BLS credentials follow.
     let state ← processBlsToExecutionChanges config checks state body
     -- From Electra the requests of the execution layer run last.

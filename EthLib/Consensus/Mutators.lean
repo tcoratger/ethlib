@@ -158,6 +158,29 @@ def exitEpochAndUpdateChurnAtFork (config : Config) (state : BeaconState preset 
   -- Before Electra the queue counts validators, and the state stays the same.
   else return (state, ← exitQueueEpoch config state)
 
+/-- A list without its first element that passes a test, whose place takes the last element.
+
+A list in which no element passes stays the same.
+
+So one removal writes two places of the list, whatever its length. -/
+def swapRemoveFirst {α : Type} (xs : Array α) (test : α → Bool) : Array α :=
+  match xs.findFinIdx? test with
+  -- The last element moves to the found place, then the last place goes.
+  | some found => (xs.set found (xs[xs.size - 1]'(by have := found.isLt; omega))).pop
+  | none => xs
+
+/-- From Heze: the state without the PQ registration of a validator, if it has one.
+
+The last registration takes its place.
+
+Before Heze the state has no registrations, and nothing changes. -/
+abbrev removeValidatorPqRegistration (state : BeaconState preset fork)
+    (index : ValidatorIndex) :
+    BeaconState preset fork :=
+  { state with
+    validatorPqRegistrations := fun heze =>
+      ⟨swapRemoveFirst (state.validatorPqRegistrations heze).data (·.validatorIndex == index)⟩ }
+
 /-- The state in which a validator starts to exit, unless it has already started. -/
 def initiateValidatorExit (config : Config) (state : BeaconState preset fork)
     (index : ValidatorIndex) : Except AccessorError (BeaconState preset fork) := do
@@ -165,6 +188,10 @@ def initiateValidatorExit (config : Config) (state : BeaconState preset fork)
   -- An exit epoch other than `FAR_FUTURE_EPOCH` means it has started, and nothing changes.
   if validator.exitEpoch != FAR_FUTURE_EPOCH then return state
   else
+    -- From Heze its PQ registration goes.
+    --
+    -- The rule removes it last, but no later step reads or writes the registrations.
+    let state := removeValidatorPqRegistration state index
     -- It leaves at the epoch of the exit queue for its effective balance.
     let (state, exitEpoch) ← exitEpochAndUpdateChurnAtFork config state validator.effectiveBalance
     -- It may withdraw `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` epochs after that.
@@ -191,6 +218,11 @@ def addPendingDeposit (state : BeaconState preset fork) (electra : .pectra ≤ f
   let pending ← appendWithinLimit (state.pendingDeposits electra) deposit
   return { state with pendingDeposits := fun _ => pending }
 
+/-- The signature field of a deposit that the chain makes: the point at infinity, and zero from PQ.
+-/
+def internalDepositSignature (fork : Base.Fork) : Cryptography.Bls.BLSSignature :=
+  if .pq ≤ fork then Vector.replicate 96 0 else Cryptography.Bls.Signatures.G2_POINT_AT_INFINITY
+
 /-- From Electra: the state in which the excess balance of a validator waits as a pending deposit.
 
 The genesis slot of the deposit tells it apart from a deposit that comes as a request. -/
@@ -202,10 +234,11 @@ def queueExcessActiveBalance (state : BeaconState preset fork) (electra : .pectr
     -- The deposit of `b - MIN_ACTIVATION_BALANCE`, with the key and credentials of the validator.
     --
     -- It carries the signature of the point at infinity and the slot `GENESIS_SLOT`.
+    --
+    -- From PQ the key is the request form of the leanXMSS key, and the signature field is zero.
     let validator ← getValidator state index
     let deposit : PendingDeposit := ⟨validator.pubkey, validator.withdrawalCredentials,
-      balance - preset.MIN_ACTIVATION_BALANCE,
-      Cryptography.Bls.Signatures.G2_POINT_AT_INFINITY, GENESIS_SLOT⟩
+      balance - preset.MIN_ACTIVATION_BALANCE, internalDepositSignature fork, GENESIS_SLOT⟩
     let pending ← appendWithinLimit (state.pendingDeposits electra) deposit
     -- The balance becomes `MIN_ACTIVATION_BALANCE`.
     let state ← state.setBalance index preset.MIN_ACTIVATION_BALANCE

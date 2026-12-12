@@ -132,6 +132,9 @@ def checkSchedules (preset : Preset) (config : Config) : Result Config := do
   unless config.gasLimitScheduleValid do
     rejectArgument none
       "configuration: a gas limit schedule needs distinct epochs, each at least GLOAS_FORK_EPOCH"
+  unless config.committeeCountsValid preset do
+    rejectArgument none ("configuration: committee counts need distinct powers of two, each at " ++
+      "most X_MAX_COMMITTEE_COUNT_PER_SLOT, itself at most MAX_COMMITTEES_PER_SLOT_PQ")
   return config
 
 /-- The configuration of a name, with some of its values replaced by those of a JSON object. -/
@@ -167,15 +170,19 @@ def configWithValue (name : String) (replacements : Option PyValue) : Result Con
   -- A schedule that breaks the rules of its fork has code 0 as well.
   checkSchedules (← presetOf name) config
 
-/-- The consensus fork in force at the fork of a name, for the forks from Phase 0 to Hegotá. -/
-def forkOf (name : ByteArray) : Result Fork := do
+/-- The consensus fork in force at the fork of a name, from Phase 0 to `last`, Heze by default. -/
+def forkOf (name : ByteArray) (last : Fork := .hegota) : Result Fork := do
   -- A fork is named by its name in Lean, and an unknown name has code 0.
-  let fork ← forkUpTo .hegota name
+  let fork ← forkUpTo last name
   -- A fork of only the execution layer or the blob schedule reads as the consensus fork before it.
   --
   -- So every consensus export answers at BPO1 to BPO5 as at Fulu.
   if .phase0 ≤ fork then return fork.consensus
   else rejectArgument none s!"{fork.name} is not a fork of the beacon chain"
+
+/-- Fails with code 0 from PQ, which removes what the message names. -/
+def rejectRemovedAtPq (fork : Fork) (what : String) : Result Unit := do
+  if .pq ≤ fork then rejectArgument none s!"{fork.name} removes {what}"
 
 /-- The configuration of a name, as JSON. -/
 def configJson (config : Config) : Json := entriesJson (BeaconApi.configEntries config)
@@ -204,7 +211,7 @@ def configExport (args : PyValue) : Result PyValue := pyExport configValue args
 def parametersValue (args : String × String) : Result PyValue := do
   let (name, fork) := args
   let preset ← presetOf name
-  return PyValue.ofJson (toJson (parameters preset (← forkOf fork.toUTF8)))
+  return PyValue.ofJson (toJson (parameters preset (← forkOf fork.toUTF8 .pq)))
 
 /-- The parameters of a preset at a fork, as a `dict`.
 

@@ -119,33 +119,33 @@ structure VoteTally where
 
 namespace Store
 
-variable (config : Config) (store : Store preset fork)
+variable (config : Config) (store : Store preset)
 
-/-- The state of a checkpoint, or an error when the store holds none. -/
-def checkpointState (checkpoint : Checkpoint) : Except ForkChoiceError (BeaconState preset fork) :=
-  match store.checkpointStates[checkpoint]? with
-  | some state => return state
-  | none => throw (.unknownCheckpointState checkpoint)
+/-- The node that a latest vote supports, under the rules of a fork.
 
-/-- The state after a known block, or an error when the store holds none. -/
-def blockState (root : Root) : Except ForkChoiceError (BeaconState preset fork) :=
-  match store.blockStates[root]? with
-  | some state => return state
-  | none => throw (.unknownBlockState root)
-
-/-- The node that a latest vote supports.
-
-From Gloas the store must hold the block of the vote. -/
-def getSupportedNode (message : LatestMessage fork) : Except ForkChoiceError ForkChoiceNode := do
-  if gloas : .glamsterdam ≤ fork then
-    let block ← store.block message.root
-    -- From Gloas a vote from a later slot than its block supports the full or the empty node.
+From Gloas the store must hold the block of a vote with a slot. -/
+def getSupportedNode (fork : Fork) (message : ForkedLatestMessage) :
+    Except ForkChoiceError ForkChoiceNode := do
+  -- The source reads the root, the slot and the payload vote, each at the fork of the vote.
+  if .glamsterdam ≤ fork then
+    match message.slot? with
+    | some slot =>
+      let block ← store.block message.root
+      -- From Gloas a vote from a later slot than its block supports the full or the empty node.
+      --
+      -- Its payload vote says which, as EIP-7732 specifies.
+      if block.slot < slot then
+        return ⟨message.root, if message.payloadPresent then .full else .empty⟩
+      -- A vote from the slot of its block supports the pending node.
+      else return ⟨message.root, .pending⟩
+    -- EthLib's choice: a vote from before Gloas supports the pending node of its block.
     --
-    -- Its payload vote says which, as EIP-7732 specifies.
-    if block.slot < message.slot gloas then
-      return ⟨message.root, if message.payloadPresent gloas then .full else .empty⟩
-    -- A vote from the slot of its block supports the pending node.
-    else return ⟨message.root, .pending⟩
+    -- Such a vote has no slot and no payload vote.
+    --
+    -- The source holds only votes from Gloas under a rule from Gloas.
+    --
+    -- Its store starts with no votes, and its update writes votes with a slot.
+    | none => return ⟨message.root, .pending⟩
   -- Before Gloas the block of the vote, whatever the payload.
   else return ⟨message.root, .pending⟩
 
@@ -160,7 +160,7 @@ A validator without a message is left out, and so is an equivocator.
 It gives the sums, and the given nodes in reverse followed by the new nodes by first vote.
 
 It stops at the first vote whose node cannot be found, and gives its error. -/
-def groupVotes : List (ValidatorIndex × Gwei) → List ForkChoiceNode →
+def groupVotes (fork : Fork) : List (ValidatorIndex × Gwei) → List ForkChoiceNode →
     Std.TreeMap ForkChoiceNode Nat ForkChoiceNode.compare →
     List ForkChoiceNode × Std.TreeMap ForkChoiceNode Nat ForkChoiceNode.compare ×
       Option ForkChoiceError
@@ -168,26 +168,29 @@ def groupVotes : List (ValidatorIndex × Gwei) → List ForkChoiceNode →
   | (index, balance) :: rest, nodes, sums =>
     -- A validator without a latest vote is left out.
     match store.latestMessages[index]? with
-    | none => groupVotes rest nodes sums
+    | none => groupVotes fork rest nodes sums
     | some message =>
       -- So is an equivocator.
-      if store.equivocatingIndices.contains index then groupVotes rest nodes sums
+      if store.equivocatingIndices.contains index then groupVotes fork rest nodes sums
       else
-        match store.getSupportedNode message with
+        match store.getSupportedNode fork message with
         | .error error => (nodes.reverse, sums, some error)
         -- Its balance joins the sum of the node that its vote supports.
         | .ok node =>
-          groupVotes rest (if sums.contains node then nodes else node :: nodes)
+          groupVotes fork rest (if sums.contains node then nodes else node :: nodes)
             (sums.insert node (sums.getD node 0 + balance.toNat))
 
 /-- The votes that count in a state, from the validators active and not slashed there.
 
 One pass over the validators sums the balances of the votes for each supported node.
 
-No equivocator counts. -/
-def tallyVotes (state : BeaconState preset fork) : VoteTally :=
+No equivocator counts.
+
+The state is read at its own fork, and the votes under the rules of the given fork. -/
+def tallyVotes (fork : Fork) {stateFork : Fork} (state : BeaconState preset stateFork) :
+    VoteTally :=
   -- One pass over the unslashed active validators of the state.
-  let (nodes, sums, failure) := store.groupVotes (unslashedActiveBalances state) [] ∅
+  let (nodes, sums, failure) := store.groupVotes fork (unslashedActiveBalances state) [] ∅
   { groups := nodes.map fun node => (node, sums.getD node 0), failure }
 
 /-- The votes for a node from a tally of the store: the sums of the groups whose node descends.
@@ -197,10 +200,11 @@ The groups are checked in order, and the first failed check is the error.
 Then comes the error of the first vote whose node cannot be found, if there is one.
 
 A sum that leaves the 64-bit range is an overflow. -/
-def scoreFromTally (tally : VoteTally) (node : ForkChoiceNode) : Except ForkChoiceError Gwei := do
+def scoreFromTally (fork : Fork) (tally : VoteTally) (node : ForkChoiceNode) :
+    Except ForkChoiceError Gwei := do
   -- Gasper, Definition 3.4: the stake of the latest votes for the node or its descendants.
   let total ← tally.groups.foldlM (init := 0) fun (total : Nat) (supported, weight) => do
-    if ← store.isAncestor supported node then return total + weight
+    if ← store.isAncestor fork supported node then return total + weight
     return total
   if let some error := tally.failure then throw error
   if 2 ^ 64 ≤ total then throw (.arith .overflow)
@@ -208,42 +212,51 @@ def scoreFromTally (tally : VoteTally) (node : ForkChoiceNode) : Except ForkChoi
 
 /-- The votes for a node: the effective balance of the validators that vote in its subtree.
 
-Only the validators active and not slashed in the given state count, and no equivocator does. -/
-def getAttestationScore (node : ForkChoiceNode) (state : BeaconState preset fork) :
-    Except ForkChoiceError Gwei :=
+Only the validators active and not slashed in the given state count, and no equivocator does.
+
+The state is read at its own fork, and the votes under the rules of the given fork. -/
+def getAttestationScore (fork : Fork) (node : ForkChoiceNode) {stateFork : Fork}
+    (state : BeaconState preset stateFork) : Except ForkChoiceError Gwei :=
   -- The tally of the state, read for the node.
-  store.scoreFromTally (store.tallyVotes state) node
+  store.scoreFromTally fork (store.tallyVotes fork state) node
 
 /-- The votes that count in the justified state, or an error when the store holds no such state.
 
-The head computation builds it once, and every weight it compares reads it. -/
-def justifiedTally : Except ForkChoiceError VoteTally :=
-  -- The tally of the state of the justified checkpoint.
-  return store.tallyVotes (← store.checkpointState store.justifiedCheckpoint)
+The head computation builds it once, and every weight it compares reads it.
 
-/-- The boost of a timely block, from the state of the justified checkpoint. -/
+The state is read at its own fork, as the source reads it whatever the fork of the rule. -/
+def justifiedTally (fork : Fork) : Except ForkChoiceError VoteTally :=
+  -- The tally of the state of the justified checkpoint.
+  return store.tallyVotes fork (← store.checkpointState store.justifiedCheckpoint).state
+
+/-- The boost of a timely block, from the state of the justified checkpoint at its own fork. -/
 def getProposerScore : Except ForkChoiceError Gwei := do
   -- The boost computed on the state of the justified checkpoint.
-  computeProposerScore config (← store.checkpointState store.justifiedCheckpoint)
+  computeProposerScore config (← store.checkpointState store.justifiedCheckpoint).state
 
 /-- Whether a head holds less weight than a share of a committee.
 
-Its weight counts its votes in the justified state, and every equivocator of its committees. -/
-def isHeadWeak (headRoot : Root) : Except ForkChoiceError Bool := do
+Its weight counts its votes in the justified state, and every equivocator of its committees.
+
+The justified state and the state after the head are each read at their own fork. -/
+def isHeadWeak (fork : Fork) (headRoot : Root) : Except ForkChoiceError Bool := do
   -- The threshold is `REORG_HEAD_WEIGHT_THRESHOLD` percent of a committee, in the justified state.
-  let justifiedState ← store.checkpointState store.justifiedCheckpoint
+  let ⟨_, justifiedState⟩ ← store.checkpointState store.justifiedCheckpoint
   let reorgThreshold ← calculateCommitteeFraction justifiedState config.REORG_HEAD_WEIGHT_THRESHOLD
-  let headState ← store.blockState headRoot
+  let ⟨_, headState⟩ ← store.forkedBlockState headRoot
   let headBlock ← store.block headRoot
   let epoch := computeEpochAtSlot preset headBlock.slot
   -- The weight of the head starts at the votes for its pending node in the justified state.
-  let votes ← store.getAttestationScore ⟨headRoot, .pending⟩ justifiedState
+  let votes ← store.getAttestationScore fork ⟨headRoot, .pending⟩ justifiedState
   let mut headWeight : Nat := votes.toNat
   -- It adds the effective balance of each equivocator in the committees of the head's slot.
   --
   -- The committees come from the state after the head, and the balances from the justified state.
-  for index in List.range (getCommitteeCountPerSlot headState epoch).toNat do
-    let committee ← (getBeaconCommittee headState headBlock.slot index.toUInt64).mapError .accessor
+  --
+  -- Their count follows the rules of the given fork, as the source counts them.
+  for index in List.range (getCommitteeCountPerSlot config headState epoch fork).toNat do
+    let committee ←
+      (getBeaconCommittee config headState headBlock.slot index.toUInt64 fork).mapError .accessor
     for validator in committee do
       if store.equivocatingIndices.contains validator then
         let known ← (getValidator justifiedState validator).mapError .accessor
@@ -255,9 +268,9 @@ def isHeadWeak (headRoot : Root) : Except ForkChoiceError Bool := do
 /-- Whether a block of the store arrived before the deadline of the payload committee.
 
 The store must hold that timeliness. -/
-def ptcTimely (gloas : .glamsterdam ≤ fork) (root : Root) : Except ForkChoiceError Bool :=
+def ptcTimely (root : Root) : Except ForkChoiceError Bool :=
   -- The timeliness that the store recorded for the block.
-  match (store.ptcTimeliness gloas)[root]? with
+  match store.ptcTimeliness[root]? with
   | some timely => return timely
   | none => throw (.unknownBlockTimeliness root)
 
@@ -267,7 +280,7 @@ Every block of the store is tested, so each must have its timeliness.
 
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#fork-choice-changes
 -/
-def shouldApplyProposerBoost (gloas : .glamsterdam ≤ fork) : Except ForkChoiceError Bool := do
+def shouldApplyProposerBoost (fork : Fork) : Except ForkChoiceError Bool := do
   -- Without a boosted block the boost does not apply; else `s` is the slot of that block.
   if store.proposerBoostRoot = Vector.replicate 32 0 then return false
   let block ← store.block store.proposerBoostRoot
@@ -277,14 +290,14 @@ def shouldApplyProposerBoost (gloas : .glamsterdam ≤ fork) : Except ForkChoice
   -- A parent older than slot `s - 1` lets the boost apply.
   if (← (addChecked parent.slot 1).mapError .arith) < slot then return true
   -- So does a parent that is not weak.
-  if !(← store.isHeadWeak config parentRoot) then return true
+  if !(← store.isHeadWeak config fork parentRoot) then return true
   -- A weak parent at `s - 1` lets it apply only when its proposer did not equivocate early.
   --
   -- An early equivocation is another block of that proposer at slot `s - 1`.
   --
   -- It arrived in its slot before the deadline of the payload committee.
   let equivocations ← store.blocks.toList.filterM fun (root, other) => do
-    if !(← store.ptcTimely gloas root) || other.proposerIndex ≠ parent.proposerIndex then
+    if !(← store.ptcTimely root) || other.proposerIndex ≠ parent.proposerIndex then
       return false
     return (← (addChecked other.slot 1).mapError .arith) = slot && root ≠ parentRoot
   return equivocations.isEmpty
@@ -294,26 +307,28 @@ def shouldApplyProposerBoost (gloas : .glamsterdam ≤ fork) : Except ForkChoice
 The votes come from the given tally, and the head computation passes the one of the justified state.
 
 Its error, when the store holds no justified state, comes only once the votes are needed. -/
-def getWeight (tally : Except ForkChoiceError VoteTally) (node : ForkChoiceNode) :
+def getWeight (fork : Fork) (tally : Except ForkChoiceError VoteTally) (node : ForkChoiceNode) :
     Except ForkChoiceError Gwei := do
   -- From Gloas the empty and the full node of a block from the previous slot weigh nothing.
   let decision ← if .glamsterdam ≤ fork then store.isPreviousSlotPayloadDecision config node
     else pure false
   if decision then return 0 else
   -- The votes for the node, Gasper's weight of Definition 3.4.
-  let attestationScore ← store.scoreFromTally (← tally) node
+  let attestationScore ← store.scoreFromTally fork (← tally) node
   -- The boost needs a boosted block, and from Gloas the consent of its parent.
-  let boost ← if gloas : .glamsterdam ≤ fork then store.shouldApplyProposerBoost config gloas
+  let boost ← if .glamsterdam ≤ fork then store.shouldApplyProposerBoost config fork
     else pure (store.proposerBoostRoot ≠ Vector.replicate 32 0)
   if !boost then return attestationScore else
   -- It adds to a node from which the boosted block descends.
   let proposerScore ←
-    if ← store.isAncestor ⟨store.proposerBoostRoot, .pending⟩ node then
+    if ← store.isAncestor fork ⟨store.proposerBoostRoot, .pending⟩ node then
       store.getProposerScore config
     else pure 0
   (addChecked attestationScore proposerScore).mapError .arith
 
-/-- The source that a vote for a block would carry if the block were the head. -/
+/-- The source that a vote for a block would carry if the block were the head.
+
+The state after the block is read at its own fork. -/
 def getVotingSource (blockRoot : Root) : Except ForkChoiceError Checkpoint := do
   let block ← store.block blockRoot
   let currentEpoch ← store.getCurrentStoreEpoch config
@@ -324,20 +339,19 @@ def getVotingSource (blockRoot : Root) : Except ForkChoiceError Checkpoint := do
     | none => throw (.unknownUnrealizedJustification blockRoot)
   -- A block of the current epoch has the current justified checkpoint of its state.
   else
-    match store.blockStates[blockRoot]? with
-    | some state => return state.currentJustifiedCheckpoint
-    | none => throw (.unknownBlockState blockRoot)
+    return (← store.forkedBlockState blockRoot).state.currentJustifiedCheckpoint
 
 /-- The children of a node.
 
 From Gloas the store must hold the block of an empty or full node that has children. -/
-def getNodeChildren (node : ForkChoiceNode) : Except ForkChoiceError (List ForkChoiceNode) :=
+def getNodeChildren (fork : Fork) (node : ForkChoiceNode) :
+    Except ForkChoiceError (List ForkChoiceNode) :=
   -- From Gloas a pending node has the empty node of its block as a child.
   --
   -- It also has the full node when the store has verified the payload.
-  if gloas : .glamsterdam ≤ fork ∧ node.payloadStatus = .pending then
+  if .glamsterdam ≤ fork ∧ node.payloadStatus = .pending then
     return ⟨node.root, .empty⟩ ::
-      if store.isPayloadVerified gloas.1 node.root then [⟨node.root, .full⟩] else []
+      if store.isPayloadVerified node.root then [⟨node.root, .full⟩] else []
   else
     -- The known blocks whose parent is the node's block.
     let built := store.blocks.toList.filter fun (_, block) => block.parentRoot = node.root
@@ -345,7 +359,7 @@ def getNodeChildren (node : ForkChoiceNode) : Except ForkChoiceError (List ForkC
     if .glamsterdam ≤ fork ∧ !built.isEmpty then do
       let parent ← store.block node.root
       return built.filterMap fun (root, block) =>
-        if parentPayloadStatus block parent = node.payloadStatus then some ⟨root, .pending⟩
+        if parentPayloadStatus fork block parent = node.payloadStatus then some ⟨root, .pending⟩
         else none
     -- Before Gloas, the pending nodes of those blocks.
     else return built.map fun (root, _) => ⟨root, .pending⟩
@@ -360,7 +374,7 @@ def nodeRank (node : ForkChoiceNode) : Nat :=
   | none => 0
 
 /-- Whether a leaf agrees with the justified and finalized checkpoints of the store. -/
-def isViableLeaf (node : ForkChoiceNode) : Except ForkChoiceError Bool := do
+def isViableLeaf (fork : Fork) (node : ForkChoiceNode) : Except ForkChoiceError Bool := do
   let currentEpoch ← store.getCurrentStoreEpoch config
   let votingSource ← store.getVotingSource config node.root
   -- Let `e` be the current epoch and `v` the epoch of the voting source of the leaf.
@@ -375,7 +389,8 @@ def isViableLeaf (node : ForkChoiceNode) : Except ForkChoiceError Bool := do
       let bound ← (addChecked votingSource.epoch 2).mapError .arith
       pure (currentEpoch ≤ bound)
   -- Its chain holds the finalized block, or the finalized checkpoint is at the genesis epoch.
-  let finalizedCheckpointBlock ← store.getCheckpointBlock node.root store.finalizedCheckpoint.epoch
+  let finalizedCheckpointBlock ←
+    store.getCheckpointBlock fork node.root store.finalizedCheckpoint.epoch
   let correctFinalized := decide (store.finalizedCheckpoint.epoch = GENESIS_EPOCH) ||
     decide (store.finalizedCheckpoint.root = finalizedCheckpointBlock)
   return correctJustified && correctFinalized
@@ -383,44 +398,46 @@ def isViableLeaf (node : ForkChoiceNode) : Except ForkChoiceError Bool := do
 /-- The nodes of the subtree of a node that lead to a viable leaf, the node last.
 
 A child whose rank is not below its parent's is an error, so that the walk ends. -/
-def filterNodeTree (node : ForkChoiceNode) : Except ForkChoiceError (List ForkChoiceNode) := do
-  let children ← store.getNodeChildren node
+def filterNodeTree (fork : Fork) (node : ForkChoiceNode) :
+    Except ForkChoiceError (List ForkChoiceNode) := do
+  let children ← store.getNodeChildren fork node
   -- A leaf is kept when it is viable.
   if children.isEmpty then
-    return if ← store.isViableLeaf config node then [node] else []
+    return if ← store.isViableLeaf config fork node then [node] else []
   -- An inner node is kept when one of its children leads to a viable leaf.
   let viable ← children.flatMapM fun child =>
-    if _lower : store.nodeRank child < store.nodeRank node then filterNodeTree child
+    if _lower : store.nodeRank child < store.nodeRank node then filterNodeTree fork child
     else throw (.parentSlotNotLower child.root)
   return if viable.isEmpty then [] else viable ++ [node]
 termination_by store.nodeRank node
 
 /-- The nodes from the justified block that lead to a viable leaf. -/
-def getFilteredNodeTree : Except ForkChoiceError (List ForkChoiceNode) :=
+def getFilteredNodeTree (fork : Fork) : Except ForkChoiceError (List ForkChoiceNode) :=
   -- From the pending node of the justified block.
-  store.filterNodeTree config ⟨store.justifiedCheckpoint.root, .pending⟩
+  store.filterNodeTree config fork ⟨store.justifiedCheckpoint.root, .pending⟩
 
 /-- The tiebreaker of a node, from Gloas the one of its payload status.
 
 Before Gloas the order has no tiebreaker, so every node gets 0 and only weight and root count. -/
-def tiebreaker (node : ForkChoiceNode) : Except ForkChoiceError UInt8 :=
-  if gloas : .glamsterdam ≤ fork then store.getPayloadStatusTiebreaker config gloas node
+def tiebreaker (fork : Fork) (node : ForkChoiceNode) : Except ForkChoiceError UInt8 :=
+  if .glamsterdam ≤ fork then store.getPayloadStatusTiebreaker config fork node
   else pure 0
 
 /-- A node with its weight from the given tally, and its tiebreaker. -/
-def weighNode (tally : Except ForkChoiceError VoteTally) (node : ForkChoiceNode) :
+def weighNode (fork : Fork) (tally : Except ForkChoiceError VoteTally) (node : ForkChoiceNode) :
     Except ForkChoiceError WeightedNode :=
   -- The node, its weight and its tiebreaker.
-  return (node, ← store.getWeight config tally node, ← store.tiebreaker config node)
+  return (node, ← store.getWeight config fork tally node, ← store.tiebreaker config fork node)
 
 /-- The heaviest child of a node among the given nodes, by weight, then root, then tiebreaker.
 
 It is none when the node has no child among them. -/
-def heaviestChild (tally : Except ForkChoiceError VoteTally) (nodes : List ForkChoiceNode)
+def heaviestChild (fork : Fork) (tally : Except ForkChoiceError VoteTally)
+    (nodes : List ForkChoiceNode)
     (node : ForkChoiceNode) : Except ForkChoiceError (Option ForkChoiceNode) := do
   -- The children of the node among the given nodes, weighed, then the heaviest.
-  let children := (← store.getNodeChildren node).filter (· ∈ nodes)
-  let weighted ← children.mapM (store.weighNode config tally)
+  let children := (← store.getNodeChildren fork node).filter (· ∈ nodes)
+  let weighted ← children.mapM (store.weighNode config fork tally)
   return chooseHeaviest weighted
 
 /-- LMD-GHOST from a node among the given nodes: move to the heaviest child until there is none.
@@ -428,30 +445,32 @@ def heaviestChild (tally : Except ForkChoiceError VoteTally) (nodes : List ForkC
 Every weight reads the given tally.
 
 A child whose rank is not below its parent's is an error, so that the walk ends. -/
-def getHeadFrom (tally : Except ForkChoiceError VoteTally) (nodes : List ForkChoiceNode)
+def getHeadFrom (fork : Fork) (tally : Except ForkChoiceError VoteTally)
+    (nodes : List ForkChoiceNode)
     (head : ForkChoiceNode) : Except ForkChoiceError ForkChoiceNode := do
-  match ← store.heaviestChild config tally nodes head with
+  match ← store.heaviestChild config fork tally nodes head with
   -- Gasper, Algorithm 4.2, line 11: a node with no child among the nodes is the head.
   | none => return head
   -- Line 9: else the walk moves to the heaviest child.
   | some child =>
-    if _lower : store.nodeRank child < store.nodeRank head then getHeadFrom tally nodes child
+    if _lower : store.nodeRank child < store.nodeRank head then getHeadFrom fork tally nodes child
     else throw (.parentSlotNotLower child.root)
 termination_by store.nodeRank head
 
 /-- The head of the chain: LMD-GHOST from the justified block, over the viable nodes.
 
 The votes of the justified state are tallied once, for every weight of the walk. -/
-def getHead : Except ForkChoiceError ForkChoiceNode := do
+def getHead (fork : Fork) : Except ForkChoiceError ForkChoiceNode := do
   -- The nodes that lead to a viable leaf.
-  let nodes ← store.getFilteredNodeTree config
+  let nodes ← store.getFilteredNodeTree config fork
   -- From Gloas, when none is viable, the head is the empty node of the justified block.
   if .glamsterdam ≤ fork ∧ nodes.isEmpty then return ⟨store.justifiedCheckpoint.root, .empty⟩
   -- Else the walk starts at the justified block, over the nodes left, as Gasper, Algorithm 4.2.
   --
   -- Each weight counts every vote, as `w(G, B, M)` does, where Gasper restricts it to `G'`.
   else
-    store.getHeadFrom config store.justifiedTally nodes ⟨store.justifiedCheckpoint.root, .pending⟩
+    store.getHeadFrom config fork (store.justifiedTally fork) nodes
+        ⟨store.justifiedCheckpoint.root, .pending⟩
 
 end Store
 

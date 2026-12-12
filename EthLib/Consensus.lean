@@ -1,6 +1,7 @@
 module
 
 public import EthLib.Consensus.Accessors
+public import EthLib.Consensus.AggregationCommittee
 public import EthLib.Consensus.BeaconApi.Blocks
 public import EthLib.Consensus.BeaconApi.ChainEvents
 public import EthLib.Consensus.BeaconApi.Committees
@@ -41,6 +42,7 @@ public import EthLib.Consensus.PayloadTimeliness
 public import EthLib.Consensus.Config
 public import EthLib.Consensus.ConsensusVersion
 public import EthLib.Consensus.Constants
+public import EthLib.Consensus.Containers.AggregationCommittee
 public import EthLib.Consensus.Containers.Attestation
 public import EthLib.Consensus.Containers.Bid
 public import EthLib.Consensus.Containers.Block
@@ -48,11 +50,12 @@ public import EthLib.Consensus.Containers.BuilderApi
 public import EthLib.Consensus.Containers.BuilderConfig
 public import EthLib.Consensus.Containers.Builder
 public import EthLib.Consensus.Containers.Execution
-public import EthLib.Consensus.Containers.InclusionList
+public import EthLib.Consensus.Containers.Forked
 public import EthLib.Consensus.Containers.Misc
 public import EthLib.Consensus.Containers.Operations
 public import EthLib.Consensus.Containers.PayloadAttestation
 public import EthLib.Consensus.Containers.PowBlock
+public import EthLib.Consensus.Containers.Preregistration
 public import EthLib.Consensus.Containers.ProposerPreferences
 public import EthLib.Consensus.Containers.RelayApi
 public import EthLib.Consensus.Containers.Requests
@@ -65,6 +68,7 @@ public import EthLib.Consensus.DataAvailability.Column
 public import EthLib.Consensus.DataAvailability.Custody
 public import EthLib.Consensus.DataAvailability.CustodyColumns
 public import EthLib.Consensus.DataAvailability.Sampling
+public import EthLib.Consensus.DepositPubkey
 public import EthLib.Consensus.DepositTree
 public import EthLib.Consensus.ForkChoice.FastConfirmation
 public import EthLib.Consensus.ForkChoice.Handlers
@@ -80,7 +84,6 @@ public import EthLib.Consensus.ForkSchedule
 public import EthLib.Consensus.Gossip.Attestation
 public import EthLib.Consensus.Gossip.Bid
 public import EthLib.Consensus.Gossip.Block
-public import EthLib.Consensus.Gossip.InclusionList
 public import EthLib.Consensus.Gossip.LightClient
 public import EthLib.Consensus.Gossip.Message
 public import EthLib.Consensus.Gossip.Bounds
@@ -95,12 +98,11 @@ public import EthLib.Consensus.Gossip.Sidecar
 public import EthLib.Consensus.Gossip.SyncCommittee
 public import EthLib.Consensus.Gossip.Topics
 public import EthLib.Consensus.History.Era
-public import EthLib.Consensus.InclusionList
 public import EthLib.Consensus.HonestBuilder
 public import EthLib.Consensus.HonestAggregation
 public import EthLib.Consensus.HonestValidator
 public import EthLib.Consensus.HonestProposer
-public import EthLib.Consensus.InclusionListCommittee
+public import EthLib.Consensus.HonestVrf
 public import EthLib.Consensus.KeymanagerApi.BuilderConfig
 public import EthLib.Consensus.KeymanagerApi.Client
 public import EthLib.Consensus.KeymanagerApi.DeleteKeys
@@ -124,6 +126,7 @@ public import EthLib.Consensus.RemoteSigningApi.Endpoints
 public import EthLib.Consensus.RemoteSigningApi.SigningRoot
 public import EthLib.Consensus.ReqResp.Bounds
 public import EthLib.Consensus.ReqResp.Chunk
+public import EthLib.Consensus.ReqResp.EnvelopeBackfill
 public import EthLib.Consensus.ReqResp.Messages
 public import EthLib.Consensus.ReqResp.ResponseBounds
 public import EthLib.Consensus.ReqResp.Serving
@@ -149,10 +152,13 @@ public import EthLib.Consensus.Transition.Genesis
 public import EthLib.Consensus.Transition.Operations
 public import EthLib.Consensus.Transition.ParentPayload
 public import EthLib.Consensus.Transition.Payload
+public import EthLib.Consensus.Transition.PqRegistrations
+public import EthLib.Consensus.Transition.Preregistrations
 public import EthLib.Consensus.Transition.Requests
 public import EthLib.Consensus.Transition.StateTransition
 public import EthLib.Consensus.Transition.SyncAggregate
 public import EthLib.Consensus.Transition.Upgrade
+public import EthLib.Consensus.Transition.UpgradePq
 public import EthLib.Consensus.Transition.Withdrawals
 public import EthLib.Consensus.Types
 public import EthLib.Consensus.WeakSubjectivity

@@ -22,6 +22,8 @@ A read of the store or a fast confirmation gives a `dict`, and another step give
 A step that the store rejects gives its error as its outcome, and the run goes on.
 
 An input that the export reads itself, such as bytes that do not decode, has code 0.
+
+The C export sits in `Exports.LeanVM`, which passes the signature checks.
 -/
 
 public section
@@ -44,34 +46,34 @@ def littleEndian (width value : Nat) : ByteArray :=
 /-- The leaves of the filtered tree, which the vectors check with their weights.
 
 With no viable node, the pending node of the justified block stands alone. -/
-def viableLeaves {preset : Preset} {fork : Fork} (config : Config) (store : Store preset fork) :
+def viableLeaves {preset : Preset} (fork : Fork) (config : Config) (store : Store preset) :
     Except ForkChoiceError (List ForkChoiceNode) := do
-  let nodes ← store.getFilteredNodeTree config
+  let nodes ← store.getFilteredNodeTree config fork
   if nodes.isEmpty then return [⟨store.justifiedCheckpoint.root, .pending⟩]
   nodes.filterM fun node => do
-    return (← store.getNodeChildren node).all (· ∉ nodes)
+    return (← store.getNodeChildren fork node).all (· ∉ nodes)
 
 /-- What a read of the store gives, with what it asks. -/
-def storeRead {preset : Preset} {fork : Fork} (config : Config) (store : Store preset fork)
+def storeRead {preset : Preset} (fork : Fork) (config : Config) (store : Store preset)
     (read : ReadRequest) : Except ForkChoiceError StoreRead := do
-  let head ← store.getHead config
+  let head ← store.getHead config fork
   let headBlock ← store.block head.root
   let proposerHead ← if read.proposerHead then
       let slot ← store.getCurrentSlot config
-      pure (some (← store.getProposerHead config head slot).root)
+      pure (some (← store.getProposerHead config fork head slot).root)
     else pure none
   let viable ← if read.viable then
-      let leaves ← viableLeaves config store
-      let tally := store.justifiedTally
+      let leaves ← viableLeaves fork config store
+      let tally := store.justifiedTally fork
       some <$> leaves.mapM fun leaf => do
-        return ⟨leaf.root, ← store.getWeight config tally leaf, leaf.payloadStatus.code⟩
+        return ⟨leaf.root, ← store.getWeight config fork tally leaf, leaf.payloadStatus.code⟩
     else pure none
   let votes ← match read.root with
     | none => pure (none, none)
     | some root =>
-      if gloas : .glamsterdam ≤ fork then
-        let timeliness ← Store.ptcVotes (store.payloadTimelinessVote gloas) root
-        let availability ← Store.ptcVotes (store.payloadDataAvailabilityVote gloas) root
+      if .glamsterdam ≤ fork then
+        let timeliness ← Store.ptcVotes store.payloadTimelinessVote root
+        let availability ← Store.ptcVotes store.payloadDataAvailabilityVote root
         pure (some timeliness.toList, some availability.toList)
       else throw (.forkNotYetSpecified fork)
   return {
@@ -87,7 +89,7 @@ def storeRead {preset : Preset} {fork : Fork} (config : Config) (store : Store p
     payloadDataAvailabilityVote := votes.2 }
 
 /-- What the fast confirmation of a slot gives, from Bellatrix with the safe execution block. -/
-def fastConfirmationRead {preset : Preset} {fork : Fork} (store : Store preset fork)
+def fastConfirmationRead {preset : Preset} (fork : Fork) (store : Store preset)
     (fcr : FastConfirmationStore) : Except ForkChoiceError FastConfirmationRead := do
   let safe ← if bellatrix : .bellatrix ≤ fork then
       some <$> store.getSafeExecutionBlockHash fcr bellatrix
@@ -110,26 +112,26 @@ abbrev StepOutcome := Except (UInt32 × String) (Option StepRead)
 
 Three kinds of step run before this: a PoW block, a payload verdict and the fast confirmation. -/
 def runForkChoiceStep {preset : Preset} {fork : Fork} (config : Config) (checks : SignatureChecks)
-    (sources : BlockSources preset fork) (store : Store preset fork) :
-    ForkChoiceStep → Result (Except ForkChoiceError (Store preset fork × Option StepRead))
+    (sources : BlockSources preset fork) (store : Store preset) :
+    ForkChoiceStep → Result (Except ForkChoiceError (Store preset × Option StepRead))
   | .tick seconds => return (·, none) <$> store.onTick config (secondsToMilliseconds seconds)
   | .block input => do
     let signed ← decodeInput (SignedBeaconBlock preset fork) input.block
     return (·, none) <$> store.onBlock config checks sources signed
   | .attestation data => do
     let attestation ← decodeInput (Attestation preset fork) data
-    return (·, none) <$> store.onAttestation config checks attestation false
+    return (·, none) <$> store.onAttestation config checks attestation .wire
   | .attesterSlashing data => do
     let slashing ← decodeInput (AttesterSlashing preset fork) data
     return (·, none) <$> store.onAttesterSlashing config checks slashing
-  | .checks read => return (fun r => (store, some (.store r))) <$> storeRead config store read
+  | .checks read => return (fun r => (store, some (.store r))) <$> storeRead fork config store read
   | .executionPayload data => do
     let signed ← decodeInput (SignedExecutionPayloadEnvelope preset fork) data
     if gloas : .glamsterdam ≤ fork then
       return (·, none) <$> store.onExecutionPayloadEnvelope config checks sources gloas signed
     else rejectArgument none "an envelope needs Gloas or later"
   | .payloadAttestationMessage data => do
-    let message ← decodeInput PayloadAttestationMessage data
+    let message ← decodeInput (PayloadAttestationMessage fork) data
     if gloas : .glamsterdam ≤ fork then
       return (·, none) <$> store.onPayloadAttestationMessage config checks gloas message false
     else rejectArgument none "a vote of the payload committee needs Gloas or later"
@@ -179,11 +181,11 @@ def replayForkChoiceConfirming {preset : Preset} {fork : Fork} (config : Config)
     (checks : SignatureChecks) (anchorState : BeaconState preset fork)
     (anchorBlock : BeaconBlock preset fork) (steps : List ForkChoiceStep)
     (adjust : BlockSources preset fork → BlockSources preset fork := id) :
-    Result (Store preset fork × Option (Store preset fork × FastConfirmationStore) ×
+    Result (Store preset × Option (Store preset × FastConfirmationStore) ×
       List (List StepOutcome)) := do
   let mut store ← toResult "fork choice" (getForkchoiceStore config anchorState anchorBlock)
   let mut fcr := getFastConfirmationStore store
-  let mut lastRun : Option (Store preset fork × FastConfirmationStore) := none
+  let mut lastRun : Option (Store preset × FastConfirmationStore) := none
   let mut outcomes : Array (List StepOutcome) := #[]
   let mut powBlocks : List PowBlock := []
   let mut verdict : Option (Option Hash32) := none
@@ -204,10 +206,14 @@ def replayForkChoiceConfirming {preset : Preset} {fork : Fork} (config : Config)
           -- The fast confirmation vectors give no payload an optimistic status.
           --
           -- So no block of the store is optimistic.
+          --
+          -- The optimistic store holds the blocks of the fork of the case.
           let optimistic : OptimisticStore preset fork :=
-            { optimisticRoots := [], head := default, blocks := store.blocks }
+            { optimisticRoots := [], head := default,
+              blocks :=
+                store.blocks.filterMap fun _ (block : ForkedBeaconBlock preset) => block.get? fork }
           let next ← store.onFastConfirmation config optimistic fcr
-          return (next, ← fastConfirmationRead store next) with
+          return (next, ← fastConfirmationRead fork store next) with
       | .ok (next, read) =>
         fcr := next
         lastRun := some (store, next)
@@ -242,17 +248,20 @@ def replayForkChoiceConfirming {preset : Preset} {fork : Fork} (config : Config)
       --
       -- The check of the sampled columns then passes or fails as the check of each column does.
       sampled := fun _ => returned.elim [] fun sidecars => sidecars.toList.map (·.index)
-      setup
-      -- The execution layer of the vectors finds that every payload satisfies its lists.
-      inclusionListSatisfied := fun _ _ => true }
+      setup }
     let mut outcome ← runForkChoiceStep config checks (adjust sources) store step
     -- The operations of a block run only once the store admits it, before any verdict on it.
     let mut carried : Array StepOutcome := #[]
     if let (.block input, .ok (admitted, read)) := (step, outcome) then
       let signed ← decodeInput (SignedBeaconBlock preset fork) input.block
       let mut next := admitted
+      -- From PQ an attestation of a block carries the root of that block.
+      --
+      -- The store admitted the block, so its root has a value.
+      let blockRoot ← toResult none
+        ((SszType.hashTreeRoot signed.message).mapError ForkChoiceError.ssz)
       for attestation in signed.message.body.attestations.data do
-        match next.onAttestation config checks attestation true with
+        match next.onAttestation config checks attestation (.block fun _ => blockRoot) with
         | .ok voted =>
           next := voted
           carried := carried.push (.ok none)
@@ -276,7 +285,9 @@ def replayForkChoiceConfirming {preset : Preset} {fork : Fork} (config : Config)
         | .executionPayload data => do
           let signed ← decodeInput (SignedExecutionPayloadEnvelope preset fork) data
           if gloas : .glamsterdam ≤ fork then
-            pure (after.blocks[signed.message.beaconBlockRoot]?.filter fun block =>
+            -- The stored block at the fork of the envelope.
+            let stored := after.blocks[signed.message.beaconBlockRoot]?.bind (·.get? fork)
+            pure (stored.filter fun block =>
               (block.body.signedExecutionPayloadBid gloas).message.blockHash ==
                 signed.message.payload.blockHash)
           else pure none
@@ -299,7 +310,7 @@ def replayForkChoice {preset : Preset} {fork : Fork} (config : Config) (checks :
     (anchorState : BeaconState preset fork) (anchorBlock : BeaconBlock preset fork)
     (steps : List ForkChoiceStep)
     (adjust : BlockSources preset fork → BlockSources preset fork := id) :
-    Result (Store preset fork × List (List StepOutcome)) := do
+    Result (Store preset × List (List StepOutcome)) := do
   let (store, _, outcomes) ←
     replayForkChoiceConfirming config checks anchorState anchorBlock steps adjust
   return (store, outcomes)
@@ -307,33 +318,16 @@ def replayForkChoice {preset : Preset} {fork : Fork} (config : Config) (checks :
 /-- The handler outcomes of each step of a fork choice case, from an anchor state and block.
 
 A step that the store rejects gives the error as its outcome, and the run goes on. -/
-def forkChoice (args : String × String × ByteArray × ByteArray × List ForkChoiceStep × Bool ×
+def forkChoice (checks : SignatureChecks)
+    (args : String × String × ByteArray × ByteArray × List ForkChoiceStep × Bool ×
     Option PyValue) : Result (List (List StepOutcome)) := do
   let (name, fork, anchorState, anchorBlock, steps, verify, replacements) := args
   let preset ← presetOf name
-  let fork ← forkOf fork.toUTF8
+  let fork ← forkOf fork.toUTF8 .pq
   let config ← configWithValue name replacements
-  let checks := if verify then SignatureChecks.bls else SignatureChecks.acceptAll
+  let checks := if verify then checks else SignatureChecks.acceptAll
   let anchorState ← decodeInput (BeaconState preset fork) anchorState
   let anchorBlock ← decodeInput (BeaconBlock preset fork) anchorBlock
   return (← replayForkChoice config checks anchorState anchorBlock steps).2
-
-/-- The handler outcomes of each step of a fork choice case, from an anchor state and block.
-
-Each input gives a nonempty list of outcomes.
-
-An admitted block gives its admission, then its attestations and slashings.
-
-A rejected block gives only its error.
-
-A rejected handler changes nothing itself, and later handlers still run.
-
-An invalid verdict still applies its removal, even when the step is rejected.
-
-The arguments are the preset, the fork, the anchor state and the anchor block in SSZ, and the steps.
-
-Then come whether the signature checks run, and replacements of values of the configuration. -/
-@[export eth_consensus_fork_choice]
-def forkChoiceExport (args : PyValue) : Result PyValue := pyExport forkChoice args
 
 end EthLib.Consensus.Exports

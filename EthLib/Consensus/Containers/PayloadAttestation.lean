@@ -22,7 +22,7 @@ The state records, for each recent slot, whether its block has a payload.
 
 namespace EthLib.Consensus
 
-open Base Cryptography.Bls Serialization.Ssz
+open Base Cryptography.Bls Serialization.Ssz Cryptography.Xmss
 
 /-- What a member of the committee votes on: the payload of one block. -/
 structure PayloadAttestationData where
@@ -42,30 +42,53 @@ instance : SszType PayloadAttestationData :=
     (fun (beaconBlockRoot, slot, payloadPresent, blobDataAvailable) =>
       ⟨beaconBlockRoot, slot, payloadPresent, blobDataAvailable⟩)
 
-/-- The vote of one member of the committee, with its signature. -/
-structure PayloadAttestationMessage where
+/-- The vote of one member of the committee, with its signature.
+
+The signature is BLS before PQ, and leanXMSS from PQ, as [EIP-8530][eip-8530] specifies.
+
+[eip-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#keys-and-signatures
+-/
+structure PayloadAttestationMessage (fork : Fork) where
   /-- The member. -/
   validatorIndex : ValidatorIndex
   /-- The vote. -/
   data : PayloadAttestationData
-  /-- The signature of the member on the vote. -/
-  signature : BLSSignature
-  deriving DecidableEq, Repr
+  /-- Before PQ: the BLS signature of the member on the vote. -/
+  signature : Until .pq fork BLSSignature
+  /-- From PQ: the leanXMSS signature of the member on the vote. -/
+  xmssSignature : Since .pq fork XMSSSignature
+  deriving DecidableEq
 
-instance : SszType PayloadAttestationMessage :=
+instance {fork : Fork} : SszType (PayloadAttestationMessage fork) :=
   .container ["validator_index", "data", "signature"]
-    (fun m => (m.validatorIndex, m.data, m.signature))
-    (fun (validatorIndex, data, signature) => ⟨validatorIndex, data, signature⟩)
+    (fun m => (m.validatorIndex, m.data, m.signature, m.xmssSignature))
+    (fun (validatorIndex, data, signature, xmssSignature) =>
+      ⟨validatorIndex, data, signature, xmssSignature⟩)
 
-/-- The payload timeliness committee of one slot, in committee order. -/
-abbrev PayloadTimelinessCommittee (preset : Preset) :=
-  Vector ValidatorIndex preset.PTC_SIZE.toNat
+/-- The number of members of the payload timeliness committee of a slot at a fork.
 
-/-- The members of the committee that took part in a vote, at most the size of the committee. -/
+From PQ the preset gives the committee its own size, smaller on mainnet and on minimal. -/
+def ptcSize (preset : Preset) (fork : Fork) : UInt64 :=
+  if .pq ≤ fork then preset.PTC_SIZE_PQ else preset.PTC_SIZE
+
+/-- Before PQ the committee has `PTC_SIZE` members. -/
+theorem ptcSize_of_lt_pq {preset : Preset} {fork : Fork} (before : fork < .pq) :
+    ptcSize preset fork = preset.PTC_SIZE :=
+  ite_eq_right (Nat.not_le_of_lt before)
+
+/-- The payload timeliness committee of one slot at a fork, in committee order. -/
+abbrev PayloadTimelinessCommittee (preset : Preset) (fork : Fork) :=
+  Vector ValidatorIndex (ptcSize preset fork).toNat
+
+/-- The members of the committee that took part in a vote, at most the size of the committee.
+
+Only votes before PQ take this form, so the size is that of the committee before PQ. -/
 abbrev PayloadTimelinessCommitteeIndices (preset : Preset) :=
   SszList ValidatorIndex preset.PTC_SIZE.toNat
 
-/-- One bit for each member of the committee, in committee order, set when it took part. -/
+/-- One bit for each member of the committee, in committee order, set when it took part.
+
+Only votes before PQ take this form, so the bits cover the committee before PQ. -/
 abbrev PayloadTimelinessCommitteeBits (preset : Preset) := Bitvector preset.PTC_SIZE.toNat
 
 /-- The committees of the slots of the previous epoch, the current epoch and the lookahead.
@@ -73,8 +96,8 @@ abbrev PayloadTimelinessCommitteeBits (preset : Preset) := Bitvector preset.PTC_
 The lookahead is the epochs whose committees the seed already fixes.
 
 The window keeps its Merkle tree, since every slot takes the root of the state. -/
-abbrev PayloadTimelinessCommitteeWindow (preset : Preset) :=
-  RootedVector (PayloadTimelinessCommittee preset)
+abbrev PayloadTimelinessCommitteeWindow (preset : Preset) (fork : Fork) :=
+  RootedVector (PayloadTimelinessCommittee preset fork)
     ((preset.MIN_SEED_LOOKAHEAD.toNat + 2) * preset.SLOTS_PER_EPOCH.toNat)
 
 /-- One bit for each recent slot, at the slot modulo the length, set when its block has a payload.

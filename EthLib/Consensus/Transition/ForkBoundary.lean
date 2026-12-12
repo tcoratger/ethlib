@@ -1,7 +1,9 @@
 module
 
+public import EthLib.Consensus.Containers.Forked
 public import EthLib.Consensus.Transition.StateTransition
 public import EthLib.Consensus.Transition.Upgrade
+public import EthLib.Consensus.Transition.UpgradePq
 
 /-!
 # `Consensus.Transition.ForkBoundary`
@@ -25,18 +27,11 @@ open Base
 
 variable {preset : Preset}
 
-/-- A beacon state together with its fork. -/
-structure ForkedBeaconState (preset : Preset) where
-  /-- The fork of the state. -/
-  fork : Fork
-  /-- The state. -/
-  state : BeaconState preset fork
-
 /-- The state upgraded to the next consensus fork, which is always a later fork.
 
 The upgrade to Gloas checks the signatures of the pending deposits of builders.
 
-Heze has no next fork, which is an error.
+PQ has no next fork, so an upgrade from PQ is an error.
 
 So is a state of a fork that is not a consensus fork, such as BPO1 to BPO5. -/
 def upgradeNext (config : Config) (checks : SignatureChecks) :
@@ -55,7 +50,7 @@ def upgradeNext (config : Config) (checks : SignatureChecks) :
   | ⟨.shapella, pre⟩ =>
     return ⟨⟨.dencun, carryFields config .dencun pre (by decide) (by decide)⟩,
       (by decide : Fork.shapella < .dencun)⟩
-  -- Electra, Fulu, Gloas and Heze each have an upgrade of their own.
+  -- Electra, Fulu, Gloas, Heze and PQ each have an upgrade of their own.
   | ⟨.dencun, pre⟩ => do
     return ⟨⟨.pectra, ← upgradeToElectra config pre⟩, (by decide : Fork.dencun < .pectra)⟩
   | ⟨.pectra, pre⟩ => do
@@ -65,14 +60,16 @@ def upgradeNext (config : Config) (checks : SignatureChecks) :
       (by decide : Fork.fusaka < .glamsterdam)⟩
   | ⟨.glamsterdam, pre⟩ => do
     return ⟨⟨.hegota, ← upgradeToHeze config pre⟩, (by decide : Fork.glamsterdam < .hegota)⟩
-  -- Heze has no next consensus fork, and any other fork has no state of its own to upgrade.
+  | ⟨.hegota, pre⟩ => do
+    return ⟨⟨.pq, ← upgradeToPq config pre⟩, (by decide : Fork.hegota < .pq)⟩
+  -- PQ has no next consensus fork, and any other fork has no state of its own to upgrade.
   | ⟨fork, _⟩ => throw (.accessor (.forkNotYetSpecified fork))
 
 /-- Whether the next consensus fork starts at the slot of a state. -/
 def upgradeDue (config : Config) (forked : ForkedBeaconState preset) : Bool :=
   -- The slot `s` is the first of its epoch, `s mod SLOTS_PER_EPOCH = 0`.
   --
-  -- That epoch is the fork epoch of the next fork; after Heze no fork is scheduled.
+  -- That epoch is the fork epoch of the next fork; after PQ no fork is scheduled.
   forked.state.slot % preset.SLOTS_PER_EPOCH == 0 &&
     (config.nextConsensusFork forked.fork).any fun (_, epoch) =>
       computeEpochAtSlot preset forked.state.slot == epoch

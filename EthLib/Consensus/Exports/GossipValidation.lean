@@ -49,11 +49,11 @@ The messages share the keys of the messages seen, which each valid message exten
 
 Each message gives `valid`, `ignore` or `reject`, and an ignore or a reject gives its reason.
 
-From Heze a valid inclusion list also joins the inclusion lists of the store, as timely.
-
 An error of the fork choice, such as a head that cannot be computed, fails the whole run.
 
 An input that the export reads itself, such as a wrong length or an unknown topic, has code 0.
+
+The C export sits in `Exports.LeanVM`, which passes the signature checks.
 -/
 
 public section
@@ -121,20 +121,14 @@ instance : FromPy GossipBlockInput := ⟨fun v => do
 
 /-- The store with the envelope of the payload of a block, from Gloas, when there is one.
 
-The envelope was verified when it arrived, so the store keeps it by the root of the block.
-
-From Heze the execution layer answers that the payload satisfied its inclusion lists. -/
-def importGossipEnvelope {preset : Preset} {fork : Fork} (store : Store preset fork)
-    (root : Root) (bytes : ByteArray) : Result (Store preset fork) := do
+The envelope was verified when it arrived, so the store keeps it by the root of the block. -/
+def importGossipEnvelope {preset : Preset} (fork : Fork) (store : Store preset)
+    (root : Root) (bytes : ByteArray) : Result (Store preset) := do
   if bytes.isEmpty then return store
-  if gloas : .glamsterdam ≤ fork then
+  if .glamsterdam ≤ fork then
     let signed ← decodeInput (SignedExecutionPayloadEnvelope preset fork) bytes
-    let payloads := (store.payloads gloas).insert root signed.message
-    let store := { store with payloads := fun _ => payloads }
-    if heze : .hegota ≤ fork then
-      let satisfaction := (store.payloadInclusionListSatisfaction heze).insert root true
-      return { store with payloadInclusionListSatisfaction := fun _ => satisfaction }
-    else return store
+    let payloads := store.payloads.insert root ⟨fork, signed.message⟩
+    return { store with payloads := payloads }
   else rejectArgument none "a block has the envelope of a payload only from Gloas"
 
 /-- The store and the statuses after a block that follows the anchor.
@@ -148,40 +142,46 @@ It is timely unless the case marks it late, for the deadline of the committee to
 From Gloas the store also keeps the envelope of its payload, when there is one.
 
 From Gloas a block with a state starts with no vote of the payload committee. -/
-def importGossipBlock {preset : Preset} {fork : Fork} (config : Config)
-    (checks : SignatureChecks) (store : Store preset fork) (statuses : PayloadStatuses)
-    (input : GossipBlockInput) : Result (Store preset fork × PayloadStatuses) := do
+def importGossipBlock {preset : Preset} (fork : Fork) (config : Config)
+    (checks : SignatureChecks) (store : Store preset) (statuses : PayloadStatuses)
+    (input : GossipBlockInput) : Result (Store preset × PayloadStatuses) := do
   let signed ← decodeInput (SignedBeaconBlock preset fork) input.data
   let root ← toResult "block rejected" (SszType.hashTreeRoot signed.message)
   let statuses := match input.status with
     | none => statuses
     | some status => statuses.insert root status
-  let store := { store with blocks := store.blocks.insert root signed.message }
+  let store := { store with blocks := store.blocks.insert root ⟨fork, signed.message⟩ }
   -- The anchor has its timeliness from the store already.
   --
   -- Another block is timely unless the case marks it late, for both deadlines from Gloas.
   let store := if input.kind = 3 then store
     else
       let store := { store with blockTimeliness := store.blockTimeliness.insert root !input.late }
-      if gloas : .glamsterdam ≤ fork then
-        let ptc := (store.ptcTimeliness gloas).insert root !input.late
-        { store with ptcTimeliness := fun _ => ptc }
+      if .glamsterdam ≤ fork then
+        let ptc := store.ptcTimeliness.insert root !input.late
+        { store with ptcTimeliness := ptc }
       else store
-  let store ← importGossipEnvelope store root input.envelope
+  let store ← importGossipEnvelope fork store root input.envelope
   if input.kind ≠ 0 then return (store, statuses)
-  let parentState ← toResult "fork choice" (store.blockState signed.message.parentRoot)
+  -- The state of the parent, with its fork, runs the block across the upgrades on the way.
+  let parentState ← toResult "fork choice" (store.forkedBlockState signed.message.parentRoot)
   let state ← toResult "fork choice"
-    ((stateTransition config checks (.constant true) parentState signed).mapError
+    ((stateTransitionAcross config checks (.constant true) parentState signed).mapError
       ForkChoiceError.transition)
-  let store := { store with blockStates := store.blockStates.insert root state }
-  if gloas : .glamsterdam ≤ fork then
-    let noVotes := Vector.replicate preset.PTC_SIZE.toNat none
-    let timeliness := (store.payloadTimelinessVote gloas).insert root noVotes
-    let availability := (store.payloadDataAvailabilityVote gloas).insert root noVotes
+  let store := { store with blockStates := store.blockStates.insert root ⟨fork, state⟩ }
+  if .glamsterdam ≤ fork then
+    let noVotes := Array.replicate (ptcSize preset fork).toNat none
+    let timeliness := store.payloadTimelinessVote.insert root noVotes
+    let availability := store.payloadDataAvailabilityVote.insert root noVotes
     return ({ store with
-      payloadTimelinessVote := fun _ => timeliness
-      payloadDataAvailabilityVote := fun _ => availability }, statuses)
+      payloadTimelinessVote := timeliness
+      payloadDataAvailabilityVote := availability }, statuses)
   else return (store, statuses)
+
+/-- The topics that PQ removes: those of signed exits, the sync committee and credential changes. -/
+def gossipTopicsRemovedAtPq : List String :=
+  ["voluntary_exit", "sync_committee", "sync_committee_contribution_and_proof",
+    "bls_to_execution_change"]
 
 /-- Whether gossip validation of a topic is specified here at a fork.
 
@@ -189,8 +189,12 @@ The sync committee has topics from Altair, and changes of BLS credentials from C
 
 Blob sidecars travel at Deneb and Electra, and column sidecars from Fulu on.
 
-Gloas adds four topics, and Heze adds inclusion lists. -/
-def gossipValidationSpecified (fork : Fork) : String → Bool
+Gloas adds four topics.
+
+PQ removes four topics: the exits, the two of the sync committee, and the changes of credentials. -/
+def gossipValidationSpecified (fork : Fork) (topic : String) : Bool :=
+  (fork < .pq || !gossipTopicsRemovedAtPq.contains topic) &&
+  match topic with
   | "attester_slashing" | "proposer_slashing" | "voluntary_exit" | "beacon_block"
   | "beacon_attestation" | "beacon_aggregate_and_proof" => true
   | "sync_committee" | "sync_committee_contribution_and_proof" => .altair ≤ fork
@@ -199,8 +203,20 @@ def gossipValidationSpecified (fork : Fork) : String → Bool
   | "data_column_sidecar" | "partial_data_column_sidecar" => .fusaka ≤ fork
   | "proposer_preferences" | "execution_payload" | "payload_attestation_message"
   | "execution_payload_bid" => .glamsterdam ≤ fork
-  | "inclusion_list" => .hegota ≤ fork
   | _ => false
+
+/-- Code 0 for a topic that the fork removes, from PQ. -/
+def rejectRemovedTopic (fork : Fork) (topic : String) : Result Unit := do
+  if .pq ≤ fork ∧ topic ∈ gossipTopicsRemovedAtPq then
+    rejectArgument none s!"{fork.name} removes the topic {topic}"
+
+/-- Code 0 unless gossip validation of a topic is specified here at a fork.
+
+A topic that the fork removes says so. -/
+def requireGossipTopic (fork : Fork) (topic : String) : Result Unit := do
+  if gossipValidationSpecified fork topic then return
+  rejectRemovedTopic fork topic
+  rejectArgument none s!"gossip validation of the topic {topic} at {fork.name} is not yet specified"
 
 /-- The message of a topic, decoded from its bytes, with its subnet when its topic has subnets.
 
@@ -212,7 +228,8 @@ def decodeGossipInput {preset : Preset} {fork : Fork} (topic : String) (input : 
   match topic with
   | "attester_slashing" => return .attesterSlashing (← decodeInput (AttesterSlashing preset fork)
     input.data)
-  | "proposer_slashing" => return .proposerSlashing (← decodeInput ProposerSlashing input.data)
+  | "proposer_slashing" => return .proposerSlashing (← decodeInput (ProposerSlashing fork)
+    input.data)
   | "voluntary_exit" => return .voluntaryExit (← decodeInput SignedVoluntaryExit input.data)
   | "bls_to_execution_change" =>
     let signed ← decodeInput SignedBLSToExecutionChange input.data
@@ -221,7 +238,8 @@ def decodeGossipInput {preset : Preset} {fork : Fork} (topic : String) (input : 
   | "beacon_block" => return .beaconBlock (← decodeInput (SignedBeaconBlock preset fork) input.data)
   | "beacon_attestation" =>
     if electra : .pectra ≤ fork then
-      return .singleAttestation electra (← decodeInput SingleAttestation input.data) input.subnetId
+      return .singleAttestation electra (← decodeInput (SingleAttestation fork) input.data)
+        input.subnetId
     else
       return .beaconAttestation (Nat.lt_of_not_le electra)
         (← decodeInput (Attestation preset fork) input.data) input.subnetId
@@ -244,7 +262,7 @@ def decodeGossipInput {preset : Preset} {fork : Fork} (topic : String) (input : 
     if fulu : .fusaka ≤ fork then return .dataColumnSidecar fulu sidecar input.subnetId
     else rejectArgument none "column sidecars travel only from Fulu"
   | "proposer_preferences" =>
-    let signed ← decodeInput SignedProposerPreferences input.data
+    let signed ← decodeInput (SignedProposerPreferences fork) input.data
     if gloas : .glamsterdam ≤ fork then return .proposerPreferences gloas signed
     else rejectArgument none "the preferences of proposers travel only from Gloas"
   | "execution_payload" =>
@@ -252,24 +270,20 @@ def decodeGossipInput {preset : Preset} {fork : Fork} (topic : String) (input : 
     if gloas : .glamsterdam ≤ fork then return .executionPayloadEnvelope gloas signed
     else rejectArgument none "the envelopes of payloads travel only from Gloas"
   | "payload_attestation_message" =>
-    let message ← decodeInput PayloadAttestationMessage input.data
+    let message ← decodeInput (PayloadAttestationMessage fork) input.data
     if gloas : .glamsterdam ≤ fork then return .payloadAttestationMessage gloas message
     else rejectArgument none "the votes on payloads travel only from Gloas"
   | "execution_payload_bid" =>
     let signed ← decodeInput (SignedExecutionPayloadBid preset fork) input.data
     if gloas : .glamsterdam ≤ fork then return .executionPayloadBid gloas signed
     else rejectArgument none "the bids of builders travel only from Gloas"
-  | "inclusion_list" =>
-    let signed ← decodeInput (SignedInclusionList preset) input.data
-    if heze : .hegota ≤ fork then return .inclusionList heze signed
-    else rejectArgument none "inclusion lists travel only from Heze"
   | _ => rejectArgument none s!"gossip validation of the topic {topic} is not yet specified"
 
 /-- The outcome of one message of a topic, and the keys seen after it.
 
 The keys change only when the message is valid. -/
 def validateGossipInput {preset : Preset} {fork : Fork} (config : Config)
-    (checks : SignatureChecks) (blockHashOf : BlockHashOf preset fork) (store : Store preset fork)
+    (checks : SignatureChecks) (blockHashOf : BlockHashOf preset fork) (store : Store preset)
     (statuses : PayloadStatuses)
     (topic : String) (seen : Seen) (input : GossipInput) : Result (ValidationResult × Seen) := do
   let message ← decodeGossipInput topic input
@@ -289,8 +303,8 @@ Kind 1 is a header that the node validated before the case, and gives no outcome
 Kind 0 is a partial sidecar, whose column is the subnet field of the message.
 
 At Fulu a sidecar is checked against the recorded headers, and from Gloas against its block. -/
-def validatePartialInputs {preset : Preset} {fork : Fork} (config : Config)
-    (checks : SignatureChecks) (store : Store preset fork) (inputs : List GossipInput) :
+def validatePartialInputs {preset : Preset} (fork : Fork) (config : Config)
+    (checks : SignatureChecks) (store : Store preset) (inputs : List GossipInput) :
     Result (List (String × Option String)) := do
   if fulu : .fusaka ≤ fork then
     let setup ← toResult "fork choice" ((embeddedSetup ()).mapError ForkChoiceError.kzg)
@@ -321,39 +335,22 @@ def validatePartialInputs {preset : Preset} {fork : Fork} (config : Config)
     return out.toList
   else rejectArgument none "partial column sidecars travel only from Fulu"
 
-/-- From Heze: the store after a message, which keeps a valid inclusion list as timely.
-
-The node passes a valid list to its fork choice, which the bids of later messages read.
-
-A list that arrives on gossip in its slot counts as timely, as the cases assume.
-
-Any other message leaves the store as it is. -/
-def recordGossipInclusionList {preset : Preset} {fork : Fork} (store : Store preset fork)
-    (topic : String) (outcome : ValidationResult) (input : GossipInput) :
-    Result (Store preset fork) := do
-  if heze : .hegota ≤ fork then
-    if topic = "inclusion_list" ∧ outcome.isAccept then
-      let signed ← decodeInput (SignedInclusionList preset) input.data
-      let lists := (store.inclusionLists heze).processInclusionList signed true
-      return { store with inclusionLists := fun _ => lists }
-  return store
-
 /-- The store of a case and the statuses of its payloads, from its anchor and its later blocks.
 
 An optional checkpoint replaces the finalized checkpoint, in the store and in each state. -/
-def gossipCaseStore {preset : Preset} {fork : Fork} (config : Config) (checks : SignatureChecks)
+def gossipCaseStore {preset : Preset} (fork : Fork) (config : Config) (checks : SignatureChecks)
     (anchorState anchorBlock : ByteArray) (blocks : List GossipBlockInput)
-    (finalized : Option (UInt64 × Root)) : Result (Store preset fork × PayloadStatuses) := do
+    (finalized : Option (UInt64 × Root)) : Result (Store preset × PayloadStatuses) := do
   let anchorState ← decodeInput (BeaconState preset fork) anchorState
   let anchorBlock ← decodeInput (SignedBeaconBlock preset fork) anchorBlock
   let mut store ← toResult "fork choice" (getForkchoiceStore config anchorState anchorBlock.message)
   let mut statuses : PayloadStatuses := {}
   for input in blocks do
-    (store, statuses) ← importGossipBlock config checks store statuses input
+    (store, statuses) ← importGossipBlock fork config checks store statuses input
   if let some (epoch, root) := finalized then
     let checkpoint : Checkpoint := { epoch, root }
-    let blockStates := store.blockStates.map fun _ state =>
-      { state with finalizedCheckpoint := checkpoint }
+    let blockStates := store.blockStates.map fun _ forked =>
+      ⟨forked.fork, { forked.state with finalizedCheckpoint := checkpoint }⟩
     store := { store with finalizedCheckpoint := checkpoint, blockStates }
   return (store, statuses)
 
@@ -361,37 +358,34 @@ def gossipCaseStore {preset : Preset} {fork : Fork} (config : Config) (checks : 
 
 The caller gives the block hash of the payload of an envelope.
 
-Every topic is specified here up to Heze. -/
-def gossipValidationOf (blockHashOf : {preset : Preset} → {fork : Fork} → BlockHashOf preset fork)
+Every topic that the fork of the case carries is specified here up to PQ, but the light client's.
+-/
+def gossipValidationOf (checks : SignatureChecks)
+    (blockHashOf : {preset : Preset} → {fork : Fork} → BlockHashOf preset fork)
     (args : String × String × ByteArray × ByteArray × List GossipBlockInput ×
     Option (UInt64 × Root) × String × List GossipInput × Option PyValue × Bool) :
     Result (List (String × Option String)) := do
   let (name, fork, anchorState, anchorBlock, blocks, finalized, topic, inputs, replacements,
     verify) := args
   let preset ← presetOf name
-  let fork ← forkOf fork.toUTF8
+  let fork ← forkOf fork.toUTF8 .pq
   let config ← configWithValue name replacements
-  let checks := if verify then SignatureChecks.bls else SignatureChecks.acceptAll
-  unless gossipValidationSpecified fork topic do
-    rejectArgument none
-      s!"gossip validation of the topic {topic} at {fork.name} is not yet specified"
+  let checks := if verify then checks else SignatureChecks.acceptAll
+  requireGossipTopic fork topic
   let (store, statuses) ← gossipCaseStore (preset := preset) (fork := fork) config checks
     anchorState anchorBlock blocks finalized
-  let mut store := store
   if topic = "partial_data_column_sidecar" then
-    return ← validatePartialInputs config checks store inputs
+    return ← validatePartialInputs fork config checks store inputs
   let mut seen : Seen := {}
   let mut out := #[]
   for input in inputs do
     let messageTopic := if input.topic.isEmpty then topic else input.topic
-    unless gossipValidationSpecified fork messageTopic do
-      rejectArgument none s!"gossip validation of the topic {messageTopic} at {fork.name} is not \
-        yet specified"
+    requireGossipTopic fork messageTopic
     let (outcome, next) ←
-      validateGossipInput config checks blockHashOf store statuses messageTopic seen input
+      validateGossipInput (fork := fork) config checks blockHashOf store statuses messageTopic seen
+        input
     seen := next
     out := out.push (outcomeRecord outcome)
-    store ← recordGossipInclusionList store messageTopic outcome input
   return out.toList
 
 end EthLib.Consensus.Exports

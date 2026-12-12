@@ -42,7 +42,7 @@ instance : ExportError (SubnetError ShuffleError) where
 def gossipTopicsOf (args : String × String) : Result (List String) := do
   let (name, fork) := args
   let config ← configOf name
-  let fork ← forkUpTo .hegota fork.toUTF8
+  let fork ← forkUpTo .pq fork.toUTF8
   return (config.gossipTopics fork).map GossipTopic.name
 
 /-- The names of the gossip topics of a fork, as a list.
@@ -56,7 +56,11 @@ def gossipTopicsExport (args : PyValue) : Result PyValue := pyExport gossipTopic
 def computeSubnetForAttestationExport (name : ByteArray)
     (committeesPerSlot slot committeeIndex : UInt64) : Result UInt64 := do
   let name ← nameOf name
-  toResult "subnet rejected" (computeSubnetForAttestation (← presetOf name) (← configOf name)
+  let preset ← presetOf name
+  let config ← configOf name
+  -- The fork is that of the epoch of the slot, under the configuration of the name.
+  let fork := config.consensusForkAtEpoch (computeEpochAtSlot preset slot)
+  toResult "subnet rejected" (computeSubnetForAttestation preset config fork
     committeesPerSlot slot committeeIndex)
 
 /-- The subnet of a blob sidecar at a fork, from its blob index. -/

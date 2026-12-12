@@ -64,7 +64,7 @@ variable {preset : Preset} {fork : Base.Fork}
 def BeaconState.putBuilder (state : BeaconState preset fork) (gloas : .glamsterdam ≤ fork)
     (index : Nat) (inside : index < (state.builders gloas).data.size) (builder : Builder) :
     BeaconState preset fork :=
-  let builders : Builders := ⟨(state.builders gloas).data.set index builder inside⟩
+  let builders : Builders fork := ⟨(state.builders gloas).data.set index builder inside⟩
   { state with builders := fun _ => builders }
 
 /-- From Gloas: the state with a builder of the registry replaced.
@@ -140,6 +140,19 @@ def getBuilderPaymentQuorumThreshold (state : BeaconState preset fork) :
   let quorum ← liftArith (mulChecked perSlot BUILDER_PAYMENT_THRESHOLD_NUMERATOR)
   return quorum / BUILDER_PAYMENT_THRESHOLD_DENOMINATOR
 
+/-- From Heze: the state without the PQ registration of a builder key, if it has one.
+
+The last registration takes its place.
+
+Before Heze the state has no registrations, and nothing changes. -/
+abbrev removeBuilderPqRegistration (state : BeaconState preset fork)
+    (builderPubkey : Cryptography.Bls.BLSPubkey) :
+    BeaconState preset fork :=
+  { state with
+    builderPqRegistrations := fun heze =>
+      ⟨swapRemoveFirst (state.builderPqRegistrations heze).data
+        (·.builderPubkey == builderPubkey)⟩ }
+
 /-- The state in which a builder starts to exit.
 
 The rule sets its withdrawable epoch even if the builder has already started to exit. -/
@@ -147,6 +160,10 @@ def initiateBuilderExit (config : Config) (state : BeaconState preset fork)
     (gloas : .glamsterdam ≤ fork) (index : BuilderIndex) :
     Except AccessorError (BeaconState preset fork) := do
   let builder ← getBuilder state gloas index
+  -- From Heze the PQ registration of its key goes.
+  --
+  -- The rule removes it last, but the write of the builder does not touch the registrations.
+  let state := removeBuilderPqRegistration state builder.pubkey
   -- Its withdrawable epoch becomes `e + MIN_BUILDER_WITHDRAWABILITY_DELAY`, for the current `e`.
   let withdrawableEpoch ←
     liftArith (addChecked (getCurrentEpoch state) config.MIN_BUILDER_WITHDRAWABILITY_DELAY)

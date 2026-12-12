@@ -1,5 +1,6 @@
 module
 
+public import EthLib.Consensus.AggregationCommittee
 public import EthLib.Consensus.Proposers
 public import EthLib.Consensus.Transition.BuilderPayments
 public import EthLib.Consensus.Transition.EpochParticipation
@@ -101,15 +102,23 @@ Heze drops a step, as [EIP-8015] specifies.
 
 Fulu and Gloas add steps, as [EIP-7917] and [EIP-7732] specify.
 
+PQ replaces the update of the sync committees by that of the aggregation committees.
+
+[EIP-8530] specifies that.
+
+PQ adds the expiry of preregistrations last, as [EIP-8205] specifies.
+
 [EIP-7917]: https://eips.ethereum.org/EIPS/eip-7917#specification
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#state-transition
-[EIP-8015]: https://eips.ethereum.org/EIPS/eip-8015#validation-changes
+[EIP-8015]: https://github.com/ethereum/EIPs/blob/0ebff04bf89b696d51ebf2ff9d029940ef3ed693/EIPS/eip-8015.md#validation-changes
+[EIP-8530]: https://github.com/ethereum/EIPs/blob/94433ac718cc93de3a0cc1ce674c019ccd4d1d5f/EIPS/eip-8530.md#aggregation-committees
+[EIP-8205]: https://github.com/ethereum/EIPs/blob/26eb9245919439fad389fc6802a34f9589aa1929/EIPS/eip-8205.md#consensus-layer
 -/
 def processEpochAltair (config : Config) (checks : SignatureChecks)
     (state : BeaconState preset fork) (altair : .altair ≤ fork) :
     Except TransitionError (BeaconState preset fork) := do
   -- Justification and finalization come first.
-  let state ← processJustificationAndFinalization state
+  let state ← processJustificationAndFinalization config state
   -- Then the inactivity scores, then the rewards and penalties of the participation flags.
   let state ← processInactivityUpdates config state altair
   let state ← processRewardsAndPenalties config state
@@ -131,15 +140,23 @@ def processEpochAltair (config : Config) (checks : SignatureChecks)
   -- The history: from Capella a summary of each span, before it a root of each span.
   let state ← if capella : .shapella ≤ fork then processHistoricalSummariesUpdate state capella
     else processHistoricalRootsUpdate state (Nat.lt_of_not_le capella)
-  -- Then the rotation of the participation flags and the update of the sync committees.
+  -- Then the rotation of the participation flags, and before PQ the update of the sync committees.
   let state := processParticipationFlagUpdates state altair
-  let state ← processSyncCommitteeUpdates state altair
+  let state ← if during : .altair ≤ fork ∧ fork < .pq then
+      processSyncCommitteeUpdates state during
+    else pure state
   -- From Fulu, the lookahead of proposers moves on, as EIP-7917 specifies.
   let state ← (if fulu : .fusaka ≤ fork then liftAccessor (processProposerLookahead state fulu)
     else pure state)
-  -- From Gloas, the window of payload committees moves on, as EIP-7732 specifies; it comes last.
-  if gloas : .glamsterdam ≤ fork then liftAccessor (processPtcWindow state gloas)
-  else pure state
+  -- From Gloas, the window of payload committees moves on, as EIP-7732 specifies.
+  let state ← if gloas : .glamsterdam ≤ fork then liftAccessor (processPtcWindow config state gloas)
+    else pure state
+  -- From PQ, the window of aggregation committees moves on, as EIP-8530 specifies.
+  let state ← if pq : .pq ≤ fork then
+      liftAccessor (processAggregationCommitteeWindow config state pq)
+    else pure state
+  -- From PQ, the preregistrations that have expired go last, as EIP-8205 specifies.
+  return processPreregistrationExpiry state
 
 /-- The state after the epoch transition.
 
@@ -152,7 +169,7 @@ def processEpoch (config : Config) (checks : SignatureChecks) (state : BeaconSta
     have phase0 : fork < .altair := Nat.lt_of_not_le altair
     have before : fork < .hegota := Nat.lt_trans phase0 (by decide)
     -- In Phase 0, justification and finalization, then the rewards and penalties.
-    let state ← processJustificationAndFinalization state
+    let state ← processJustificationAndFinalization config state
     let state ← processRewardsAndPenalties config state
     -- Then the registry updates, the slashings and the reset of the deposit votes.
     let state ← processRegistryUpdates config state
@@ -230,7 +247,7 @@ Gloas adds the payload of the parent block, as [EIP-7732] specifies.
 Heze drops the deposit vote, as [EIP-8015] specifies.
 
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#state-transition
-[EIP-8015]: https://eips.ethereum.org/EIPS/eip-8015#validation-changes
+[EIP-8015]: https://github.com/ethereum/EIPs/blob/0ebff04bf89b696d51ebf2ff9d029940ef3ed693/EIPS/eip-8015.md#validation-changes
 -/
 def stateBeforeOperations (config : Config) (checks : SignatureChecks)
     (engine : ExecutionEngine preset fork) (state : BeaconState preset fork)
@@ -254,10 +271,10 @@ def stateBeforeOperations (config : Config) (checks : SignatureChecks)
   -- Then the vote on the deposit contract, which Heze drops, as EIP-8015 specifies.
   if before : fork < .hegota then processEth1Data before state block.body else pure state
 
-/-- From Altair: the state after a block. -/
+/-- From Altair to Heze: the state after a block. -/
 def processBlockAltair (config : Config) (checks : SignatureChecks)
     (engine : ExecutionEngine preset fork) (state : BeaconState preset fork)
-    (block : BeaconBlock preset fork) (altair : .altair ≤ fork) :
+    (block : BeaconBlock preset fork) (altair : .altair ≤ fork ∧ fork < .pq) :
     Except TransitionError (BeaconState preset fork) := do
   -- The slot of the parent block, read before the header replaces it.
   --
@@ -276,12 +293,17 @@ The execution layer checks the payloads, as an argument like the signature check
 def processBlock (config : Config) (checks : SignatureChecks)
     (engine : ExecutionEngine preset fork) (state : BeaconState preset fork)
     (block : BeaconBlock preset fork) : Except TransitionError (BeaconState preset fork) :=
-  -- From Altair the sync aggregate follows the operations.
-  if altair : .altair ≤ fork then processBlockAltair config checks engine state block altair
+  -- From Altair to Heze the sync aggregate follows the operations.
+  if altair : .altair ≤ fork ∧ fork < .pq then
+    processBlockAltair config checks engine state block altair
   else do
-    -- In Phase 0 the operations ignore the slot of the parent block, which only Gloas reads.
+    -- In Phase 0 and from PQ, nothing follows the operations.
+    --
+    -- The operations read the slot of the parent block only from Gloas.
     let parentSlot := state.latestBlockHeader.slot
-    -- The header, the RANDAO reveal and the deposit vote, then the operations.
+    -- The steps before the operations run first, each at the forks where it runs.
+    --
+    -- Then the operations.
     let state ← stateBeforeOperations config checks engine state block
     processOperations config checks state block.body parentSlot
 

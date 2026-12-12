@@ -27,7 +27,7 @@ The checks that read the chain read the state after the head of the fork choice.
 
 namespace EthLib.Consensus
 
-open Base Base.Uint64
+open Base Base.Uint64 Cryptography.Xmss
 
 /-- The keys of the valid gossip messages that a node has seen, by topic.
 
@@ -83,15 +83,11 @@ structure Seen where
 
   Each valid bid beats the value before it, so the latest value is the best. -/
   bestExecutionPayloadBids : List ((Slot × Hash32 × Root) × Gwei) := []
-  /-- From Heze: the slot, the dependent root and the member of each valid inclusion list.
-
-  A key appears once for each valid list, so it counts them. -/
-  inclusionListKeys : List (Slot × Root × ValidatorIndex) := []
   deriving Inhabited
 
 namespace Store
 
-variable {preset : Preset} {fork : Fork} (config : Config) (store : Store preset fork)
+variable {preset : Preset} {fork : Fork} (config : Config) (store : Store preset)
 
 /-- Whether a slot starts after the clock plus the maximum gossip disparity.
 
@@ -177,24 +173,51 @@ def isCurrentOrPreviousEpoch (epoch : Epoch) (currentTimeMs : UInt64) :
   let previous ← store.isWithinEpoch config next currentTimeMs
   return current || previous
 
-/-- The state after the head of the fork choice. -/
-def headState : Except ForkChoiceError (BeaconState preset fork) := do
-  -- The state that the store holds for the root of the head.
-  store.blockState (← store.getHead config).root
+/-- The state after the head of the fork choice, at the fork of a rule.
+
+A state of that fork is read as it is.
+
+A state of an earlier fork crosses the upgrades up to the first slot of the fork of the rule.
+
+EthLib's choice: the upgrade gives the version and the new fields of the fork of the rule.
+
+From PQ it also gives the keys.
+
+The source reads the state of the earlier fork. -/
+def headState (fork : Fork) (checks : SignatureChecks) :
+    Except ForkChoiceError (BeaconState preset fork) := do
+  let head ← store.getHead config fork
+  let forked ← store.forkedBlockState head.root
+  match forked.get? fork with
+  | some state => pure state
+  | none => do
+    -- The first slot of the consensus fork in force at the fork of the rule.
+    --
+    -- Every consensus fork has a first epoch, so the default epoch is never read.
+    let first ← (computeStartSlotAtEpoch preset
+      ((config.activationEpoch fork.consensus).getD 0)).mapError .arith
+    forkedStateAt config fork checks head.root forked first
 
 end Store
 
 variable {preset : Preset} {fork : Fork}
+
+/-- The signing root of an object under the domain of a domain type at an epoch, in a state. -/
+def signingRootAtEpoch {α : Type} [Serialization.Ssz.SszType α] (config : Config)
+    (state : BeaconState preset fork) (domainType : DomainType) (epoch : Epoch) (object : α) :
+    Except ForkChoiceError Root := do
+  -- The domain of the domain type at the epoch, in the state.
+  let domain ← (getDomain config state domainType (some epoch)).mapError .accessor
+  -- The signing root of the object under that domain.
+  (computeSigningRoot object domain).mapError .ssz
 
 /-- Whether a key signed an object under a domain type, at an epoch. -/
 def isValidSignatureAtEpoch {α : Type} [Serialization.Ssz.SszType α] (config : Config)
     (checks : SignatureChecks) (state : BeaconState preset fork) (domainType : DomainType)
     (epoch : Epoch) (object : α) (pubkey : Cryptography.Bls.BLSPubkey)
     (signature : Cryptography.Bls.BLSSignature) : Except ForkChoiceError Bool := do
-  -- The domain of the domain type at the epoch, in the state.
-  let domain ← (getDomain config state domainType (some epoch)).mapError .accessor
-  -- The key signed the signing root of the object under that domain.
-  let signingRoot ← (computeSigningRoot object domain).mapError .ssz
+  -- The key signed the signing root of the object under the domain at the epoch.
+  let signingRoot ← signingRootAtEpoch config state domainType epoch object
   return checks.verify pubkey (bytesOfVector signingRoot) signature
 
 /-- Whether a key signed an object under a domain type, at the epoch of a slot. -/
@@ -205,6 +228,39 @@ def isValidSignatureAtSlot {α : Type} [Serialization.Ssz.SszType α] (config : 
   -- The check at the epoch of the slot.
   isValidSignatureAtEpoch config checks state domainType (computeEpochAtSlot preset slot) object
     pubkey signature
+
+/-- Whether a signer signed an object under a domain type, at an epoch.
+
+The signer has a BLS key and a leanXMSS key, and the fork reads one of them. -/
+def isValidForkSignatureAtEpoch {α : Type} [Serialization.Ssz.SszType α] (config : Config)
+    (checks : SignatureChecks) (state : BeaconState preset fork) (domainType : DomainType)
+    (epoch : Epoch) (object : α) (pubkey : Cryptography.Bls.BLSPubkey) (xmssPubkey : XMSSPubkey)
+    (signature : Until .pq fork Cryptography.Bls.BLSSignature)
+    (xmssSignature : Since .pq fork XMSSSignature) : Except ForkChoiceError Bool := do
+  -- The signer signed the signing root of the object under the domain at the epoch.
+  --
+  -- The signature is BLS before PQ, and leanXMSS from PQ.
+  let signingRoot ← signingRootAtEpoch config state domainType epoch object
+  return checks.verifyAt pubkey xmssPubkey signingRoot signature xmssSignature
+
+/-- Whether a signer signed an object under a domain type, at the epoch of a slot. -/
+def isValidForkSignatureAtSlot {α : Type} [Serialization.Ssz.SszType α] (config : Config)
+    (checks : SignatureChecks) (state : BeaconState preset fork) (domainType : DomainType)
+    (slot : Slot) (object : α) (pubkey : Cryptography.Bls.BLSPubkey) (xmssPubkey : XMSSPubkey)
+    (signature : Until .pq fork Cryptography.Bls.BLSSignature)
+    (xmssSignature : Since .pq fork XMSSSignature) : Except ForkChoiceError Bool :=
+  -- The check at the epoch of the slot.
+  isValidForkSignatureAtEpoch config checks state domainType (computeEpochAtSlot preset slot)
+    object pubkey xmssPubkey signature xmssSignature
+
+/-- Whether the proposer signed a block header, in the epoch of its slot. -/
+def isValidHeaderSignature (config : Config) (checks : SignatureChecks)
+    (state : BeaconState preset fork) (pubkey : Cryptography.Bls.BLSPubkey)
+    (xmssPubkey : XMSSPubkey) (signed : SignedBeaconBlockHeader fork) :
+    Except ForkChoiceError Bool :=
+  -- The proposer domain at the epoch of the slot of the header.
+  isValidForkSignatureAtSlot config checks state DOMAIN_BEACON_PROPOSER signed.message.slot
+    signed.message pubkey xmssPubkey signed.signature signed.xmssSignature
 
 /-- Whether earlier bits cover new bits: one of them sets every bit that the new bits set.
 

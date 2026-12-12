@@ -52,4 +52,10 @@ def shake256 (msg : ByteArray) (length : Nat) : ByteArray :=
   -- Steps 7 to 10: Z starts empty, and its bytes come from byte 0 of the first block on.
   Internal.squeezeBytes keccakF RATE_256 length S 0 (ByteArray.emptyWithCapacity length)
 
+/-- The first 36 bytes of SHAKE256 of a byte string, `SHAKE256(M, 288)`. -/
+def shake256To36 (msg : ByteArray) : Vector UInt8 36 :=
+  -- The output has exactly 36 bytes, so each read is in bounds.
+  let out := shake256 msg 36
+  Vector.ofFn fun i => out[i.val]!
+
 end EthLib.Cryptography.Hash.Keccak
