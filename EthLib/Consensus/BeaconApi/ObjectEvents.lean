@@ -66,13 +66,13 @@ inductive ObjectEvent (preset : Preset) (fork : Fork) where
   /-- Before Electra: an attestation that passed gossip. -/
   | attestation (early : fork < .pectra) (attestation : Attestation preset fork)
   /-- From Electra: a single attestation that passed gossip. -/
-  | singleAttestation (electra : .pectra ≤ fork) (attestation : SingleAttestation)
+  | singleAttestation (electra : .pectra ≤ fork) (attestation : SingleAttestation fork)
   /-- A voluntary exit that passed gossip. -/
   | voluntaryExit (signed : SignedVoluntaryExit)
   /-- From Capella: a change of credentials that passed gossip. -/
   | blsToExecutionChange (capella : .shapella ≤ fork) (signed : SignedBLSToExecutionChange)
   /-- A proposer slashing that passed gossip. -/
-  | proposerSlashing (slashing : ProposerSlashing)
+  | proposerSlashing (slashing : ProposerSlashing fork)
   /-- An attester slashing that passed gossip. -/
   | attesterSlashing (slashing : AttesterSlashing preset fork)
   /-- From Altair: a sync contribution that passed gossip. -/
@@ -92,9 +92,11 @@ inductive ObjectEvent (preset : Preset) (fork : Fork) where
   | executionPayloadBid (gloas : .glamsterdam ≤ fork)
     (signed : SignedExecutionPayloadBid preset fork)
   /-- From Gloas: a payload vote that passed gossip. -/
-  | payloadAttestationMessage (gloas : .glamsterdam ≤ fork) (message : PayloadAttestationMessage)
+  | payloadAttestationMessage (gloas : .glamsterdam ≤ fork)
+    (message : PayloadAttestationMessage fork)
   /-- From Gloas: proposer preferences that passed gossip. -/
-  | proposerPreferences (gloas : .glamsterdam ≤ fork) (signed : SignedProposerPreferences)
+  | proposerPreferences (gloas : .glamsterdam ≤ fork)
+    (signed : SignedProposerPreferences fork)
 
 namespace ObjectEvent
 
@@ -190,7 +192,7 @@ def payloadEvent (gloas : .glamsterdam ≤ fork) (envelope : ExecutionPayloadEnv
 
 /-- The event of the topic of a gossip message, if its topic has one.
 
-The topics of aggregates, sync committee messages, blob sidecars and inclusion lists have none.
+The topics of aggregates, sync committee messages and blob sidecars have none.
 
 It fails when the root of a block cannot be computed. -/
 def objectEventOf : GossipMessage preset fork → Except Err (Option (ObjectEvent preset fork))
@@ -221,9 +223,8 @@ def objectEventOf : GossipMessage preset fork → Except Err (Option (ObjectEven
   | .payloadAttestationMessage gloas message =>
     return some (.payloadAttestationMessage gloas message)
   | .proposerPreferences gloas signed => return some (.proposerPreferences gloas signed)
-  -- The source lists no event for these four topics.
-  | .aggregateAndProof _ | .syncCommitteeMessage _ _ _ | .blobSidecar _ _ _
-  | .inclusionList _ _ => return none
+  -- The source lists no event for these three topics.
+  | .aggregateAndProof _ | .syncCommitteeMessage _ _ _ | .blobSidecar _ _ _ => return none
 
 /-- The events of a gossip message with its outcome: the event of its topic when it is accepted. -/
 def eventsOfGossip (outcome : ValidationResult) (message : GossipMessage preset fork) :
@@ -287,7 +288,7 @@ That includes the payload of Fulu that the first block of Gloas builds on.
 It reads as verified even when it is not, unlike the source, a choice of EthLib.
 
 It fails when the root of the block cannot be computed. -/
-def blockEvent? (store : Store preset fork) (optimistic : OptimisticStore preset fork)
+def blockEvent? (store : Store preset) (optimistic : OptimisticStore preset fork)
     (signed : SignedBeaconBlock preset fork) : Except Err (Option BlockEvent) := do
   let root ← SszType.hashTreeRoot signed.message
   -- EthLib's reading: a block that the store already holds gives no block event.
@@ -295,14 +296,14 @@ def blockEvent? (store : Store preset fork) (optimistic : OptimisticStore preset
   -- The slot, the root and the optimistic flag of the block, and from Gloas the fields of its bid.
   --
   -- The source: a request for a block resolves to its pending node.
-  return some ⟨signed.message.slot, root, optimistic.isPendingOptimistic root signed.message,
-    blockBid signed.message⟩
+  return some ⟨signed.message.slot, root,
+    optimistic.isPendingOptimistic root ⟨fork, signed.message⟩, blockBid signed.message⟩
 
 /-- The store after a block, and the block event when the block is new to the store. -/
 def eventsOfBlockImport (config : Config) (checks : SignatureChecks)
-    (sources : BlockSources preset fork) (store : Store preset fork)
+    (sources : BlockSources preset fork) (store : Store preset)
     (optimistic : OptimisticStore preset fork) (signed : SignedBeaconBlock preset fork) :
-    Except ForkChoiceError (Store preset fork × List (ObjectEvent preset fork)) := do
+    Except ForkChoiceError (Store preset × List (ObjectEvent preset fork)) := do
   -- The event reads the store before the block.
   let event ← (blockEvent? store optimistic signed).mapError .ssz
   -- The source: the event comes when the fork choice imports the block; a failed import gives none.
@@ -317,22 +318,22 @@ The flag reads the payload of the block of the envelope, by its bid.
 
 An optimistic store that does not know the block reads whether the root of the block is optimistic.
 -/
-def envelopeEvent? (store : Store preset fork) (optimistic : OptimisticStore preset fork)
+def envelopeEvent? (store : Store preset) (optimistic : OptimisticStore preset fork)
     (gloas : .glamsterdam ≤ fork) (envelope : ExecutionPayloadEnvelope preset fork) :
     Option (ObjectEvent preset fork) :=
   let root := envelope.beaconBlockRoot
   -- EthLib's reading: a payload that the store already holds gives no payload event.
-  if (store.payloads gloas).contains root then none
+  if store.payloads.contains root then none
   -- The source: a request for an envelope resolves to the full node of its block.
   else some (.executionPayload gloas (payloadEvent gloas envelope)
     (isNodeExecutionOptimistic optimistic ⟨root, .full⟩))
 
 /-- From Gloas: the store after an envelope, and the payload event when its payload is new. -/
 def eventsOfEnvelopeImport (config : Config) (checks : SignatureChecks)
-    (sources : BlockSources preset fork) (store : Store preset fork)
+    (sources : BlockSources preset fork) (store : Store preset)
     (optimistic : OptimisticStore preset fork) (gloas : .glamsterdam ≤ fork)
     (signed : SignedExecutionPayloadEnvelope preset fork) :
-    Except ForkChoiceError (Store preset fork × List (ObjectEvent preset fork)) := do
+    Except ForkChoiceError (Store preset × List (ObjectEvent preset fork)) := do
   -- The source: the event comes when the fork choice imports the envelope.
   let after ← store.onExecutionPayloadEnvelope config checks sources gloas signed
   -- The event reads the store before the envelope.

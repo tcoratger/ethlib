@@ -13,7 +13,13 @@ The payload committee of a slot votes on each payload twice.
 
 One vote says whether the payload came on time, the other whether its blob data is available.
 
-A side wins a vote when more than half of the committee casts it.
+Each block has one entry per position of the committee, and an entry may hold no vote.
+
+A side wins when more than `1 / D` of the entries of that block hold it, with `D` equal to 2.
+
+So the threshold reads the length of the votes of each block, as the spec does from Gloas.
+
+The store keeps the blocks of every fork, each with the entries of the committee of its fork.
 
 A node trusts these votes only for a payload that it has verified itself.
 
@@ -28,30 +34,38 @@ namespace EthLib.Consensus
 
 open Base Uint64
 
-/-- The number of votes that a side must exceed to win: half of the payload committee. -/
-def ptcThreshold (preset : Preset) : Nat :=
-  -- `floor(PTC_SIZE / 2)`, as EIP-7732 specifies for both votes.
-  preset.PTC_SIZE.toNat / 2
+/-- From Gloas: the denominator `D` of the threshold of the timeliness votes on a payload.
 
-/-- Whether more than the threshold of the committee cast a given vote.
+A payload is on time when more than `n / D` of its `n` entries say so, rounded down. -/
+def PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR : UInt64 := 2
 
-A member that has not voted counts for neither side. -/
-def ptcMajority {n : Nat} (threshold : Nat) (votes : Vector (Option Bool) n) (value : Bool) :
-    Bool :=
-  -- The number of members that voted the value exceeds the threshold.
-  threshold < votes.toList.countP (· == some value)
+/-- From Gloas: the denominator `D` of the threshold of the data availability votes on a payload.
+
+The blob data is available when more than `n / D` of its `n` entries say so, rounded down. -/
+def DATA_AVAILABILITY_THRESHOLD_DENOMINATOR : UInt64 := 2
+
+/-- Whether more than `n / D` of the `n` votes hold a given value, for a denominator `D`.
+
+Each entry is the vote at one position of the committee, and the threshold reads their number.
+
+An entry without a vote counts for neither side.
+
+Both callers pass a denominator of 2; a zero one would let a single vote win. -/
+def ptcMajority (denominator : UInt64) (votes : Array (Option Bool)) (value : Bool) : Bool :=
+  -- The number of entries that hold the value exceeds `n / D`, rounded down.
+  votes.size / denominator.toNat < votes.toList.countP (· == some value)
 
 variable {preset : Preset} {fork : Fork}
 
 namespace Store
 
-variable (config : Config) (store : Store preset fork)
+variable (config : Config) (store : Store preset)
 
 /-- The votes of the payload committee for a block, from one of the two vote maps.
 
 The store must hold them. -/
-def ptcVotes (votes : Std.TreeMap Root (Vector (Option Bool) preset.PTC_SIZE.toNat))
-    (root : Root) : Except ForkChoiceError (Vector (Option Bool) preset.PTC_SIZE.toNat) :=
+def ptcVotes (votes : Std.TreeMap Root (Array (Option Bool))) (root : Root) :
+    Except ForkChoiceError (Array (Option Bool)) :=
   -- The votes that the map holds for the root, and an error if it holds none.
   match votes[root]? with
   | some found => return found
@@ -60,26 +74,26 @@ def ptcVotes (votes : Std.TreeMap Root (Vector (Option Bool) preset.PTC_SIZE.toN
 /-- Whether the payload of a block counts as on time, or as late when `timely` is false.
 
 A payload that the store has not verified is late, whatever the committee votes. -/
-def payloadTimeliness (gloas : .glamsterdam ≤ fork) (root : Root) (timely : Bool) :
+def payloadTimeliness (root : Root) (timely : Bool) :
     Except ForkChoiceError Bool := do
   -- The store holds the timeliness votes for the block.
-  let votes ← ptcVotes (store.payloadTimelinessVote gloas) root
+  let votes ← ptcVotes store.payloadTimelinessVote root
   -- An unverified payload counts as late, whatever the votes.
-  if !store.isPayloadVerified gloas root then return !timely
-  -- Else the asked side wins when more than `floor(PTC_SIZE / 2)` members voted it.
-  return ptcMajority (ptcThreshold preset) votes timely
+  if !store.isPayloadVerified root then return !timely
+  -- Else the asked side wins when more than `n / D` of the `n` positions voted it.
+  return ptcMajority PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR votes timely
 
 /-- Whether the blob data of a block counts as available, or as missing when `available` is false.
 
 The data of a payload that the store has not verified is missing, whatever the committee votes. -/
-def payloadDataAvailability (gloas : .glamsterdam ≤ fork) (root : Root) (available : Bool) :
+def payloadDataAvailability (root : Root) (available : Bool) :
     Except ForkChoiceError Bool := do
   -- The store holds the data availability votes for the block.
-  let votes ← ptcVotes (store.payloadDataAvailabilityVote gloas) root
+  let votes ← ptcVotes store.payloadDataAvailabilityVote root
   -- The data of an unverified payload counts as missing, whatever the votes.
-  if !store.isPayloadVerified gloas root then return !available
-  -- Else the asked side wins when more than `floor(PTC_SIZE / 2)` members voted it.
-  return ptcMajority (ptcThreshold preset) votes available
+  if !store.isPayloadVerified root then return !available
+  -- Else the asked side wins when more than `n / D` of the `n` positions voted it.
+  return ptcMajority DATA_AVAILABILITY_THRESHOLD_DENOMINATOR votes available
 
 /-- Whether a node is the full or the empty node of a block from the slot before the current one.
 
@@ -95,7 +109,7 @@ def isPreviousSlotPayloadDecision (node : ForkChoiceNode) : Except ForkChoiceErr
 /-- Whether a proposer at a slot builds on the full node of its head, rather than the empty one.
 
 The head must be the full or the empty node of its block. -/
-def shouldBuildOnFull (gloas : .glamsterdam ≤ fork) (head : ForkChoiceNode) (slot : Slot) :
+def shouldBuildOnFull (head : ForkChoiceNode) (slot : Slot) :
     Except ForkChoiceError Bool := do
   -- The head is not a pending node.
   if head.payloadStatus = .pending then throw (.pendingNode head.root)
@@ -106,27 +120,15 @@ def shouldBuildOnFull (gloas : .glamsterdam ≤ fork) (head : ForkChoiceNode) (s
   -- For a block of the previous slot, an empty head gives the empty node.
   if head.payloadStatus = .empty then return false
   -- A full head needs a payload that the committee does not find late.
-  if ← store.payloadTimeliness gloas head.root false then return false
+  if ← store.payloadTimeliness head.root false then return false
   -- Nor one whose blob data the committee finds missing.
-  if ← store.payloadDataAvailability gloas head.root false then return false
+  if ← store.payloadDataAvailability head.root false then return false
   return true
-
-/-- From Heze: whether the payload of a block is verified and satisfied its inclusion lists.
-
-The store must hold the answer for the block, else it is an error. -/
-def isPayloadInclusionListSatisfied (heze : .hegota ≤ fork) (root : Root) :
-    Except ForkChoiceError Bool := do
-  -- The answer that the store recorded for the block.
-  let some satisfied := (store.payloadInclusionListSatisfaction heze)[root]?
-    | throw (.unknownInclusionListSatisfaction root)
-  -- A payload that is not verified does not count as satisfying them.
-  if !store.isPayloadVerified (Nat.le_trans (by decide) heze) root then return false
-  return satisfied
 
 /-- Whether to extend the payload of a block from the previous slot.
 
 The block must be from the previous slot. -/
-def shouldExtendPayload (gloas : .glamsterdam ≤ fork) (root : Root) :
+def shouldExtendPayload (fork : Fork) (root : Root) :
     Except ForkChoiceError Bool := do
   -- The block has the slot `s` with `s + 1` the current slot.
   let block ← store.block root
@@ -134,14 +136,11 @@ def shouldExtendPayload (gloas : .glamsterdam ≤ fork) (root : Root) :
   let currentSlot ← store.getCurrentSlot config
   if nextSlot ≠ currentSlot then throw (.notPreviousSlot root block.slot currentSlot)
   -- A payload that the store has not verified is not extended.
-  if !store.isPayloadVerified gloas root then return false
-  -- From Heze, neither is a payload that did not satisfy its inclusion lists.
-  if heze : .hegota ≤ fork then
-    if !(← store.isPayloadInclusionListSatisfied heze root) then return false
+  if !store.isPayloadVerified root then return false
   let proposerRoot := store.proposerBoostRoot
   -- A payload that the committee finds on time and with its data available is extended.
-  let payloadIsTimely ← store.payloadTimeliness gloas root true
-  let payloadDataIsAvailable ← store.payloadDataAvailability gloas root true
+  let payloadIsTimely ← store.payloadTimeliness root true
+  let payloadDataIsAvailable ← store.payloadDataAvailability root true
   if payloadIsTimely && payloadDataIsAvailable then return true
   -- Otherwise it is extended when no block is boosted.
   if proposerRoot = Vector.replicate 32 0 then return true
@@ -149,7 +148,7 @@ def shouldExtendPayload (gloas : .glamsterdam ≤ fork) (root : Root) :
   let proposerBlock ← store.block proposerRoot
   if proposerBlock.parentRoot ≠ root then return true
   -- Else it is extended when the boosted block builds on the full node of this block.
-  store.isParentNodeFull proposerBlock
+  store.isParentNodeFull fork proposerBlock
 
 /-- The number that breaks a tie between the nodes of one block, the greater winning.
 
@@ -157,13 +156,13 @@ def shouldExtendPayload (gloas : .glamsterdam ≤ fork) (root : Root) :
 
 [EIP-7732]: https://eips.ethereum.org/EIPS/eip-7732#fork-choice-changes
 -/
-def getPayloadStatusTiebreaker (gloas : .glamsterdam ≤ fork) (node : ForkChoiceNode) :
+def getPayloadStatusTiebreaker (fork : Fork) (node : ForkChoiceNode) :
     Except ForkChoiceError UInt8 := do
   -- In a decision on the payload of the previous slot, the empty node gets 1.
   if ← store.isPreviousSlotPayloadDecision config node then
     if node.payloadStatus = .empty then return 1
     -- The full node gets 2 if the payload extends, else 0.
-    if ← store.shouldExtendPayload config gloas node.root then return 2
+    if ← store.shouldExtendPayload config fork node.root then return 2
     return 0
   -- Outside such a decision, the number of the payload status.
   else return node.payloadStatus.code

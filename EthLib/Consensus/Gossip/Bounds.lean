@@ -4,7 +4,6 @@ public import EthLib.Consensus.Containers.Bid
 public import EthLib.Consensus.DataAvailability.Blob
 public import EthLib.Consensus.DataAvailability.Column
 public import EthLib.Consensus.Containers.Block
-public import EthLib.Consensus.Containers.InclusionList
 public import EthLib.Consensus.Containers.PayloadAttestation
 public import EthLib.Consensus.Containers.ProposerPreferences
 public import EthLib.Consensus.Gossip.Topics
@@ -29,10 +28,9 @@ A gossip payload has no smallest length, so only a largest length bounds it.
 
 The largest size of a type follows from the limits of its lists, progressive ones included.
 
-Two topics have a size limit of their own as well.
+One topic has a size limit of its own as well.
 
 - From Gloas, data column sidecars, with a limit that follows from the largest blob limit.
-- From Heze, inclusion lists, with a preset limit.
 
 The bound is the largest size of the type, or the size limit of the topic if that is lower.
 -/
@@ -48,10 +46,10 @@ def GossipTopic.messageDesc (preset : Preset) (fork : Fork) : GossipTopic → De
   | .beaconBlock => SszType.desc (SignedBeaconBlock preset fork)
   | .beaconAggregateAndProof => SszType.desc (SignedAggregateAndProof preset fork)
   | .beaconAttestation _ =>
-    if .pectra ≤ fork then SszType.desc SingleAttestation
+    if .pectra ≤ fork then SszType.desc (SingleAttestation fork)
     else SszType.desc (Attestation preset fork)
   | .voluntaryExit => SszType.desc SignedVoluntaryExit
-  | .proposerSlashing => SszType.desc ProposerSlashing
+  | .proposerSlashing => SszType.desc (ProposerSlashing fork)
   | .attesterSlashing => SszType.desc (AttesterSlashing preset fork)
   | .syncCommitteeContributionAndProof => SszType.desc (SignedContributionAndProof preset)
   | .syncCommittee _ => SszType.desc SyncCommitteeMessage
@@ -62,9 +60,8 @@ def GossipTopic.messageDesc (preset : Preset) (fork : Fork) : GossipTopic → De
   | .dataColumnSidecar _ => SszType.desc (DataColumnSidecar preset fork)
   | .executionPayloadBid => SszType.desc (SignedExecutionPayloadBid preset fork)
   | .executionPayload => SszType.desc (SignedExecutionPayloadEnvelope preset fork)
-  | .payloadAttestationMessage => SszType.desc PayloadAttestationMessage
-  | .proposerPreferences => SszType.desc SignedProposerPreferences
-  | .inclusionList => SszType.desc (SignedInclusionList preset)
+  | .payloadAttestationMessage => SszType.desc (PayloadAttestationMessage fork)
+  | .proposerPreferences => SszType.desc (SignedProposerPreferences fork)
 
 /-- The SSZ type of the message of a topic at a fork, if the fork lists the topic. -/
 def topicMessageDesc (preset : Preset) (config : Config) (fork : Fork) (topic : GossipTopic) :
@@ -73,7 +70,7 @@ def topicMessageDesc (preset : Preset) (config : Config) (fork : Fork) (topic : 
 
 /-- The size limit that the networking specification sets on the message of a topic at a fork.
 
-Data column sidecars have one from Gloas, and inclusion lists from Heze.
+Data column sidecars have one from Gloas.
 
 The limit of a data column sidecar follows from the largest blob limit of the configuration.
 
@@ -82,7 +79,6 @@ def GossipTopic.sizeLimit (preset : Preset) (config : Config) (fork : Fork) :
     GossipTopic → Option UInt64
   | .dataColumnSidecar _ =>
     if .glamsterdam ≤ fork then some (computeMaxDataColumnSidecarSize preset config) else none
-  | .inclusionList => if .hegota ≤ fork then some preset.MAX_SIGNED_INCLUSION_LIST_SIZE else none
   | _ => none
 
 /-- The bound on the payload length of a topic at a fork, if the fork lists the topic.

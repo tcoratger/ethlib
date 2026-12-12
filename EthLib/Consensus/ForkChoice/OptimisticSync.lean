@@ -96,11 +96,6 @@ From Gloas an invalid payload drops only the blocks built on it and their descen
 The block of that payload stays, so its node without the payload can keep a branch viable.
 
 The store holds the blocks of one fork, so a payload chain never crosses into Fulu.
-
-From Heze the node also records whether a payload satisfies the inclusion lists of the slot before.
-
-A payload not yet validated counts as satisfying them, until the execution layer judges it.
-
 -/
 
 @[expose] public section
@@ -287,16 +282,18 @@ The anchor's parent payload is such a payload, and optimistic sync may take it a
 
 The payload of Fulu that the first block of Gloas builds on is another.
 
-It counts as not optimistic even when it is, unlike the source, a choice of EthLib. -/
-def isPendingOptimistic (root : Root) (block : BeaconBlock preset fork) : Bool :=
-  if gloas : .glamsterdam ≤ fork then
-    -- From Gloas, the payload that the bid builds on.
-    store.isOptimisticPayload gloas
-      (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash
+It counts as not optimistic even when it is, unlike the source, a choice of EthLib.
+
+The block is read at its own fork. -/
+def isPendingOptimistic (root : Root) (block : ForkedBeaconBlock preset) : Bool :=
+  match block.bidParentBlockHash with
+  -- From Gloas, the payload that the bid builds on, which only a store from Gloas tracks.
+  | some parentBlockHash =>
+    if gloas : .glamsterdam ≤ fork then store.isOptimisticPayload gloas parentBlockHash else false
   -- From Bellatrix to Fulu, the block itself.
-  else if .bellatrix ≤ fork then store.isOptimistic root
-  -- Before Bellatrix, no block.
-  else false
+  | none => if .bellatrix ≤ block.fork then store.isOptimistic root
+    -- Before Bellatrix, no block.
+    else false
 
 /-- Whether the head of the node is optimistic, the first case of an optimistic node.
 
@@ -318,7 +315,7 @@ Only a bid builds on a payload, so this holds only from Gloas. -/
 def PayloadLink (child parent : Root) : Prop :=
   ∃ childBlock parentBlock, store.blocks[child]? = some childBlock ∧
     store.blocks[parent]? = some parentBlock ∧
-    Store.parentPayloadStatus childBlock parentBlock = .full
+    Store.parentPayloadStatus fork ⟨fork, childBlock⟩ ⟨fork, parentBlock⟩ = .full
 
 /-- Before Gloas: the latest block of the chain of a known block that is not optimistic, by root.
 
@@ -389,7 +386,8 @@ def latestVerifiedNode (gloas : .glamsterdam ≤ fork) (node : ForkChoiceNode) :
         | none => throw (.unknownBlock block.parentRoot)
         | some parent =>
           if _lower : parent.slot < block.slot then
-            latestVerifiedNode gloas ⟨block.parentRoot, Store.parentPayloadStatus block parent⟩
+            latestVerifiedNode gloas
+              ⟨block.parentRoot, Store.parentPayloadStatus fork ⟨fork, block⟩ ⟨fork, parent⟩⟩
           else throw (.parentSlotNotLower node.root)
 termination_by (store.blocks[node.root]?.map (·.slot.toNat)).getD 0
 decreasing_by
@@ -449,7 +447,7 @@ end OptimisticStore
 
 namespace Store
 
-variable (config : Config) (store : Store preset fork)
+variable (config : Config) (store : Store preset)
 
 /-- Whether the block tree has no viable branch above the justified block.
 
@@ -458,32 +456,12 @@ The case holds when the justified block is not in the store, a choice of EthLib.
 Otherwise it holds when no leaf above the justified block agrees with the checkpoints.
 
 It fails as the filter of the tree does. -/
-def hasNoViableBranch : Except ForkChoiceError Bool :=
+def hasNoViableBranch (fork : Fork) : Except ForkChoiceError Bool :=
   -- With the justified block in the store, the filtered tree is empty.
   if store.blocks.contains store.justifiedCheckpoint.root then
-    return (← store.getFilteredNodeTree config).isEmpty
+    return (← store.getFilteredNodeTree config fork).isEmpty
   -- Without it, no branch counts as viable, a choice of EthLib.
   else pure true
-
-/-- From Heze: the store once the payload of a block moves from not validated to valid.
-
-The execution layer then answers whether that payload satisfies its inclusion lists.
-
-The answer is recorded for that block only, whose payload the store must keep.
-
-The answers for the other blocks, its ancestors among them, stay as they were.
-
-The store does not keep the status of a payload, so the caller must check that it was optimistic.
-
-It fails when the store keeps no payload for the block. -/
-def recordValidatedInclusionListSatisfaction (heze : .hegota ≤ fork) (root : Root)
-    (satisfied : Bool) : Except ForkChoiceError (Store preset fork) := do
-  -- The store keeps the payload of the block.
-  unless store.isPayloadVerified (Nat.le_trans (by decide) heze) root do
-    throw (.payloadNotVerified root)
-  -- The answer is recorded for that block only.
-  let satisfaction := (store.payloadInclusionListSatisfaction heze).insert root satisfied
-  return { store with payloadInclusionListSatisfaction := fun _ => satisfaction }
 
 end Store
 
@@ -491,9 +469,7 @@ end Store
 
 A payload not yet validated passes the checks of the execution layer.
 
-From Heze it also counts as satisfying its inclusion lists.
-
-An invalidated payload fails those checks, and counts as not satisfying its lists.
+An invalidated payload fails those checks.
 
 A valid payload keeps the sources as they are.
 
@@ -505,25 +481,7 @@ def BlockSources.withPayloadStatus (sources : BlockSources preset fork)
   else
     -- A payload not yet validated is accepted, and any other status is not.
     let accepted := decide (status = PAYLOAD_STATUS_NOT_VALIDATED)
-    { sources with engine := .constant accepted, inclusionListSatisfied := fun _ _ => accepted }
-
-/-- From Heze: both stores once the payload of a block moves from not validated to valid.
-
-The payload must be optimistic.
-
-It then leaves the optimistic set, with the payloads that it builds on.
-
-The store of the fork choice records the answer of the execution layer for that block only.
-
-It fails when the payload is not optimistic, and as each of the two updates does. -/
-def OptimisticStore.onValidatedPayload (optimistic : OptimisticStore preset fork)
-    (store : Store preset fork) (heze : .hegota ≤ fork) (root : Root) (satisfied : Bool) :
-    Except ForkChoiceError (OptimisticStore preset fork × Store preset fork) := do
-  -- The payload is optimistic.
-  unless optimistic.isOptimistic root do throw (.payloadNotOptimistic root)
-  -- The store of the fork choice records the answer, and the payload chain leaves the set.
-  let recorded ← store.recordValidatedInclusionListSatisfaction heze root satisfied
-  return (← optimistic.onValidPayload root, recorded)
+    { sources with engine := .constant accepted }
 
 /-- Whether a block that the fork choice dropped is the justified block or descends from it.
 
@@ -531,7 +489,7 @@ The optimistic store keeps the blocks that the fork choice drops for an invalid 
 
 It fails as the chain of such a block does. -/
 def OptimisticStore.invalidatedAbove (optimistic : OptimisticStore preset fork)
-    (store : Store preset fork) : Except ForkChoiceError Bool :=
+    (store : Store preset) : Except ForkChoiceError Bool :=
   -- Some block that the fork choice dropped has the justified block on its chain.
   optimistic.blocks.keys.anyM fun root => do
     if store.blocks.contains root then return false
@@ -559,18 +517,18 @@ A block whose own payload is invalid stays, so its node without the payload can 
 
 It fails as the optimism of the head, the chains of the dropped blocks or the filter does. -/
 def isOptimisticNode (config : Config) (optimistic : OptimisticStore preset fork)
-    (store : Store preset fork) : Except ForkChoiceError Bool := do
+    (store : Store preset) : Except ForkChoiceError Bool := do
   -- The head is optimistic.
   if ← optimistic.isHeadOptimistic then return true
   -- Else a dropped block sits at or above the justified block, and no viable branch is left.
   if !(← optimistic.invalidatedAbove store) then return false
-  store.hasNoViableBranch config
+  store.hasNoViableBranch config fork
 
 /-- From Gloas: whether the optimism of its node lets a builder submit a bid.
 
 It fails as the optimism of the node does. -/
 def mayBuilderSubmitBid (config : Config) (optimistic : OptimisticStore preset fork)
-    (store : Store preset fork) (_gloas : .glamsterdam ≤ fork) : Except ForkChoiceError Bool := do
+    (store : Store preset) (_gloas : .glamsterdam ≤ fork) : Except ForkChoiceError Bool := do
   -- The source: an optimistic builder signs no bid under the builder domain.
   return !(← isOptimisticNode config optimistic store)
 
