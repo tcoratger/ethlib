@@ -24,6 +24,7 @@ The EIPs that change the instruction define it:
 - [EIP-8037][eip8037], the state gas of a new account, in Last Call
 - [EIP-8038][eip8038], the write of the new account, in Last Call
 - [EIP-8246][eip8246], no ether gone, in Last Call
+- [EIP-4758][eip4758], SENDALL from the provisional fork, Stagnant: no account is deleted
 
 [yp]: https://github.com/ethereum/yellowpaper/blob/efc5f9a1f356cba376c978eedb63cb0363c2aa85/Paper.tex
 [eip150]: https://eips.ethereum.org/EIPS/eip-150#specification
@@ -35,7 +36,8 @@ The EIPs that change the instruction define it:
 [eip7708]: https://eips.ethereum.org/EIPS/eip-7708#specification
 [eip8037]: https://eips.ethereum.org/EIPS/eip-8037#gas-accounting-for-new-accounts
 [eip8038]: https://eips.ethereum.org/EIPS/eip-8038#selfdestruct
-[eip8246]: https://eips.ethereum.org/EIPS/eip-8246#specification
+[eip8246]: https://github.com/ethereum/EIPs/blob/f1ade090fd315895461fc3e249cb1a675aeb55a9/EIPS/eip-8246.md#specification
+[eip4758]: https://github.com/ethereum/EIPs/blob/3dd83967d8cda1310c450fd65c48c119ab2da323/EIPS/eip-4758.md#specification
 -/
 
 @[expose] public section
@@ -132,7 +134,9 @@ def finishSelfdestruct (fork : Fork) (beneficiary : Address) (refund : Nat)
     -- From Cancun, EIP-6780 deletes only a contract created in the same transaction.
     --
     -- Any other account just sends its balance, and keeps its code and storage.
-    let deletes := fork < .dencun ∨ originator ∈ state.createdAccounts
+    --
+    -- From the provisional fork, EIP-4758 makes the instruction SENDALL, which deletes no account.
+    let deletes := fork < .dencun ∨ (fork < .provisional ∧ originator ∈ state.createdAccounts)
     let touched := evm.substate.touchedAccounts
     -- From Spurious Dragon, before Paris, an empty beneficiary joins `A_t`, for EIP-161's deletion.
     let touchesBeneficiary :=

@@ -83,7 +83,10 @@ def ChainView.headerEnvironment (v : ChainView) (r : BlockRecord) : CallEnvironm
   -- The fixtures `call-callenv.io` and `call-block-hash-object.io` expect the number of the block.
   --
   -- The source fixes no other field of the environment.
-  ⟨r.fork, blockEnvironment v.config (v.ancestorHashes r) r.block.header⟩
+  --
+  -- No parent fork is needed: only the start of a block reads the accounts of EIP-8253.
+  ⟨r.fork, blockEnvironment v.config (v.ancestorHashes r) r.block.header none
+    (verifiers := v.verifiers)⟩
 
 /-- The choices that the source leaves to the node, for a call.
 
@@ -284,8 +287,6 @@ def prepareCallIn (tx : GenericTransaction) (ce : CallEnvironment) (state : Stat
     --
     -- A blob fee cap alone names no fee, so such a request pays neither fee.
     let env := if tx.namesFee then ce.env else { ce.env with baseFeePerGas := fun _ => 0 }
-    -- A fork that EthLib does not yet specify: EthLib's rejection, code -32603.
-    ensure (fork < .hegota) (callInternalError "fork not yet specified")
     -- The text of the method rejects empty blob hashes, or a blob fee cap without them: -32000.
     ensure (tx.blobVersionedHashes ≠ some []) (callRuleError "blobVersionedHashes: empty")
     ensure (¬(tx.maxFeePerBlobGas.isSome ∧ tx.blobVersionedHashes.isNone))
