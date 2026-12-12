@@ -3,7 +3,6 @@ module
 public import EthLib.Consensus.Gossip.Attestation
 public import EthLib.Consensus.Gossip.Bid
 public import EthLib.Consensus.Gossip.Block
-public import EthLib.Consensus.Gossip.InclusionList
 public import EthLib.Consensus.Gossip.Operations
 public import EthLib.Consensus.Gossip.Payload
 public import EthLib.Consensus.Gossip.ProposerPreferences
@@ -33,7 +32,7 @@ inductive GossipMessage (preset : Preset) (fork : Fork) where
   /-- An attester slashing. -/
   | attesterSlashing (slashing : AttesterSlashing preset fork)
   /-- A proposer slashing. -/
-  | proposerSlashing (slashing : ProposerSlashing)
+  | proposerSlashing (slashing : ProposerSlashing fork)
   /-- A signed voluntary exit. -/
   | voluntaryExit (signed : SignedVoluntaryExit)
   /-- From Capella: a signed change of withdrawal credentials to an execution address. -/
@@ -44,7 +43,7 @@ inductive GossipMessage (preset : Preset) (fork : Fork) where
   | beaconAttestation (early : fork < .pectra) (attestation : Attestation preset fork)
     (subnetId : UInt64)
   /-- From Electra: a single attestation, on an attestation subnet. -/
-  | singleAttestation (electra : .pectra ≤ fork) (attestation : SingleAttestation)
+  | singleAttestation (electra : .pectra ≤ fork) (attestation : SingleAttestation fork)
     (subnetId : UInt64)
   /-- A signed aggregate of attestations, with the proof that its sender aggregates. -/
   | aggregateAndProof (signed : SignedAggregateAndProof preset fork)
@@ -60,17 +59,17 @@ inductive GossipMessage (preset : Preset) (fork : Fork) where
   | dataColumnSidecar (fulu : .fusaka ≤ fork) (sidecar : DataColumnSidecar preset fork)
     (subnetId : UInt64)
   /-- From Gloas: the signed preferences of a proposer. -/
-  | proposerPreferences (gloas : .glamsterdam ≤ fork) (signed : SignedProposerPreferences)
+  | proposerPreferences (gloas : .glamsterdam ≤ fork)
+    (signed : SignedProposerPreferences fork)
   /-- From Gloas: a signed envelope that reveals the payload of a block. -/
   | executionPayloadEnvelope (gloas : .glamsterdam ≤ fork)
     (signed : SignedExecutionPayloadEnvelope preset fork)
   /-- From Gloas: a vote of the payload timeliness committee. -/
-  | payloadAttestationMessage (gloas : .glamsterdam ≤ fork) (message : PayloadAttestationMessage)
+  | payloadAttestationMessage (gloas : .glamsterdam ≤ fork)
+    (message : PayloadAttestationMessage fork)
   /-- From Gloas: a signed bid of a builder. -/
   | executionPayloadBid (gloas : .glamsterdam ≤ fork)
     (signed : SignedExecutionPayloadBid preset fork)
-  /-- From Heze: a signed inclusion list. -/
-  | inclusionList (heze : .hegota ≤ fork) (signed : SignedInclusionList preset)
 
 namespace GossipMessage
 
@@ -84,14 +83,15 @@ The statuses of payloads check the blocks and the votes that name a payload.
 
 The block hash of the payload of an envelope comes from the caller. -/
 def validate (config : Config) (checks : SignatureChecks) (setup : TrustedSetup)
-    (blockHashOf : BlockHashOf preset fork) (seen : Seen) (store : Store preset fork) (statuses :
+    (blockHashOf : BlockHashOf preset fork) (seen : Seen) (store : Store preset) (statuses :
         PayloadStatuses) (currentTimeMs : UInt64) :
     GossipMessage preset fork → Except ForkChoiceError ValidationResult
   | .attesterSlashing slashing => validateAttesterSlashing config checks seen store slashing
   | .proposerSlashing slashing => validateProposerSlashing config checks seen store slashing
-  | .voluntaryExit signed => validateVoluntaryExit config checks seen store signed currentTimeMs
+  | .voluntaryExit signed =>
+    validateVoluntaryExit config fork checks seen store signed currentTimeMs
   | .blsToExecutionChange _ signed =>
-    validateBlsToExecutionChange config checks seen store signed currentTimeMs
+    validateBlsToExecutionChange config fork checks seen store signed currentTimeMs
   | .beaconBlock signed =>
     validateBeaconBlock config checks seen store statuses signed currentTimeMs
   | .beaconAttestation early attestation subnetId =>
@@ -124,10 +124,9 @@ def validate (config : Config) (checks : SignatureChecks) (setup : TrustedSetup)
     validatePayloadAttestationMessage config checks seen store gloas message currentTimeMs
   | .executionPayloadBid gloas signed =>
     validateExecutionPayloadBid config checks seen store gloas signed currentTimeMs
-  | .inclusionList _ signed => validateInclusionList config checks seen store signed currentTimeMs
 
 /-- The messages seen after a valid message, which hold its keys too. -/
-def recordSeen (config : Config) (checks : SignatureChecks) (store : Store preset fork)
+def recordSeen (config : Config) (checks : SignatureChecks) (store : Store preset)
     (seen : Seen) :
     GossipMessage preset fork → Except ForkChoiceError Seen
   | .attesterSlashing slashing => return seen.recordAttesterSlashing slashing
@@ -163,7 +162,6 @@ def recordSeen (config : Config) (checks : SignatureChecks) (store : Store prese
   | .executionPayloadEnvelope _ signed => return seen.recordExecutionPayloadEnvelope signed
   | .payloadAttestationMessage _ message => return seen.recordPayloadAttestationMessage message
   | .executionPayloadBid _ signed => return seen.recordExecutionPayloadBid signed
-  | .inclusionList _ signed => return seen.recordInclusionList signed
 
 end GossipMessage
 
@@ -172,7 +170,7 @@ end GossipMessage
 Only a valid message adds its keys to the messages seen. -/
 def validateGossipMessage {preset : Preset} {fork : Fork} (config : Config)
     (checks : SignatureChecks) (setup : TrustedSetup) (blockHashOf : BlockHashOf preset fork)
-    (seen : Seen) (store : Store preset fork) (statuses : PayloadStatuses) (currentTimeMs : UInt64)
+    (seen : Seen) (store : Store preset) (statuses : PayloadStatuses) (currentTimeMs : UInt64)
     (message : GossipMessage preset fork) :
     Except ForkChoiceError (ValidationResult × Seen) := do
   -- The outcome by the rules of the topic of the message.

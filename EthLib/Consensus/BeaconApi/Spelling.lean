@@ -8,10 +8,10 @@ public import EthLib.Consensus.Containers.BuilderApi
 public import EthLib.Consensus.Containers.BuilderConfig
 public import EthLib.Consensus.Containers.Builder
 public import EthLib.Consensus.Containers.Execution
-public import EthLib.Consensus.Containers.InclusionList
 public import EthLib.Consensus.Containers.Operations
 public import EthLib.Consensus.Containers.PayloadAttestation
 public import EthLib.Consensus.Containers.PowBlock
+public import EthLib.Consensus.Containers.Preregistration
 public import EthLib.Consensus.Containers.ProposerPreferences
 public import EthLib.Consensus.Containers.RelayApi
 public import EthLib.Consensus.Containers.Requests
@@ -138,12 +138,6 @@ instance : ApiSpelling (BuilderSubmitNewBlockRequest preset fork) :=
     ((BuilderSubmitNewBlockRequest.names fork).map
       (·, ApiSpelling.spelling (SubmitBlockRequest preset fork)))
 
-/-- From Heze, the transactions of an inclusion list are hex.
-
-The API defines no inclusion list yet, so this follows its form of a transaction. -/
-instance {preset : Preset} : ApiSpelling (InclusionList preset) :=
-  .ofFields (InclusionList preset) [("transactions", transactionsSpelling)]
-
 /-- The URL of a builder entry is text. -/
 -- The source types the URL of a builder entry as a string.
 --
@@ -153,10 +147,6 @@ instance : ApiSpelling BuilderEntry := .ofFields BuilderEntry [("url", .text)]
 /-- A builder configuration holds builder entries. -/
 instance : ApiSpelling BuilderConfig :=
   .ofFields BuilderConfig [("builders", .plain [ApiSpelling.spelling BuilderEntry])]
-
-/-- A signed inclusion list holds a list. -/
-instance {preset : Preset} : ApiSpelling (SignedInclusionList preset) :=
-  .ofFields (SignedInclusionList preset) [("message", ApiSpelling.spelling (InclusionList preset))]
 
 -- No other container holds a field where a byte and a one-byte integer are written differently.
 instance : ApiSpelling ForkVersions := .unmarked
@@ -171,9 +161,9 @@ instance : ApiSpelling (HistoricalBatch preset) := .unmarked
 instance : ApiSpelling DepositMessage := .unmarked
 instance : ApiSpelling DepositData := .unmarked
 instance : ApiSpelling BeaconBlockHeader := .unmarked
-instance : ApiSpelling SignedBeaconBlockHeader := .unmarked
+instance : ApiSpelling (SignedBeaconBlockHeader fork) := .unmarked
 instance : ApiSpelling Eth1Block := .unmarked
-instance : ApiSpelling ProposerSlashing := .unmarked
+instance : ApiSpelling (ProposerSlashing fork) := .unmarked
 instance : ApiSpelling Deposit := .unmarked
 instance : ApiSpelling VoluntaryExit := .unmarked
 instance : ApiSpelling SignedVoluntaryExit := .unmarked
@@ -182,7 +172,7 @@ instance : ApiSpelling (IndexedAttestation preset fork) := .unmarked
 instance : ApiSpelling (AttesterSlashing preset fork) := .unmarked
 instance : ApiSpelling (AggregateAndProof preset fork) := .unmarked
 instance : ApiSpelling (SignedAggregateAndProof preset fork) := .unmarked
-instance : ApiSpelling SingleAttestation := .unmarked
+instance : ApiSpelling (SingleAttestation fork) := .unmarked
 instance : ApiSpelling (SyncCommittee preset) := .unmarked
 instance : ApiSpelling (SyncAggregate preset) := .unmarked
 instance : ApiSpelling SyncCommitteeMessage := .unmarked
@@ -222,14 +212,23 @@ instance : ApiSpelling BuilderPendingPayment := .unmarked
 instance : ApiSpelling BuilderPendingWithdrawal := .unmarked
 instance : ApiSpelling BuilderDepositRequest := .unmarked
 instance : ApiSpelling BuilderExitRequest := .unmarked
+instance : ApiSpelling ValidatorPQRegistrationRequest := .unmarked
+instance : ApiSpelling ValidatorPQRegistration := .unmarked
+instance : ApiSpelling BuilderPQRegistrationRequest := .unmarked
+instance : ApiSpelling BuilderPQRegistration := .unmarked
+instance : ApiSpelling ValidatorPreregistrationRequest := .unmarked
+instance : ApiSpelling ValidatorPreregistration := .unmarked
+instance : ApiSpelling BuilderPreregistrationRequest := .unmarked
+instance : ApiSpelling BuilderPreregistration := .unmarked
+instance : ApiSpelling VoluntaryExitRequest := .unmarked
 instance : ApiSpelling PayloadAttestationData := .unmarked
-instance : ApiSpelling PayloadAttestationMessage := .unmarked
+instance : ApiSpelling (PayloadAttestationMessage fork) := .unmarked
 instance : ApiSpelling (PayloadAttestation preset) := .unmarked
 instance : ApiSpelling (IndexedPayloadAttestation preset) := .unmarked
 instance : ApiSpelling (ExecutionPayloadBid preset fork) := .unmarked
 instance : ApiSpelling (SignedExecutionPayloadBid preset fork) := .unmarked
 instance : ApiSpelling ProposerPreferences := .unmarked
-instance : ApiSpelling SignedProposerPreferences := .unmarked
+instance : ApiSpelling (SignedProposerPreferences fork) := .unmarked
 instance : ApiSpelling ValidatorRegistrationV1 := .unmarked
 instance : ApiSpelling SignedValidatorRegistrationV1 := .unmarked
 instance : ApiSpelling (BuilderBid preset fork) := .unmarked

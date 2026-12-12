@@ -2,8 +2,8 @@ module
 
 public import EthLib.Base.Hex
 public import EthLib.Consensus.Accessors
+public import EthLib.Consensus.Containers.Forked
 public import EthLib.Consensus.Containers.State
-public import EthLib.Consensus.InclusionList
 public import EthLib.Consensus.Time
 public import EthLib.Consensus.Transition.Basic
 public import Std.Data.TreeMap
@@ -21,7 +21,29 @@ The store starts from a trusted anchor: a block and the state after it.
 
 It never rolls back before the anchor.
 
-The store holds the blocks and the states of one fork.
+The store holds the blocks, states, votes and payloads of every fork, each with its fork.
+
+Each rule takes the fork whose rules run.
+
+The head, the boost, the reorg checks and the attestation handlers read states at their own fork.
+
+So do the sources of balances of the fast confirmation rule.
+
+Each reads the fields that every fork has.
+
+The block handler and the consensus check of the Beacon API run from the state of the parent.
+
+That state crosses the upgrades on the way, as the spec upgrades a state in its slot processing.
+
+A vote of the payload committee reads the state after the block it names, at that state's fork.
+
+The gossip checks and the attestation data still read their state at the rules fork.
+
+So does the computation of the target state of an attestation.
+
+So do the pulled-up head and the execution block hash of the fast confirmation rule.
+
+A later step makes them cross the upgrade.
 
 A node of the fork choice is a block root with a payload status.
 
@@ -99,7 +121,7 @@ def getLatestMessageEpoch (preset : Preset) {fork : Fork} (message : LatestMessa
 
 /-- The number that orders the votes of one validator: its epoch before Gloas, its slot from Gloas.
 
-A vote replaces an earlier one of the validator only when this number grows. -/
+Of two votes on one side of Gloas, a vote replaces an earlier one only when this number grows. -/
 def LatestMessage.rank {fork : Fork} (message : LatestMessage fork) : UInt64 :=
   -- From Gloas the slot of the vote, before Gloas its target epoch.
   if gloas : .glamsterdam ≤ fork then message.slot gloas
@@ -117,6 +139,51 @@ def LatestMessage.ofAttestation {preset : Preset} {fork : Fork}
   root := attestation.data.beaconBlockRoot
   -- From Gloas the index of the data is the payload vote: 1 for present, as EIP-7732 specifies.
   payloadPresent := fun _ => attestation.data.index == 1
+
+/-- A latest vote together with its fork. -/
+abbrev ForkedLatestMessage : Type := Forked LatestMessage
+
+namespace ForkedLatestMessage
+
+variable (message : ForkedLatestMessage)
+
+/-- The root of the block of the vote. -/
+def root : Root := message.value.root
+
+/-- The epoch of the vote, read at the fork of the vote. -/
+def epoch (preset : Preset) : Epoch := getLatestMessageEpoch preset message.value
+
+/-- The slot of the vote, which only a vote from Gloas has. -/
+def slot? : Option Slot :=
+  if gloas : .glamsterdam ≤ message.fork then some (message.value.slot gloas) else none
+
+/-- Whether the vote says that the payload of its block is present; only a vote from Gloas can. -/
+def payloadPresent : Bool :=
+  -- From Gloas, the payload vote of the message.
+  --
+  -- Before Gloas a vote has no payload vote, so false.
+  if gloas : .glamsterdam ≤ message.fork then message.value.payloadPresent gloas else false
+
+/-- Whether a vote replaces an older vote of the same validator.
+
+Two votes on one side of Gloas compare by rank: target epoch before, slot from Gloas.
+
+Two votes on opposite sides of Gloas compare by epoch. -/
+def replaces (preset : Preset) (new old : ForkedLatestMessage) : Bool :=
+  -- On one side of Gloas the newer vote has the greater rank, as each fork specifies.
+  if (.glamsterdam ≤ new.fork ↔ .glamsterdam ≤ old.fork) then old.value.rank < new.value.rank
+  -- EthLib's choice: across Gloas the newer vote has the greater epoch.
+  --
+  -- The source compares target epochs before Gloas and slots from Gloas, so it leaves that open.
+  --
+  -- Every vote has an epoch, and a validated vote has the target epoch of its slot.
+  --
+  -- For such votes the epoch order never contradicts the order of each fork.
+  --
+  -- A tie keeps the older vote.
+  else old.epoch preset < new.epoch preset
+
+end ForkedLatestMessage
 
 /-- The order of checkpoints by epoch, then by root, which keys the checkpoint states. -/
 def Checkpoint.compare (a b : Checkpoint) : Ordering :=
@@ -236,49 +303,33 @@ inductive ForkChoiceError where
 
   The error gives the index of the voter and the slot of the vote. -/
   | invalidPayloadAttestation (validatorIndex : ValidatorIndex) (slot : Slot)
-  /-- From Heze: the store has no answer on the inclusion lists of the payload of a block. -/
-  | unknownInclusionListSatisfaction (root : Root)
-  /-- From Heze: an inclusion list is for a slot after the current one.
-
-  A node does not drop such a list: it holds the list until its slot starts, then checks it.
-
-  The error gives the slot of the list, then the current slot. -/
-  | futureInclusionList (slot currentSlot : Slot)
-  /-- From Heze: an inclusion list is for a slot before the window that the node keeps.
-
-  The error gives the slot of the list, then the current slot. -/
-  | inclusionListTooOld (slot currentSlot : Slot)
-  /-- From Heze: the transactions of an inclusion list have no bytes, or more than the limit.
-
-  The error gives their size in bytes, then the limit. -/
-  | invalidInclusionListSize (size limit : Nat)
-  /-- From Heze: a transaction of an inclusion list has no bytes.
-
-  The error gives the position of the first such transaction in the list. -/
-  | emptyInclusionListTransaction (position : Nat)
-  /-- From Heze: the dependent block of an inclusion list comes after the dependent slot.
-
-  The error gives the root of the block, its slot and the dependent slot. -/
-  | dependentBlockTooLate (root : Root) (blockSlot dependentSlot : Slot)
-  /-- From Heze: the dependent block of an inclusion list cannot fix the committee of its slot. -/
-  | notPossibleDependentBlock (root : Root)
-  /-- From Heze: the sender of an inclusion list has no seat in the committee of its slot. -/
-  | notInInclusionListCommittee (index : ValidatorIndex)
-  /-- From Heze: the signature of an inclusion list does not verify.
-
-  The error gives the index of the sender and the slot of the list. -/
-  | invalidInclusionListSignature (validatorIndex : ValidatorIndex) (slot : Slot)
-  /-- From Heze: the payload of the block with the root is not optimistic. -/
-  | payloadNotOptimistic (root : Root)
   /-- The discount of the block with the root exceeds the committee weight since its parent. -/
   | supportDiscountAboveMaximum (root : Root)
+  /-- From PQ, a block and the target of one of its attestations differ in shuffling.
+
+  The error gives the dependent root of the block, then that of the target. -/
+  | shufflingMismatch (blockDependentRoot targetDependentRoot : Root)
+  /-- A vote of the payload committee names a position past the votes of its block in the store.
+
+  The error gives the root of the block, then the position. -/
+  | ptcPositionOutOfRange (root : Root) (position : Nat)
+  /-- The block with the root is of another fork than the rule that reads it.
+
+  The error gives the root of the block, then its fork. -/
+  | blockOfOtherFork (root : Root) (fork : Fork)
+  /-- The state after the block with the root is of another fork than the rule that reads it.
+
+  The error gives the root of the block, then the fork of the state. -/
+  | blockStateOfOtherFork (root : Root) (fork : Fork)
   deriving Repr
 
 /-- The stable code of an error, one per constructor, for the C exports.
 
 The code ignores the arguments of the constructor, which the message carries.
 
-A new constructor takes a new code, so that each code keeps its meaning. -/
+A new constructor takes a new code, so that each code keeps its meaning.
+
+The codes 43 to 52 and 58 to 60 are retired, and no constructor takes them again. -/
 def ForkChoiceError.code : ForkChoiceError → UInt32
   | .anchorStateMismatch .. => 1
   | .unknownBlock _ => 2
@@ -322,17 +373,11 @@ def ForkChoiceError.code : ForkChoiceError → UInt32
   | .notInPtc _ => 40
   | .ptcVoteNotCurrent .. => 41
   | .invalidPayloadAttestation .. => 42
-  | .unknownInclusionListSatisfaction _ => 43
-  | .futureInclusionList .. => 44
-  | .inclusionListTooOld .. => 45
-  | .invalidInclusionListSize .. => 46
-  | .emptyInclusionListTransaction _ => 47
-  | .dependentBlockTooLate .. => 48
-  | .notPossibleDependentBlock _ => 49
-  | .notInInclusionListCommittee _ => 50
-  | .invalidInclusionListSignature .. => 51
-  | .payloadNotOptimistic _ => 52
   | .supportDiscountAboveMaximum _ => 53
+  | .shufflingMismatch .. => 54
+  | .ptcPositionOutOfRange .. => 55
+  | .blockOfOtherFork .. => 56
+  | .blockStateOfOtherFork .. => 57
 
 /-- A root or a hash in hex, for the message of an error. -/
 def ForkChoiceError.hex {n : Nat} (bytes : Vector UInt8 n) : String :=
@@ -409,32 +454,25 @@ instance : ToString ForkChoiceError where
       s!"payload committee vote at slot {slot}, expected the current slot {currentSlot}"
     | .invalidPayloadAttestation index slot =>
       s!"the payload committee vote of validator {index} at slot {slot} has an invalid signature"
-    | .unknownInclusionListSatisfaction root =>
-      s!"no inclusion list answer for the payload of the block {hex root}"
-    | .futureInclusionList slot currentSlot =>
-      s!"inclusion list slot {slot} is after the current slot {currentSlot}"
-    | .inclusionListTooOld slot currentSlot =>
-      s!"inclusion list slot {slot} is too old for the current slot {currentSlot}"
-    | .invalidInclusionListSize size limit =>
-      s!"inclusion list transactions of {size} bytes, expected from 1 to {limit}"
-    | .emptyInclusionListTransaction position =>
-      s!"inclusion list transaction {position} is empty"
-    | .dependentBlockTooLate root blockSlot dependentSlot =>
-      s!"the dependent block {hex root} at slot {blockSlot} is after the dependent slot " ++
-        toString dependentSlot
-    | .notPossibleDependentBlock root => s!"the block {hex root} cannot be the dependent block"
-    | .notInInclusionListCommittee index =>
-      s!"validator {index} is not in the inclusion list committee"
-    | .invalidInclusionListSignature index slot =>
-      s!"the inclusion list of validator {index} at slot {slot} has an invalid signature"
-    | .payloadNotOptimistic root => s!"the payload of the block {hex root} is not optimistic"
     | .supportDiscountAboveMaximum root =>
       s!"the support discount of the block {hex root} exceeds the committee weight since its parent"
+    | .shufflingMismatch blockDependentRoot targetDependentRoot =>
+      s!"the block has the shuffling dependent root {hex blockDependentRoot}, " ++
+        s!"its attestation's target {hex targetDependentRoot}"
+    | .ptcPositionOutOfRange root position =>
+      s!"no payload committee vote at position {position} for the block {hex root}"
+    | .blockOfOtherFork root fork => s!"the block {hex root} is of the other fork {fork.name}"
+    | .blockStateOfOtherFork root fork =>
+      s!"the state after the block {hex root} is of the other fork {fork.name}"
 
 variable (preset : Preset) (fork : Fork)
 
-/-- The store of the fork choice at one fork. -/
-structure Store where
+/-- The store of the fork choice.
+
+The blocks, states, votes and payloads carry their own forks.
+
+A rule takes the fork whose rules run. -/
+structure Store (preset : Preset) where
   /-- The time, in milliseconds since the Unix epoch. -/
   timeMs : UInt64
   /-- The time of genesis, in milliseconds since the Unix epoch. -/
@@ -451,53 +489,47 @@ structure Store where
   proposerBoostRoot : Root
   /-- The validators known to have voted for two blocks at one target. -/
   equivocatingIndices : List ValidatorIndex
-  /-- The known blocks, by root. -/
-  blocks : Std.TreeMap Root (BeaconBlock preset fork)
-  /-- The state after each known block, by root. -/
-  blockStates : Std.TreeMap Root (BeaconState preset fork)
+  /-- The known blocks, each with its fork, by root. -/
+  blocks : Std.TreeMap Root (ForkedBeaconBlock preset)
+  /-- The state after each known block, with its fork, by root. -/
+  blockStates : Std.TreeMap Root (ForkedBeaconState preset)
   /-- Whether each block arrived in its slot before the attestation deadline. -/
   blockTimeliness : Std.TreeMap Root Bool
-  /-- Whether each block arrived in its slot before the deadline of the payload committee. -/
-  ptcTimeliness : Since .glamsterdam fork (Std.TreeMap Root Bool)
-  /-- The state at each checkpoint, with the checkpoint's epoch processed. -/
-  checkpointStates : Std.TreeMap Checkpoint (BeaconState preset fork) Checkpoint.compare
-  /-- The latest vote of each validator. -/
-  latestMessages : Std.TreeMap ValidatorIndex (LatestMessage fork)
+  /-- Whether each block arrived in its slot before the deadline of the payload committee.
+
+  In a store that the handlers build, it is empty before Gloas. -/
+  ptcTimeliness : Std.TreeMap Root Bool
+  /-- The state at each checkpoint, with its fork and the checkpoint's epoch processed. -/
+  checkpointStates : Std.TreeMap Checkpoint (ForkedBeaconState preset) Checkpoint.compare
+  /-- The latest vote of each validator, with its fork. -/
+  latestMessages : Std.TreeMap ValidatorIndex ForkedLatestMessage
   /-- The unrealized justified checkpoint of each block. -/
   unrealizedJustifications : Std.TreeMap Root Checkpoint
-  /-- The verified payload of each block whose payload has arrived. -/
-  payloads : Since .glamsterdam fork (Std.TreeMap Root (ExecutionPayloadEnvelope preset fork))
-  /-- The vote of each member of the payload committee on whether the payload came on time. -/
-  payloadTimelinessVote :
-    Since .glamsterdam fork (Std.TreeMap Root (Vector (Option Bool) preset.PTC_SIZE.toNat))
-  /-- The vote of each member of the payload committee on whether the blob data is available. -/
-  payloadDataAvailabilityVote :
-    Since .glamsterdam fork (Std.TreeMap Root (Vector (Option Bool) preset.PTC_SIZE.toNat))
-  /-- From Heze: the inclusion lists that the node has received.
+  /-- The verified payload of each block whose payload has arrived, with its fork.
 
-  A node keeps the lists of a slot for at least `MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS + 1` slots.
+  In a store that the handlers build, it is empty before Gloas. -/
+  payloads : Std.TreeMap Root (ForkedExecutionPayloadEnvelope preset)
+  /-- The vote of each member of the payload committee on whether the payload came on time.
 
-  The payload of the next slot reads them, and it can arrive one slot late.
+  In a store that the handlers build, it is empty before Gloas.
 
-  This store keeps every list. -/
-  inclusionLists : Since .hegota fork (InclusionListStore preset)
-  /-- From Heze: whether the payload of each block satisfied the inclusion lists of the slot before.
+  From Gloas, in such a store, each block has one entry per position of the committee. -/
+  payloadTimelinessVote : Std.TreeMap Root (Array (Option Bool))
+  /-- The vote of each member of the payload committee on whether the blob data is available.
 
-  A verified payload of Heze has its answer recorded.
+  In a store that the handlers build, it is empty before Gloas.
 
-  The anchor has one from the start. -/
-  payloadInclusionListSatisfaction : Since .hegota fork (Std.TreeMap Root Bool)
+  From Gloas, in such a store, each block has one entry per position of the committee. -/
+  payloadDataAvailabilityVote : Std.TreeMap Root (Array (Option Bool))
 
 variable {preset fork}
 
 /-- The store that starts from an anchor block and the state after it.
 
 From Gloas the anchor has no payload and no committee vote yet.
-
-From Heze the store holds no inclusion list yet, and records the anchor's payload as satisfying.
 -/
 def getForkchoiceStore (config : Config) (anchorState : BeaconState preset fork)
-    (anchorBlock : BeaconBlock preset fork) : Except ForkChoiceError (Store preset fork) := do
+    (anchorBlock : BeaconBlock preset fork) : Except ForkChoiceError (Store preset) := do
   -- The state root of the anchor block must be the root of the anchor state.
   let stateRoot ← (SszType.hashTreeRoot anchorState).mapError .ssz
   if anchorBlock.stateRoot ≠ stateRoot then
@@ -511,12 +543,16 @@ def getForkchoiceStore (config : Config) (anchorState : BeaconState preset fork)
   -- The time of the store is the start of the slot of the anchor state, in milliseconds.
   let genesisTimeMs := secondsToMilliseconds anchorState.genesisTime
   let timeMs ← (computeTimeAtSlotMs config genesisTimeMs anchorState.slot).mapError .arith
-  -- The maps of the fields from Gloas are built here, once, so that a read does not build them.
-  --
   -- From Gloas the anchor is timely for the deadline of the payload committee.
-  let ptcTimeliness := Std.TreeMap.empty.insert anchorRoot true
-  let noVotes : Std.TreeMap Root (Vector (Option Bool) preset.PTC_SIZE.toNat) :=
-    Std.TreeMap.empty.insert anchorRoot (Vector.replicate _ none)
+  --
+  -- Before Gloas the maps of the payload committee are empty.
+  let ptcTimeliness : Std.TreeMap Root Bool :=
+    if .glamsterdam ≤ fork then Std.TreeMap.empty.insert anchorRoot true else ∅
+  -- From Gloas the anchor has no committee vote yet: one empty entry per position.
+  let noVotes : Std.TreeMap Root (Array (Option Bool)) :=
+    if .glamsterdam ≤ fork then
+      Std.TreeMap.empty.insert anchorRoot (Array.replicate (ptcSize preset fork).toNat none)
+    else ∅
   return {
     timeMs, genesisTimeMs
     justifiedCheckpoint := checkpoint
@@ -525,26 +561,21 @@ def getForkchoiceStore (config : Config) (anchorState : BeaconState preset fork)
     unrealizedFinalizedCheckpoint := checkpoint
     proposerBoostRoot := Vector.replicate 32 0
     equivocatingIndices := []
-    blocks := Std.TreeMap.empty.insert anchorRoot anchorBlock
-    blockStates := Std.TreeMap.empty.insert anchorRoot anchorState
+    blocks := Std.TreeMap.empty.insert anchorRoot ⟨fork, anchorBlock⟩
+    blockStates := Std.TreeMap.empty.insert anchorRoot ⟨fork, anchorState⟩
     -- From Gloas the anchor is timely for the attestation deadline.
     blockTimeliness := if .glamsterdam ≤ fork then Std.TreeMap.empty.insert anchorRoot true else ∅
-    ptcTimeliness := fun _ => ptcTimeliness
-    checkpointStates := Std.TreeMap.empty.insert checkpoint anchorState
+    ptcTimeliness
+    checkpointStates := Std.TreeMap.empty.insert checkpoint ⟨fork, anchorState⟩
     latestMessages := ∅
     unrealizedJustifications := Std.TreeMap.empty.insert anchorRoot checkpoint
-    payloads := fun _ => ∅
-    payloadTimelinessVote := fun _ => noVotes
-    payloadDataAvailabilityVote := fun _ => noVotes
-    inclusionLists := fun _ => .empty
-    -- From Heze no inclusion list of the slot before the anchor can enter the store.
-    --
-    -- So no transaction constrains the anchor's payload, and the store records it as satisfying.
-    payloadInclusionListSatisfaction := fun _ => Std.TreeMap.empty.insert anchorRoot true }
+    payloads := ∅
+    payloadTimelinessVote := noVotes
+    payloadDataAvailabilityVote := noVotes }
 
 namespace Store
 
-variable (config : Config) (store : Store preset fork)
+variable (config : Config) (store : Store preset)
 
 /-- The current slot: the slot at the time of the store. -/
 def getCurrentSlot : Except ForkChoiceError Slot :=
@@ -564,42 +595,102 @@ def getTimeIntoSlotMs : Except ForkChoiceError UInt64 := do
   return store.timeMs - start
 
 /-- The block of a root, or an error when the store holds none. -/
-def block (root : Root) : Except ForkChoiceError (BeaconBlock preset fork) :=
+def block (root : Root) : Except ForkChoiceError (ForkedBeaconBlock preset) :=
   match store.blocks[root]? with
   | some block => return block
   | none => throw (.unknownBlock root)
 
-/-- Whether the store holds the verified payload of the block with a root, from Gloas. -/
-def isPayloadVerified (gloas : .glamsterdam ≤ fork) (root : Root) : Bool :=
-  -- The root is a key of the verified payloads.
-  (store.payloads gloas).contains root
+/-- The block of a root at the fork of a rule, or an error for none or another fork. -/
+def blockAt (fork : Fork) (root : Root) : Except ForkChoiceError (BeaconBlock preset fork) := do
+  let block ← store.block root
+  -- The block, when it is of the fork of the rule.
+  --
+  -- A block of another fork is an error.
+  match block.get? fork with
+  | some value => return value
+  | none => throw (.blockOfOtherFork root block.fork)
 
-/-- The status of the payload of a parent, as a child block builds on it. -/
-def parentPayloadStatus (block parent : BeaconBlock preset fork) : PayloadStatus :=
-  -- From Gloas the parent is full when the child's bid builds on the block hash of its bid.
-  if gloas : .glamsterdam ≤ fork then
-    if (block.body.signedExecutionPayloadBid gloas).message.parentBlockHash =
-        (parent.body.signedExecutionPayloadBid gloas).message.blockHash then .full
-    -- Otherwise the child builds on the parent without its payload, so the parent is empty.
-    else .empty
+/-- The state of a checkpoint, with its fork, or an error when the store holds none.
+
+A rule reads it at its own fork, for the fields that every fork has. -/
+def checkpointState (checkpoint : Checkpoint) : Except ForkChoiceError (ForkedBeaconState preset) :=
+  match store.checkpointStates[checkpoint]? with
+  | some forked => return forked
+  | none => throw (.unknownCheckpointState checkpoint)
+
+/-- The state after a block, with its fork, or an error when the store holds none.
+
+A rule reads it at its own fork, for the fields that every fork has. -/
+def forkedBlockState (root : Root) : Except ForkChoiceError (ForkedBeaconState preset) :=
+  match store.blockStates[root]? with
+  | some forked => return forked
+  | none => throw (.unknownBlockState root)
+
+/-- The state after a block at the fork of a rule, or an error for none or another fork. -/
+def blockState (fork : Fork) (root : Root) : Except ForkChoiceError (BeaconState preset fork) :=
+  match store.blockStates[root]? with
+  | some forked =>
+    -- The state, when it is of the fork of the rule.
+    --
+    -- A state of another fork is an error.
+    match forked.get? fork with
+    | some state => return state
+    | none => throw (.blockStateOfOtherFork root forked.fork)
+  | none => throw (.unknownBlockState root)
+
+/-- The state after the block with a root, when the store holds it at the fork of a rule. -/
+def blockState? (fork : Fork) (root : Root) : Option (BeaconState preset fork) :=
+  -- EthLib's choice: a state of another fork reads as none, as if the store held no state.
+  (store.blockState fork root).toOption
+
+/-- The verified payload of a block, with its fork, or an error when there is none.
+
+A rule reads the payload at its own fork. -/
+def payload (root : Root) :
+    Except ForkChoiceError (ForkedExecutionPayloadEnvelope preset) :=
+  match store.payloads[root]? with
+  | some envelope => return envelope
+  | none => throw (.payloadNotVerified root)
+
+/-- Whether the store holds the verified payload of the block with a root. -/
+def isPayloadVerified (root : Root) : Bool :=
+  -- The root is a key of the verified payloads.
+  --
+  -- EthLib's choice: this presence check counts a payload of any fork, as the source's check does.
+  store.payloads.contains root
+
+/-- The status of the payload of a parent that a child builds on, under the rules of a fork. -/
+def parentPayloadStatus (fork : Fork) (block parent : ForkedBeaconBlock preset) : PayloadStatus :=
+  if .glamsterdam ≤ fork then
+    match block.bidParentBlockHash with
+    -- The parent is full when the child's bid builds on the block hash of its bid.
+    --
+    -- EthLib's choice: a parent without a bid, before Gloas, is empty.
+    --
+    -- The source reads the bid of the parent unguarded, so it leaves that case open.
+    | some parentBlockHash => if some parentBlockHash = parent.bidBlockHash then .full else .empty
+    -- EthLib's choice: a child without a bid, before Gloas, builds on an empty parent.
+    | none => .empty
   -- Before Gloas a block has no separate payload, so the parent is pending.
   else .pending
 
 /-- The status of the payload of the parent of a block, which the store must hold. -/
-def getParentPayloadStatus (block : BeaconBlock preset fork) :
+def getParentPayloadStatus (fork : Fork) (block : ForkedBeaconBlock preset) :
     Except ForkChoiceError PayloadStatus :=
   -- The parent is the block of the parent root, which the store must hold.
-  return parentPayloadStatus block (← store.block block.parentRoot)
+  return parentPayloadStatus fork block (← store.block block.parentRoot)
 
 /-- Whether a block builds on the full parent: its parent with its payload. -/
-def isParentNodeFull (block : BeaconBlock preset fork) : Except ForkChoiceError Bool :=
+def isParentNodeFull (fork : Fork) (block : ForkedBeaconBlock preset) :
+    Except ForkChoiceError Bool :=
   -- The status of the parent is full.
-  return (← store.getParentPayloadStatus block) == .full
+  return (← store.getParentPayloadStatus fork block) == .full
 
 /-- The ancestor of a node at a slot: the node itself, or its latest ancestor at or below the slot.
 
 Before Gloas every node of the walk is pending. -/
-def getAncestor (node : ForkChoiceNode) (slot : Slot) : Except ForkChoiceError ForkChoiceNode :=
+def getAncestor (fork : Fork) (node : ForkChoiceNode) (slot : Slot) :
+    Except ForkChoiceError ForkChoiceNode :=
   match _found : store.blocks[node.root]? with
   | none => throw (.unknownBlock node.root)
   | some block =>
@@ -613,7 +704,7 @@ def getAncestor (node : ForkChoiceNode) (slot : Slot) : Except ForkChoiceError F
         --
         -- A parent at a slot no lower than its block fails, so that the walk ends.
         if _lower : parent.slot < block.slot then
-          getAncestor ⟨block.parentRoot, parentPayloadStatus block parent⟩ slot
+          getAncestor fork ⟨block.parentRoot, parentPayloadStatus fork block parent⟩ slot
         else throw (.parentSlotNotLower node.root)
 termination_by (store.blocks[node.root]?.map (·.slot.toNat)).getD 0
 decreasing_by
@@ -623,10 +714,10 @@ decreasing_by
 /-- Whether a node descends from another: its ancestor at the other's slot is that node.
 
 A pending ancestor stands for its block, so both of its payload statuses descend from it. -/
-def isAncestor (node ancestor : ForkChoiceNode) : Except ForkChoiceError Bool := do
+def isAncestor (fork : Fork) (node ancestor : ForkChoiceNode) : Except ForkChoiceError Bool := do
   -- The ancestor of the node at the slot of the other.
   let ancestorBlock ← store.block ancestor.root
-  let found ← store.getAncestor node ancestorBlock.slot
+  let found ← store.getAncestor fork node ancestorBlock.slot
   -- From Gloas it has the same root, and the same payload status or a pending one.
   if .glamsterdam ≤ fork then
     return found.root == ancestor.root &&
@@ -635,10 +726,11 @@ def isAncestor (node ancestor : ForkChoiceNode) : Except ForkChoiceError Bool :=
   else return found == ancestor
 
 /-- The checkpoint block of an epoch in the chain of a block: its ancestor at the epoch's start. -/
-def getCheckpointBlock (root : Root) (epoch : Epoch) : Except ForkChoiceError Root := do
+def getCheckpointBlock (fork : Fork) (root : Root) (epoch : Epoch) :
+    Except ForkChoiceError Root := do
   -- For the epoch `e`, the root of the ancestor of the pending node at `e * SLOTS_PER_EPOCH`.
   let start ← (computeStartSlotAtEpoch preset epoch).mapError .arith
-  return (← store.getAncestor ⟨root, .pending⟩ start).root
+  return (← store.getAncestor fork ⟨root, .pending⟩ start).root
 
 end Store
 
